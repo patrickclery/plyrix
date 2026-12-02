@@ -1,9 +1,9 @@
 ---
 title: plyrix
-description: plyrix gives your Plex music library lyrics from your own self-hosted LRCLIB database, and never touches an audio file.
+description: plyrix gives the music library on your homelab lyrics from a lyrics database you host yourself, and never touches an audio file.
 template: splash
 hero:
-  title: 'Lyrics for your Plex library, from your own LRCLIB.'
+  title: "Lyrics from your homelab, not someone else's cloud."
   tagline: 'Why rely on lyrics services that track your metadata? Download the entire LRCLIB database once and host it locally.'
   actions:
     - text: Get started
@@ -25,9 +25,17 @@ import Compare from '../../components/Compare.astro';
 
 plyrix exists because self-hosting and decentralization matter. LRCLIB publishes its whole database for anyone to download, so the lyrics for your library can live on your own hardware and not behind somebody else's service.
 
-It is made for homelab enthusiasts, most of all anyone with a NAS and some storage to spare. If you already run Plex at home, plyrix adds lyrics the same way: on your own machine, with nothing asked of the outside world.
+It is made for homelab enthusiasts, most of all anyone with a NAS and some storage to spare. If you already run your own music server at home, plyrix adds lyrics the same way: on your own machine, with nothing asked of the outside world.
 
 <Compare />
+
+## Works with
+
+plyrix writes plain `.lrc` and `.txt` files beside each track, named after the track, so any music server that reads lyric files of that kind can show them.
+
+- **Plex and Plexamp:** tested, with synced lyrics scrolling during playback. `plyrix plex-refresh` tells Plex about new lyrics.
+- **Navidrome:** reads the same files, by its own documentation. Not tested with plyrix yet.
+- **Jellyfin:** reads the same files, by its own documentation. Not tested with plyrix yet.
 
 ## What it costs
 

@@ -10,7 +10,7 @@ const LINES = [130, 150, 110, 142, 96];
 const LINE_SECONDS = 2;
 
 const parts = {
-  plex: { title: 'Plex', sub: 'serves your music' },
+  server: { title: 'Music server', sub: 'Plex, Navidrome, Jellyfin' },
   lrc: { title: '.lrc files', sub: 'beside each track' },
   lrclib: { title: 'LRCLIB', sub: 'your own copy' },
   plyrix: { title: 'plyrix', sub: 'matches tracks to lyrics', kind: 'core' },
@@ -26,7 +26,7 @@ const layouts = [
     roofLabel: [715, 100],
     body: { x: 462, y: 120, width: 506, height: 366 },
     boxWidth: 180,
-    at: { plex: [490, 150], lrc: [760, 150], lrclib: [490, 270], plyrix: [760, 270], music: [760, 390] },
+    at: { server: [490, 150], lrc: [760, 150], lrclib: [490, 270], plyrix: [760, 270], music: [760, 390] },
     note: [490, 390],
     arrows: [
       { d: 'M262 172 H482', label: 'asks for the song', at: [362, 160], anchor: 'middle', kind: 'link' },
@@ -45,7 +45,7 @@ const layouts = [
     roofLabel: [250, 544],
     body: { x: 22, y: 558, width: 456, height: 350 },
     boxWidth: 195,
-    at: { plex: [40, 590], lrc: [265, 590], lrclib: [40, 700], plyrix: [265, 700], music: [265, 810] },
+    at: { server: [40, 590], lrc: [265, 590], lrclib: [40, 700], plyrix: [265, 700], music: [265, 810] },
     note: [40, 810],
     arrows: [
       { d: 'M224 386 V472', label: 'asks for the song', at: [212, 434], anchor: 'end', kind: 'link' },
@@ -59,7 +59,7 @@ const layouts = [
 ];
 
 const LABEL =
-  'A phone plays a song in a music app while its lyric lines light up in turn. The phone asks your home server for the song, and the server sends back the song and its lyrics. Inside the server, plyrix reads tags from your music files, gets lyrics from your own copy of LRCLIB and writes .lrc files beside each track, which Plex reads. Lyric lookups never leave the house.';
+  'A phone plays a song in a music app while its lyric lines light up in turn. The phone asks your home server for the song, and the server sends back the song and its lyrics. Inside the server, plyrix reads tags from your music files, gets lyrics from your own copy of LRCLIB and writes .lrc files beside each track, which a music server such as Plex, Navidrome or Jellyfin reads. Lyric lookups never leave the house.';
 ---
 
 <div class="scene">
