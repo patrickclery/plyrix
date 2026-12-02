@@ -1,0 +1,146 @@
+---
+// The landing page's comparison: what an online lyrics service costs you, with a red cross, beside
+// what a copy on your own hardware gives you, with a green tick. The rows pair up left to right.
+const rows = [
+  {
+    online: "Every lookup sends what's in your library to someone else's server.",
+    own: 'Every lookup stays on your own network.',
+  },
+  {
+    online: 'It stops when the service is down, or when you are offline.',
+    own: 'It works with no internet connection once the dump is loaded.',
+  },
+  {
+    online: 'It often needs an account or an API key, and limits how fast you can ask.',
+    own: 'No account, no key, and it answers as fast as your own hardware does.',
+  },
+  {
+    online: 'The service can change its terms, charge for access or shut down.',
+    own: 'The database sits on your disk, and it stays there.',
+  },
+];
+---
+
+<div class="compare">
+  <section class="side online">
+    <h3>An online lyrics service</h3>
+    <ul>
+      {
+        rows.map((row) => (
+          <li>
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="12" cy="12" r="11" />
+              <path d="M8 8 L16 16 M16 8 L8 16" />
+            </svg>
+            <span>
+              <span class="sr-only">No: </span>
+              {row.online}
+            </span>
+          </li>
+        ))
+      }
+    </ul>
+  </section>
+  <section class="side own">
+    <h3>Self-hosted, with plyrix</h3>
+    <ul>
+      {
+        rows.map((row) => (
+          <li>
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="12" cy="12" r="11" />
+              <path d="M7 12.5 L10.5 16 L17 8.5" />
+            </svg>
+            <span>
+              <span class="sr-only">Yes: </span>
+              {row.own}
+            </span>
+          </li>
+        ))
+      }
+    </ul>
+  </section>
+</div>
+
+<style>
+  .compare {
+    --no: #f87171;
+    --no-soft: rgba(248, 113, 113, 0.1);
+    --yes: #4ade80;
+    --yes-soft: rgba(74, 222, 128, 0.1);
+    display: grid;
+    gap: 1.25rem;
+    margin-top: 1.5rem;
+  }
+
+  :global([data-theme='light']) .compare {
+    --no: #dc2626;
+    --no-soft: rgba(220, 38, 38, 0.06);
+    --yes: #15803d;
+    --yes-soft: rgba(21, 128, 61, 0.07);
+  }
+
+  @media (min-width: 50rem) {
+    .compare {
+      grid-template-columns: 1fr 1fr;
+    }
+  }
+
+  .side {
+    margin: 0;
+    padding: 1.5rem;
+    border: 1px solid var(--mark);
+    border-radius: 0.75rem;
+    background: var(--soft);
+  }
+
+  .online {
+    --mark: var(--no);
+    --soft: var(--no-soft);
+  }
+
+  .own {
+    --mark: var(--yes);
+    --soft: var(--yes-soft);
+  }
+
+  h3 {
+    margin: 0 0 1rem;
+    color: var(--sl-color-white);
+    font-size: var(--sl-text-h4);
+  }
+
+  ul {
+    display: grid;
+    gap: 0.9rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  li {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 0.75rem;
+    margin: 0;
+    color: var(--sl-color-text);
+    line-height: 1.5;
+  }
+
+  svg {
+    width: 1.5rem;
+    height: 1.5rem;
+  }
+
+  circle {
+    fill: var(--mark);
+  }
+
+  path {
+    fill: none;
+    stroke: var(--sl-color-black);
+    stroke-width: 2.5;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+</style>

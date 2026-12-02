@@ -9,8 +9,8 @@ hero:
     - text: Get started
       link: /plyrix/docs/install/
       icon: right-arrow
-    - text: How it works
-      link: '#how-it-works'
+    - text: Why self-host
+      link: '#why-self-host'
       variant: secondary
     - text: GitHub
       link: https://github.com/patrickclery/plyrix
@@ -18,57 +18,26 @@ hero:
       variant: minimal
 ---
 
-import { Aside, Card, CardGrid, LinkCard } from '@astrojs/starlight/components';
-import FlowDiagram from '../../components/FlowDiagram.astro';
+import { Aside, LinkCard, CardGrid } from '@astrojs/starlight/components';
+import Compare from '../../components/Compare.astro';
 
-## How it works
+## Why self-host
 
-Everything inside the dashed line runs on your own machine. Pick a step to see the part of the picture it covers.
+plyrix exists because self-hosting and decentralization matter. LRCLIB publishes its whole database for anyone to download, so the lyrics for your library can live on your own hardware and not behind somebody else's service.
 
-<FlowDiagram />
+It is made for homelab enthusiasts, most of all anyone with a NAS and some storage to spare. If you already run Plex at home, plyrix adds lyrics the same way: on your own machine, with nothing asked of the outside world.
+
+<Compare />
+
+## What it costs
 
 <Aside type="caution" title="⚠️ You need a lot of disk space">
 plyrix is for people with a lot of disk space. LRCLIB's database dump is about 49 GB to download, and a first load peaks at 319.8 GB while the download and the unpacked database sit side by side. Measured 2026-11-11.
 </Aside>
 
-## Never touches an audio file
-
-plyrix writes only `.lrc` and `.txt` files beside your audio, and the promise is enforced in layers:
-
-<CardGrid>
-  <Card title="A tag reader with no write path">
-    Tags are read with a library that has no code to write them.
-  </Card>
-  <Card title="A runtime write tripwire">
-    A Python audit hook stops the run at any write-style operation in the library other than plyrix's own sidecar writes.
-  </Card>
-  <Card title="Import-linter contracts">
-    The module that reads audio and the module that writes sidecars can never import each other.
-  </Card>
-  <Card title="Byte-identity tests">
-    Tests check that every audio file is byte-for-byte unchanged after a run, and CI runs them on every change.
-  </Card>
-</CardGrid>
-
-## Bring your own LRCLIB
-
-<CardGrid>
-  <Card title="No lyrics shipped">
-    plyrix ships no lyrics and no data. It writes sidecars on your own machine, from your own copy of LRCLIB, and every lookup stays local.
-  </Card>
-  <Card title="Download the dump from LRCLIB">
-    Get LRCLIB's database dump yourself from [lrclib.net/db-dumps](https://lrclib.net/db-dumps). Each dump is about 49 GB compressed.
-  </Card>
-  <Card title="Disk space for the first load">
-    The download, about 49 GB, unpacks into LRCLIB's database, and both sit on disk until LRCLIB is ready, so a first load peaks at 319.8 GB apparent size, or 129.6 GB on disk on ZFS with lz4. Measured 2026-11-11.
-  </Card>
-</CardGrid>
-
-## Install
+## Get started
 
 <CardGrid>
   <LinkCard title="Install guide" href="/plyrix/docs/install/" description="Disk space, LRCLIB, the package and the container." />
-  <LinkCard title="PyPI package" href="https://pypi.org/project/plyrix/" description="uv tool install plyrix" />
-  <LinkCard title="Container image" href="https://github.com/patrickclery/plyrix/pkgs/container/plyrix" description="ghcr.io/patrickclery/plyrix for linux/amd64 and linux/arm64" />
-  <LinkCard title="Related projects" href="/plyrix/docs/related-projects/" description="LRCLIB, and a GUI option." />
+  <LinkCard title="Source on GitHub" href="https://github.com/patrickclery/plyrix" description="MIT licensed. Issues and pull requests are welcome." />
 </CardGrid>
