@@ -1,7 +1,9 @@
 ---
 // The splash page's hero, centred: a pill, the headline, the lead and the actions from the page's
-// `hero` frontmatter. It replaces Starlight's two-column hero.
+// `hero` frontmatter, then the phone-and-home-server picture. It replaces Starlight's two-column
+// hero.
 import { LinkButton } from '@astrojs/starlight/components';
+import Scene from './Scene.astro';
 
 const { data } = Astro.locals.starlightRoute.entry;
 const { title = data.title, tagline, actions = [] } = data.hero || {};
@@ -22,6 +24,7 @@ const { title = data.title, tagline, actions = [] } = data.hero || {};
       </div>
     )
   }
+  <Scene />
 </div>
 
 <style>

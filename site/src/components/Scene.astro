@@ -1,0 +1,406 @@
+---
+// The hero's picture: a phone playing a song with its lyric lines lighting up in turn, asking a
+// home server for it, and the server drawn as a house cut open to show what is inside. The app
+// on the phone is invented and its lyric lines are bars, so the picture holds no lyrics, no
+// artwork and nobody else's interface.
+//
+// It is drawn twice from the same parts: wide, and tall for narrow screens. CSS shows one.
+const BOX_H = 70;
+const LINES = [130, 150, 110, 142, 96];
+const LINE_SECONDS = 2;
+
+const parts = {
+  plex: { title: 'Plex', sub: 'serves your music' },
+  lrc: { title: '.lrc files', sub: 'beside each track' },
+  lrclib: { title: 'LRCLIB', sub: 'your own copy' },
+  plyrix: { title: 'plyrix', sub: 'matches tracks to lyrics', kind: 'core' },
+  music: { title: 'Music files', sub: 'read, never changed' },
+};
+
+const layouts = [
+  {
+    name: 'wide',
+    view: [1000, 520],
+    phone: 'translate(40 30)',
+    roof: 'M440 122 L715 24 L990 122 Z',
+    roofLabel: [715, 100],
+    body: { x: 462, y: 120, width: 506, height: 366 },
+    boxWidth: 180,
+    at: { plex: [490, 150], lrc: [760, 150], lrclib: [490, 270], plyrix: [760, 270], music: [760, 390] },
+    note: [490, 390],
+    arrows: [
+      { d: 'M262 172 H482', label: 'asks for the song', at: [362, 160], anchor: 'middle', kind: 'link' },
+      { d: 'M490 204 H270', label: 'song and lyrics', at: [362, 226], anchor: 'middle', kind: 'link' },
+      { d: 'M760 185 H678', label: 'reads', at: [719, 175], anchor: 'middle' },
+      { d: 'M850 270 V228', label: 'writes', at: [861, 254], anchor: 'start' },
+      { d: 'M670 305 H752', label: 'lyrics', at: [711, 295], anchor: 'middle' },
+      { d: 'M850 390 V348', label: 'tags', at: [861, 374], anchor: 'start' },
+    ],
+  },
+  {
+    name: 'tall',
+    view: [500, 925],
+    phone: 'translate(168 16) scale(0.78)',
+    roof: 'M8 560 L250 470 L492 560 Z',
+    roofLabel: [250, 544],
+    body: { x: 22, y: 558, width: 456, height: 350 },
+    boxWidth: 195,
+    at: { plex: [40, 590], lrc: [265, 590], lrclib: [40, 700], plyrix: [265, 700], music: [265, 810] },
+    note: [40, 810],
+    arrows: [
+      { d: 'M224 386 V472', label: 'asks for the song', at: [212, 434], anchor: 'end', kind: 'link' },
+      { d: 'M276 478 V392', label: 'song and lyrics', at: [288, 434], anchor: 'start', kind: 'link' },
+      { d: 'M265 625 H243' },
+      { d: 'M362 700 V668', label: 'writes', at: [373, 689], anchor: 'start' },
+      { d: 'M235 735 H257' },
+      { d: 'M362 810 V778', label: 'tags', at: [373, 799], anchor: 'start' },
+    ],
+  },
+];
+
+const LABEL =
+  'A phone plays a song in a music app while its lyric lines light up in turn. The phone asks your home server for the song, and the server sends back the song and its lyrics. Inside the server, plyrix reads tags from your music files, gets lyrics from your own copy of LRCLIB and writes .lrc files beside each track, which Plex reads. Lyric lookups never leave the house.';
+---
+
+<div class="scene">
+  {
+    layouts.map((layout) => (
+      <svg class={`scene-${layout.name}`} viewBox={`0 0 ${layout.view[0]} ${layout.view[1]}`} role="img" aria-label={LABEL}>
+        <defs>
+          <marker id={`scene-${layout.name}-arrow`} viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M1 1 L9 5 L1 9 Z" class="head" />
+          </marker>
+          <marker id={`scene-${layout.name}-link`} viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M1 1 L9 5 L1 9 Z" class="head head-link" />
+          </marker>
+        </defs>
+
+        {/* The house: a hard shadow, the walls, then the roof with its sign. */}
+        <rect class="shadow" x={layout.body.x + 7} y={layout.body.y + 7} width={layout.body.width} height={layout.body.height} rx="10" />
+        <rect class="wall" {...layout.body} rx="10" />
+        <path class="roof" d={layout.roof} />
+        <text class="roof-label" x={layout.roofLabel[0]} y={layout.roofLabel[1]} text-anchor="middle">
+          Your home server
+        </text>
+
+        {layout.arrows.map((arrow) => (
+          <g class:list={['arrow', arrow.kind]}>
+            <path d={arrow.d} />
+            {arrow.at && (
+              <text x={arrow.at[0]} y={arrow.at[1]} text-anchor={arrow.anchor}>
+                {arrow.label}
+              </text>
+            )}
+          </g>
+        ))}
+
+        {Object.entries(layout.at).map(([id, [x, y]]) => (
+          <g class:list={['box', parts[id].kind]}>
+            <rect class="shadow" x={x + 5} y={y + 5} width={layout.boxWidth} height={BOX_H} rx="10" />
+            <rect class="face" x={x} y={y} width={layout.boxWidth} height={BOX_H} rx="10" />
+            <text class="title" x={x + layout.boxWidth / 2} y={y + 31} text-anchor="middle">
+              {parts[id].title}
+            </text>
+            <text class="sub" x={x + layout.boxWidth / 2} y={y + 51} text-anchor="middle">
+              {parts[id].sub}
+            </text>
+          </g>
+        ))}
+
+        <g class="note">
+          <rect x={layout.note[0]} y={layout.note[1]} width={layout.boxWidth} height={BOX_H} rx="10" />
+          <text x={layout.note[0] + layout.boxWidth / 2} y={layout.note[1] + 30} text-anchor="middle">
+            Lyric lookups never
+          </text>
+          <text x={layout.note[0] + layout.boxWidth / 2} y={layout.note[1] + 49} text-anchor="middle">
+            leave the house.
+          </text>
+        </g>
+
+        {/* The phone, drawn at 210 by 460 and placed by the layout. */}
+        <g class="phone" transform={layout.phone}>
+          <rect class="shadow" x="7" y="7" width="210" height="460" rx="32" />
+          <rect class="case" width="210" height="460" rx="32" />
+          <rect class="screen" x="12" y="12" width="186" height="436" rx="22" />
+          <rect class="speaker" x="82" y="22" width="46" height="7" rx="3.5" />
+
+          <rect class="cover" x="45" y="46" width="120" height="120" rx="14" />
+          <circle class="disc" cx="105" cy="106" r="36" />
+          <circle class="disc" cx="105" cy="106" r="20" />
+          <circle class="disc-hole" cx="105" cy="106" r="6" />
+          <rect class="track" x="55" y="184" width="100" height="9" rx="4.5" />
+          <rect class="artist" x="75" y="201" width="60" height="7" rx="3.5" />
+
+          {LINES.map((width, index) => (
+            <g>
+              <rect class="line" x="30" y={232 + index * 26} width={width} height="9" rx="4.5" />
+              <rect class:list={['line-now', index === 2 && 'line-still']} x="30" y={231 + index * 26} width={width} height="11" rx="5.5" opacity="0">
+                <animate
+                  attributeName="opacity"
+                  values="0;1;1;0;0"
+                  keyTimes={`0;0.03;${1 / LINES.length};${1 / LINES.length + 0.03};1`}
+                  dur={`${LINES.length * LINE_SECONDS}s`}
+                  begin={`${index * LINE_SECONDS}s`}
+                  repeatCount="indefinite"
+                />
+              </rect>
+            </g>
+          ))}
+
+          <rect class="bar" x="30" y="378" width="150" height="4" rx="2" />
+          <rect class="bar-done" x="30" y="378" width="62" height="4" rx="2" />
+          <circle class="bar-done" cx="92" cy="380" r="5.5" />
+
+          <path class="control" d="M68 402 v20 l-15 -10 z M49 402 h4 v20 h-4 z" />
+          <circle class="control" cx="105" cy="412" r="18" />
+          <path class="pause" d="M98 404 h5 v16 h-5 z M107 404 h5 v16 h-5 z" />
+          <path class="control" d="M142 402 v20 l15 -10 z M157 402 h4 v20 h-4 z" />
+        </g>
+      </svg>
+    ))
+  }
+</div>
+
+<style>
+  .scene {
+    --scene-ink: var(--sl-color-white);
+    --scene-muted: var(--sl-color-gray-3);
+    --scene-rule: var(--sl-color-gray-4);
+    --scene-face: var(--sl-color-gray-6);
+    --scene-wall: var(--sl-color-black);
+    --scene-shadow: rgba(0, 0, 0, 0.55);
+    --scene-hi: #a3ff3c;
+    --scene-screen: #0d1517;
+    inline-size: min(64rem, 100cqi, 100vw - 2rem);
+    margin-top: 1rem;
+    text-align: start;
+  }
+
+  :global([data-theme='light']) .scene {
+    --scene-face: #fff;
+    --scene-wall: var(--sl-color-gray-7);
+    --scene-shadow: rgba(17, 94, 89, 0.22);
+    --scene-hi: #0f766e;
+  }
+
+  svg {
+    height: auto;
+    font-family: var(--sl-font);
+  }
+
+  /* One layout at a time: tall on narrow screens, wide from 50rem. */
+  .scene-wide {
+    display: none;
+  }
+
+  .scene-tall {
+    display: block;
+    max-inline-size: 30rem;
+    margin-inline: auto;
+  }
+
+  @media (min-width: 50rem) {
+    .scene-wide {
+      display: block;
+    }
+
+    .scene-tall {
+      display: none;
+    }
+  }
+
+  .shadow {
+    fill: var(--scene-shadow);
+  }
+
+  /* House */
+  .wall {
+    fill: var(--scene-wall);
+    stroke: var(--scene-ink);
+    stroke-width: 3;
+  }
+
+  .roof {
+    fill: var(--plyrix-tile);
+    stroke: var(--scene-ink);
+    stroke-width: 3;
+    stroke-linejoin: round;
+  }
+
+  .roof-label {
+    fill: #fff;
+    font-size: 15px;
+    font-weight: 700;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+  }
+
+  /* Boxes */
+  .face {
+    fill: var(--scene-face);
+    stroke: var(--scene-ink);
+    stroke-width: 2.5;
+  }
+
+  .title {
+    fill: var(--scene-ink);
+    font-size: 17px;
+    font-weight: 700;
+  }
+
+  .sub {
+    fill: var(--scene-muted);
+    font-size: 12.5px;
+  }
+
+  .core .face {
+    fill: var(--plyrix-tile);
+  }
+
+  .core .title {
+    fill: #fff;
+  }
+
+  .core .sub {
+    fill: rgba(255, 255, 255, 0.82);
+  }
+
+  .note rect {
+    fill: none;
+    stroke: var(--scene-hi);
+    stroke-width: 2;
+    stroke-dasharray: 6 6;
+  }
+
+  .note text {
+    fill: var(--scene-hi);
+    font-size: 14px;
+    font-weight: 600;
+  }
+
+  /* Arrows */
+  .arrow path {
+    fill: none;
+    stroke: var(--scene-ink);
+    stroke-width: 2.5;
+  }
+
+  .scene-wide .arrow path {
+    marker-end: url(#scene-wide-arrow);
+  }
+
+  .scene-tall .arrow path {
+    marker-end: url(#scene-tall-arrow);
+  }
+
+  .arrow text {
+    fill: var(--scene-muted);
+    font-size: 12.5px;
+  }
+
+  .arrow.link path {
+    stroke: var(--scene-hi);
+    stroke-width: 3;
+    stroke-dasharray: 9 7;
+    stroke-linecap: round;
+  }
+
+  .scene-wide .arrow.link path {
+    marker-end: url(#scene-wide-link);
+  }
+
+  .scene-tall .arrow.link path {
+    marker-end: url(#scene-tall-link);
+  }
+
+  .arrow.link text {
+    fill: var(--scene-ink);
+    font-size: 14px;
+    font-weight: 600;
+  }
+
+  .head {
+    fill: var(--scene-ink);
+  }
+
+  .head-link {
+    fill: var(--scene-hi);
+  }
+
+  .scene-tall .title {
+    font-size: 18px;
+  }
+
+  .scene-tall .sub {
+    font-size: 13.5px;
+  }
+
+  .scene-tall .arrow text,
+  .scene-tall .note text {
+    font-size: 15px;
+  }
+
+  /* Phone: the same in both themes, as a phone's screen is its own light. */
+  .case {
+    fill: #1c2526;
+    stroke: var(--scene-ink);
+    stroke-width: 3;
+  }
+
+  .screen {
+    fill: var(--scene-screen);
+  }
+
+  .speaker {
+    fill: #2c3839;
+  }
+
+  .cover {
+    fill: var(--plyrix-tile);
+  }
+
+  .disc {
+    fill: none;
+    stroke: rgba(255, 255, 255, 0.5);
+    stroke-width: 2;
+  }
+
+  .disc-hole {
+    fill: rgba(255, 255, 255, 0.85);
+  }
+
+  .track {
+    fill: rgba(255, 255, 255, 0.9);
+  }
+
+  .artist,
+  .line,
+  .bar {
+    fill: rgba(255, 255, 255, 0.28);
+  }
+
+  .line-now,
+  .bar-done {
+    fill: var(--plyrix-highlight);
+  }
+
+  .control {
+    fill: rgba(255, 255, 255, 0.9);
+  }
+
+  .pause {
+    fill: var(--scene-screen);
+  }
+
+  /* With reduced motion the lines hold still, the middle one lit. */
+  @media (prefers-reduced-motion: reduce) {
+    .line-now {
+      display: none;
+    }
+
+    .line-now.line-still {
+      display: inline;
+      opacity: 1;
+    }
+  }
+</style>
