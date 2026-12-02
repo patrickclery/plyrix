@@ -5,7 +5,7 @@
   <img src="assets/brand/lockup.svg" alt="plyrix">
 </picture>
 
-Why rely on lyrics services that track your metadata? Download the entire LRCLIB database once and host it locally.
+Why rely on lyrics services that track your metadata? LRCLIB publishes its whole lyrics database as a free download, so you can host it yourself.
 
 plyrix gives your Plex music library lyrics from your own LRCLIB database, without touching an audio file. It walks a library and writes a `.lrc` beside each track that has synced lyrics and a `.txt` for plain-only ones, and a `.txt` it didn't write is never replaced. plyrix ships no lyrics and no data: you download LRCLIB's database dump yourself, from https://lrclib.net/db-dumps, and every lookup stays on your machine. Tested on ZFS on Linux only.
 

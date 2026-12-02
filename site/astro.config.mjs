@@ -6,7 +6,7 @@ import { defineConfig, passthroughImageService } from 'astro/config';
 import starlight from '@astrojs/starlight';
 
 const lead =
-  'Why rely on lyrics services that track your metadata? Download the entire LRCLIB database once and host it locally.';
+  'Why rely on lyrics services that track your metadata? LRCLIB publishes its whole lyrics database as a free download, so you can host it yourself.';
 
 export default defineConfig({
   site: 'https://patrickclery.com',
