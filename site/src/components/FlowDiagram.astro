@@ -1,0 +1,586 @@
+---
+// The landing page's flow diagram: plyrix's parts as boxes, what moves between them as arrows,
+// and five steps that light up the part of the picture each one covers. Without JavaScript, or
+// before it loads, every arrow is lit and the steps read as a plain list.
+//
+// The picture is drawn twice from the same parts: a wide layout, and a tall one for narrow
+// screens, where the wide one would be too small to read. CSS shows one of them.
+const H = 76;
+
+const parts = {
+  dump: { title: 'LRCLIB database dump', sub: 'about 49 GB, from lrclib.net', steps: [1] },
+  lrclib: { title: 'Your LRCLIB server', sub: 'local, with the full dump', steps: [1, 3] },
+  plyrix: { title: 'plyrix', sub: 'matches tracks to lyrics', steps: [2, 3, 4], kind: 'core' },
+  library: { title: 'Music library', sub: 'audio files, never written', steps: [2] },
+  sidecars: { title: 'Sidecars', sub: '.lrc synced, .txt plain', steps: [4, 5] },
+  state: { title: 'State database', sub: 'outcomes and refresh queue', steps: [4, 5] },
+  lidarr: { title: 'Lidarr', sub: 'optional, on each import', steps: [2], kind: 'optional' },
+  plex: { title: 'Plex Media Server', sub: 'album metadata refresh', steps: [5] },
+  player: { title: 'Plexamp', sub: 'lyrics scroll with playback', steps: [5] },
+};
+
+const flows = {
+  load: { label: 'load once', steps: [1] },
+  tags: { label: 'reads tags', steps: [2] },
+  import: { label: 'on import', steps: [2], kind: 'optional' },
+  ask: { label: 'asks', steps: [3] },
+  lyrics: { label: 'lyrics', steps: [3] },
+  write: { label: 'writes', steps: [4] },
+  record: { label: 'records', steps: [4] },
+  refresh: { label: 'plex-refresh', steps: [5] },
+  attach: { label: 'attaches', steps: [5] },
+  serve: { label: 'serves', steps: [5] },
+};
+
+// Per layout: each box's top-left corner, and each arrow's path, which runs the way the arrow
+// points, with where its label sits and how the label is aligned. An arrow with no `at` has no
+// room for a label in that layout.
+const layouts = [
+  {
+    name: 'wide',
+    view: [1000, 600],
+    boxWidth: 220,
+    zone: { x: 12, y: 128, width: 976, height: 458 },
+    outside: [34, 58],
+    at: {
+      dump: [740, 20],
+      lrclib: [740, 182],
+      plyrix: [390, 182],
+      library: [40, 182],
+      sidecars: [40, 332],
+      state: [390, 332],
+      lidarr: [740, 332],
+      plex: [390, 477],
+      player: [740, 477],
+    },
+    paths: {
+      load: { d: 'M850 96 V174', at: [838, 158], anchor: 'end' },
+      tags: { d: 'M260 208 H382', at: [321, 198], anchor: 'middle' },
+      import: {
+        d: 'M740 370 H685 a10 10 0 0 1 -10 -10 V310 a10 10 0 0 0 -10 -10 H580 a10 10 0 0 1 -10 -10 V266',
+        at: [622, 291],
+        anchor: 'middle',
+      },
+      ask: { d: 'M610 208 H732', at: [671, 198], anchor: 'middle' },
+      lyrics: { d: 'M740 236 H618', at: [679, 254], anchor: 'middle' },
+      write: {
+        d: 'M390 238 H320 a10 10 0 0 0 -10 10 V360 a10 10 0 0 1 -10 10 H268',
+        at: [318, 300],
+        anchor: 'start',
+      },
+      record: { d: 'M500 258 V324', at: [488, 298], anchor: 'end' },
+      refresh: { d: 'M500 408 V469', at: [512, 444], anchor: 'start' },
+      attach: { d: 'M390 515 H160 a10 10 0 0 1 -10 -10 V416', at: [270, 505], anchor: 'middle' },
+      serve: { d: 'M610 515 H732', at: [671, 505], anchor: 'middle' },
+    },
+  },
+  {
+    name: 'tall',
+    view: [500, 830],
+    boxWidth: 215,
+    zone: { x: 6, y: 122, width: 488, height: 700 },
+    outside: [20, 46],
+    at: {
+      dump: [271, 20],
+      library: [14, 166],
+      lrclib: [271, 166],
+      lidarr: [14, 306],
+      plyrix: [271, 306],
+      sidecars: [14, 446],
+      state: [271, 446],
+      plex: [271, 586],
+      player: [271, 726],
+    },
+    paths: {
+      load: { d: 'M378 96 V158', at: [388, 114], anchor: 'start' },
+      tags: {
+        d: 'M121 242 V264 a10 10 0 0 0 10 10 H295 a10 10 0 0 1 10 10 V298',
+        at: [205, 266],
+        anchor: 'middle',
+      },
+      import: { d: 'M229 344 H263' },
+      ask: { d: 'M352 306 V250', at: [344, 282], anchor: 'end' },
+      lyrics: { d: 'M412 242 V298', at: [420, 282], anchor: 'start' },
+      write: {
+        d: 'M305 382 V404 a10 10 0 0 1 -10 10 H131 a10 10 0 0 0 -10 10 V438',
+        at: [205, 406],
+        anchor: 'middle',
+      },
+      record: { d: 'M378 382 V438', at: [388, 418], anchor: 'start' },
+      refresh: { d: 'M378 522 V578', at: [388, 556], anchor: 'start' },
+      attach: { d: 'M271 624 H131 a10 10 0 0 1 -10 -10 V530', at: [200, 614], anchor: 'middle' },
+      serve: { d: 'M378 662 V718', at: [388, 696], anchor: 'start' },
+    },
+  },
+];
+
+const LABEL =
+  'How plyrix works: an LRCLIB database dump is loaded once into your own LRCLIB server. plyrix reads tags from your music library, asks that server for lyrics, writes sidecar files beside the tracks and records the outcome in its state database. plyrix plex-refresh then asks Plex Media Server to refresh the albums, Plex attaches the sidecars, and Plexamp shows the lyrics. Lidarr can optionally start plyrix on each import.';
+
+const steps = [
+  {
+    title: 'Load LRCLIB once',
+    text: "Download LRCLIB's database dump and load it into your own LRCLIB server. Nothing is looked up online after that.",
+  },
+  {
+    title: 'Read the tags',
+    text: "plyrix walks your library and reads each track's tags. The code that reads audio cannot write. Lidarr can also start it on each import.",
+  },
+  {
+    title: 'Look up locally',
+    text: 'plyrix asks your LRCLIB server for the lyrics. It refuses lrclib.net, so every lookup stays on your machine.',
+  },
+  {
+    title: 'Write sidecars',
+    text: 'A .lrc goes beside each track that has synced lyrics, and a .txt beside plain ones. The state database records the outcome and queues the sidecar for Plex.',
+  },
+  {
+    title: 'Refresh in Plex',
+    text: 'plyrix plex-refresh asks Plex to refresh each album that gained a sidecar. Plex attaches it, and the lyrics scroll with playback.',
+  },
+];
+---
+
+<section class="pf" data-plyrix-flow>
+  <div class="pf-canvas">
+    {
+      layouts.map((layout) => (
+        <svg class={`pf-${layout.name}`} viewBox={`0 0 ${layout.view[0]} ${layout.view[1]}`} role="img" aria-label={LABEL}>
+          <defs>
+            <marker id={`pf-${layout.name}-arrow`} viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M1 1 L9 5 L1 9 Z" class="pf-head" />
+            </marker>
+            <marker id={`pf-${layout.name}-arrow-on`} viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M1 1 L9 5 L1 9 Z" class="pf-head pf-head-on" />
+            </marker>
+          </defs>
+
+          <text class="pf-zone-label" x={layout.outside[0]} y={layout.outside[1]}>
+            Internet
+          </text>
+          <text class="pf-zone-note" x={layout.outside[0]} y={layout.outside[1] + 22}>
+            The dump is the only download.
+          </text>
+          <rect class="pf-zone" {...layout.zone} rx="20" />
+          <text class="pf-zone-label" x={layout.zone.x + 22} y={layout.zone.y + 30}>
+            Your machine
+          </text>
+
+          {Object.entries(layout.paths).map(([id, path]) => (
+            <g class:list={['pf-edge', flows[id].kind && `pf-${flows[id].kind}`]} data-steps={flows[id].steps.join(' ')}>
+              <path id={`pf-${layout.name}-${id}`} class="pf-line" d={path.d} />
+              <circle class="pf-dot" r="4.5">
+                <animateMotion dur="1.8s" repeatCount="indefinite">
+                  <mpath href={`#pf-${layout.name}-${id}`} />
+                </animateMotion>
+              </circle>
+              {path.at && (
+                <text class="pf-label" x={path.at[0]} y={path.at[1]} text-anchor={path.anchor}>
+                  {flows[id].label}
+                </text>
+              )}
+            </g>
+          ))}
+
+          {Object.entries(layout.at).map(([id, [x, y]]) => (
+            <g class:list={['pf-node', parts[id].kind && `pf-${parts[id].kind}`]} data-steps={parts[id].steps.join(' ')}>
+              <rect x={x} y={y} width={layout.boxWidth} height={H} rx="12" />
+              <text class="pf-title" x={x + layout.boxWidth / 2} y={y + 33} text-anchor="middle">
+                {parts[id].title}
+              </text>
+              <text class="pf-sub" x={x + layout.boxWidth / 2} y={y + 54} text-anchor="middle">
+                {parts[id].sub}
+              </text>
+            </g>
+          ))}
+        </svg>
+      ))
+    }
+  </div>
+
+  <div class="pf-bar">
+    <button type="button" class="pf-play" data-play hidden aria-pressed="false">Pause</button>
+  </div>
+
+  <ol class="pf-steps">
+    {
+      steps.map((step, index) => (
+        <li>
+          <button type="button" class="pf-step" data-step={index + 1} aria-pressed="false">
+            <span class="pf-num" aria-hidden="true">
+              {index + 1}
+            </span>
+            <span class="pf-step-title">{step.title}</span>
+            <span class="pf-step-text">{step.text}</span>
+          </button>
+        </li>
+      ))
+    }
+  </ol>
+</section>
+
+<script>
+  const STEP_MS = 4500;
+
+  for (const root of document.querySelectorAll<HTMLElement>('[data-plyrix-flow]')) {
+    const parts = [...root.querySelectorAll<SVGGElement>('[data-steps]')];
+    const buttons = [...root.querySelectorAll<HTMLButtonElement>('[data-step]')];
+    const play = root.querySelector<HTMLButtonElement>('[data-play]')!;
+    const still = window.matchMedia('(prefers-reduced-motion: reduce)');
+    let current = 0;
+    let timer: number | undefined;
+
+    const show = (step: number) => {
+      current = step;
+      root.dataset.active = String(step);
+      for (const part of parts) {
+        part.classList.toggle('is-on', part.dataset.steps!.split(' ').includes(String(step)));
+      }
+      for (const button of buttons) {
+        button.setAttribute('aria-pressed', String(Number(button.dataset.step) === step));
+      }
+    };
+
+    const stop = () => {
+      window.clearInterval(timer);
+      timer = undefined;
+      play.textContent = 'Play';
+      play.setAttribute('aria-pressed', 'false');
+    };
+
+    const start = () => {
+      stop();
+      if (current === 0) show(1);
+      timer = window.setInterval(() => show((current % buttons.length) + 1), STEP_MS);
+      play.textContent = 'Pause';
+      play.setAttribute('aria-pressed', 'true');
+    };
+
+    for (const button of buttons) {
+      button.addEventListener('click', () => {
+        stop();
+        show(Number(button.dataset.step));
+      });
+    }
+    play.addEventListener('click', () => (timer === undefined ? start() : stop()));
+    play.hidden = false;
+
+    // With reduced motion the whole picture stays lit until a step is picked.
+    if (still.matches) stop();
+    else start();
+  }
+</script>
+
+<style>
+  .pf {
+    --pf-hi: #a3ff3c;
+    --pf-hi-soft: rgba(163, 255, 60, 0.18);
+    --pf-ink: var(--sl-color-white);
+    --pf-muted: var(--sl-color-gray-3);
+    --pf-rule: var(--sl-color-gray-5);
+    --pf-fill: var(--sl-color-gray-6);
+    margin-top: 1.5rem;
+  }
+
+  :global([data-theme='light']) .pf {
+    --pf-hi: #0f766e;
+    --pf-hi-soft: rgba(15, 118, 110, 0.14);
+    --pf-fill: var(--sl-color-gray-7);
+  }
+
+  .pf-canvas {
+    border: 1px solid var(--pf-rule);
+    border-radius: 1rem;
+    background:
+      radial-gradient(40rem 16rem at top, var(--pf-hi-soft), transparent),
+      var(--sl-color-bg);
+    box-shadow: 0 0 40px var(--pf-hi-soft);
+  }
+
+  svg {
+    height: auto;
+    font-family: var(--sl-font);
+  }
+
+  /* One layout at a time: tall on narrow screens, wide from 50rem. */
+  .pf-wide {
+    display: none;
+  }
+
+  .pf-tall {
+    display: block;
+  }
+
+  @media (min-width: 50rem) {
+    .pf-wide {
+      display: block;
+    }
+
+    .pf-tall {
+      display: none;
+    }
+  }
+
+  /* The tall layout is drawn at half the width, so its text is set larger to read the same. */
+  .pf-tall .pf-title {
+    font-size: 18px;
+  }
+
+  .pf-tall .pf-sub,
+  .pf-tall .pf-label,
+  .pf-tall .pf-zone-note {
+    font-size: 14px;
+  }
+
+  .pf-tall .pf-core .pf-title {
+    font-size: 20px;
+  }
+
+  .pf-zone {
+    fill: none;
+    stroke: var(--pf-rule);
+    stroke-width: 1.5;
+    stroke-dasharray: 6 7;
+  }
+
+  .pf-zone-label {
+    fill: var(--pf-muted);
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+
+  .pf-zone-note {
+    fill: var(--pf-muted);
+    font-size: 12.5px;
+  }
+
+  /* Boxes */
+  .pf-node rect {
+    fill: var(--pf-fill);
+    stroke: var(--pf-rule);
+    stroke-width: 1.5;
+    transition:
+      stroke 300ms ease,
+      filter 300ms ease;
+  }
+
+  .pf-title {
+    fill: var(--pf-ink);
+    font-size: 16px;
+    font-weight: 600;
+  }
+
+  .pf-sub {
+    fill: var(--pf-muted);
+    font-size: 12.5px;
+  }
+
+  .pf-core rect {
+    fill: var(--plyrix-tile);
+    stroke: var(--plyrix-tile);
+  }
+
+  .pf-core .pf-title {
+    fill: #fff;
+    font-size: 18px;
+  }
+
+  .pf-core .pf-sub {
+    fill: rgba(255, 255, 255, 0.82);
+  }
+
+  .pf-node.pf-optional rect {
+    stroke-dasharray: 5 5;
+  }
+
+  /* Arrows */
+  .pf-line {
+    fill: none;
+    stroke: var(--pf-muted);
+    stroke-width: 1.75;
+    transition: stroke 300ms ease;
+  }
+
+  .pf-wide .pf-line {
+    marker-end: url(#pf-wide-arrow);
+  }
+
+  .pf-tall .pf-line {
+    marker-end: url(#pf-tall-arrow);
+  }
+
+  .pf-edge.pf-optional .pf-line {
+    stroke-dasharray: 5 5;
+  }
+
+  .pf-head {
+    fill: var(--pf-muted);
+  }
+
+  .pf-head-on {
+    fill: var(--pf-hi);
+  }
+
+  .pf-label {
+    fill: var(--pf-muted);
+    font-size: 12.5px;
+    transition: fill 300ms ease;
+  }
+
+  .pf-dot {
+    fill: var(--pf-hi);
+  }
+
+  /* Lit: everything when no step is picked, else the parts of the picked step. */
+  .pf:not([data-active]) .pf-line,
+  .pf-edge.is-on .pf-line {
+    stroke: var(--pf-hi);
+  }
+
+  .pf:not([data-active]) .pf-wide .pf-line,
+  .pf-wide .pf-edge.is-on .pf-line {
+    marker-end: url(#pf-wide-arrow-on);
+  }
+
+  .pf:not([data-active]) .pf-tall .pf-line,
+  .pf-tall .pf-edge.is-on .pf-line {
+    marker-end: url(#pf-tall-arrow-on);
+  }
+
+  .pf:not([data-active]) .pf-label,
+  .pf-edge.is-on .pf-label {
+    fill: var(--pf-ink);
+  }
+
+  .pf-node.is-on rect {
+    stroke: var(--pf-hi);
+    stroke-width: 2;
+    filter: drop-shadow(0 0 10px var(--pf-hi-soft));
+  }
+
+  .pf[data-active] .pf-edge:not(.is-on) .pf-dot {
+    display: none;
+  }
+
+  .pf[data-active] .pf-node,
+  .pf[data-active] .pf-edge {
+    transition: opacity 300ms ease;
+  }
+
+  .pf[data-active] .pf-node:not(.is-on),
+  .pf[data-active] .pf-edge:not(.is-on) {
+    opacity: 0.55;
+  }
+
+  /* Steps */
+  .pf-bar {
+    display: flex;
+    justify-content: flex-end;
+    margin-top: 0.75rem;
+  }
+
+  .pf-play {
+    padding: 0.25rem 0.9rem;
+    border: 1px solid var(--pf-rule);
+    border-radius: 999px;
+    background: transparent;
+    color: var(--sl-color-text);
+    font: inherit;
+    font-size: var(--sl-text-sm);
+    cursor: pointer;
+  }
+
+  .pf-play:hover {
+    border-color: var(--pf-hi);
+    color: var(--pf-ink);
+  }
+
+  .pf-steps {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 0.75rem;
+    margin: 0.75rem 0 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  /* The item is a grid so the button fills it, which keeps a row of steps the same height. */
+  .pf-steps li {
+    display: grid;
+    margin: 0;
+  }
+
+  .pf-step {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 0.25rem 0.75rem;
+    padding: 1rem;
+    border: 1px solid var(--pf-rule);
+    border-radius: 0.75rem;
+    background: var(--pf-fill);
+    color: var(--sl-color-text);
+    font: inherit;
+    text-align: start;
+    align-content: start;
+    cursor: pointer;
+    transition:
+      border-color 200ms ease,
+      box-shadow 200ms ease;
+  }
+
+  .pf-step:hover,
+  .pf-step[aria-pressed='true'] {
+    border-color: var(--pf-hi);
+    box-shadow: 0 0 20px var(--pf-hi-soft);
+  }
+
+  .pf-num {
+    display: grid;
+    place-items: center;
+    width: 1.6rem;
+    height: 1.6rem;
+    border: 1px solid var(--pf-rule);
+    border-radius: 999px;
+    color: var(--pf-muted);
+    font-size: var(--sl-text-sm);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .pf-step[aria-pressed='true'] .pf-num {
+    border-color: var(--plyrix-tile);
+    background: var(--plyrix-tile);
+    color: #fff;
+  }
+
+  .pf-step-title {
+    align-self: center;
+    color: var(--pf-ink);
+    font-weight: 600;
+  }
+
+  .pf-step-text {
+    grid-column: 1 / -1;
+    font-size: var(--sl-text-sm);
+    line-height: 1.5;
+  }
+
+  @media (min-width: 72rem) {
+    .pf-steps {
+      grid-template-columns: repeat(5, 1fr);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .pf-dot {
+      display: none;
+    }
+
+    .pf *,
+    .pf {
+      transition: none !important;
+    }
+  }
+</style>

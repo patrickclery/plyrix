@@ -14,37 +14,35 @@
   --sl-color-accent-high: #0b3d3a;
 }
 
-/* The landing page's hook: four lyric lines drawn in CSS, the third one now playing. No text. */
-.plyrix-lines {
-  display: flex;
-  flex-direction: column;
-  gap: 0.6rem;
-  max-width: 22rem;
-  box-sizing: border-box;
-  margin: 0 auto 2rem;
-  padding: 1.5rem;
-  border-radius: 1rem;
-  background: var(--plyrix-tile);
+/* The hero's glow and pill, in both themes. */
+:root {
+  --plyrix-glow: rgba(163, 255, 60, 0.09);
+  --plyrix-pill-rule: rgba(163, 255, 60, 0.3);
 }
 
-.plyrix-lines span {
-  display: block;
-  height: 0.6rem;
-  border-radius: 999px;
-  background: var(--plyrix-line);
-  opacity: 0.55;
+:root[data-theme='light'] {
+  --plyrix-glow: rgba(17, 94, 89, 0.09);
+  --plyrix-pill-rule: rgba(17, 94, 89, 0.3);
 }
 
-.plyrix-lines span:nth-child(2) {
-  width: 15rem;
+/* Cards on the splash page: rounded, one accent, and a glow on hover. */
+.sl-markdown-content .card,
+.sl-markdown-content .sl-link-card {
+  border-radius: 0.75rem;
+  transition:
+    border-color 200ms ease,
+    box-shadow 200ms ease;
 }
 
-.plyrix-lines span:nth-child(4) {
-  width: 12rem;
+.sl-markdown-content .card:hover,
+.sl-markdown-content .sl-link-card:hover {
+  border-color: var(--plyrix-pill-rule);
+  box-shadow: 0 0 20px var(--plyrix-glow);
 }
 
-.plyrix-lines span.now {
-  height: 0.8rem;
-  background: var(--plyrix-highlight);
-  opacity: 1;
+@media (prefers-reduced-motion: reduce) {
+  .sl-markdown-content .card,
+  .sl-markdown-content .sl-link-card {
+    transition: none;
+  }
 }
