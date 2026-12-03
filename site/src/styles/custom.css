@@ -46,3 +46,17 @@
     transition: none;
   }
 }
+
+/* On the landing page the header is not a bar: no background, no line, and it scrolls away. On
+   wide screens it sits on the same band as the headline, which is centred between its two ends. */
+:root[data-has-hero] .page > header.header {
+  position: absolute;
+  border-bottom: 0;
+  background: transparent;
+}
+
+@media (min-width: 64rem) {
+  :root[data-has-hero] .main-frame {
+    padding-top: 0;
+  }
+}

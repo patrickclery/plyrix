@@ -1,6 +1,6 @@
 ---
 // The header's search box, on the docs pages only. The landing page has nothing to search, so it
-// shows a link into the guide there, and the reader meets the search box once inside it.
+// shows a link into the docs there, and the reader meets the search box once inside them.
 import Default from '@astrojs/starlight/components/Search.astro';
 
 const splash = Astro.locals.starlightRoute.entry.data.template === 'splash';
@@ -8,8 +8,8 @@ const splash = Astro.locals.starlightRoute.entry.data.template === 'splash';
 
 {
   splash ? (
-    <a class="guide" href="/plyrix/docs/install/">
-      Read the guide <span aria-hidden="true">→</span>
+    <a class="docs" href="/plyrix/docs/install/">
+      Docs
     </a>
   ) : (
     <Default>
@@ -19,19 +19,15 @@ const splash = Astro.locals.starlightRoute.entry.data.template === 'splash';
 }
 
 <style>
-  .guide {
-    display: inline-block;
-    padding: 0.35rem 1rem;
-    border: 1px solid var(--plyrix-pill-rule);
-    border-radius: 999px;
-    color: var(--sl-color-text-accent);
-    font-size: var(--sl-text-sm);
+  .docs {
+    margin-inline-start: auto;
+    color: var(--sl-color-white);
+    font-size: var(--sl-text-base);
     font-weight: 600;
     text-decoration: none;
-    white-space: nowrap;
   }
 
-  .guide:hover {
-    border-color: var(--sl-color-text-accent);
+  .docs:hover {
+    color: var(--sl-color-text-accent);
   }
 </style>
