@@ -1,19 +1,23 @@
 ---
 // The hero's picture: a phone playing a song with its lyric lines lighting up in turn, asking a
 // home server for it, and the server drawn as a house cut open to show what is inside. The app
-// on the phone is invented and so are its lyric lines, written for this picture, so it holds no
-// real song's lyrics, no artwork and nobody else's interface.
+// on the phone is invented. The lyric lines are the opening of "Echoplex" by Nine Inch Nails, from
+// The Slip, which the band released under CC BY-NC-SA 3.0 US. That licence asks for credit, which
+// the caption gives, and for this picture to be shared under the same licence, not the repo's MIT.
 //
 // It is drawn twice from the same parts: wide, and tall for narrow screens. CSS shows one.
 const BOX_H = 70;
-const LINES = [
-  'Radio hums in the dark',
-  'Every word comes home',
-  'Sing it back to me',
-  'Loud as the open road',
-  'Till the morning light',
+const LYRICS = [
+  ['Nice and high', 'and far apart'],
+  ['Just like they said'],
+  ['I built this place', 'with broken parts'],
+  ['Just like they said'],
 ];
-const LINE_SECONDS = 2;
+let row = 0;
+const units = LYRICS.map((rows) => rows.map((text) => ({ text, y: 240 + 22 * row++ })));
+const STILL = 2;
+const wave = Array.from({ length: 38 }, (_, i) => Math.round((4 + 14 * Math.abs(Math.sin(i * 1.7) * Math.cos(i * 0.6 + 1))) * 10) / 10);
+const LINE_SECONDS = 2.5;
 
 const parts = {
   server: { title: 'Music server', sub: 'Plex, Navidrome, Jellyfin' },
@@ -138,31 +142,37 @@ const LABEL =
             <ellipse cx="86" cy="130" rx="12" ry="9" transform="rotate(-18 86 130)" />
             <ellipse cx="126" cy="120" rx="12" ry="9" transform="rotate(-18 126 120)" />
           </g>
-          <rect class="track" x="55" y="184" width="100" height="9" rx="4.5" />
-          <rect class="artist" x="75" y="201" width="60" height="7" rx="3.5" />
+          <text class="track" x="105" y="192" text-anchor="middle">Echoplex</text>
+          <text class="artist" x="105" y="209" text-anchor="middle">Nine Inch Nails</text>
 
-          {LINES.map((line, index) => (
+          {units.map((unit, index) => (
             <g>
-              <text class="line" x="105" y={242 + index * 26} text-anchor="middle">
-                {line}
-              </text>
-              <text class:list={['line', 'line-now', index === 2 && 'line-still']} x="105" y={242 + index * 26} text-anchor="middle" opacity="0">
-                {line}
+              {unit.map((r) => (
+                <text class="line" x="105" y={r.y} text-anchor="middle">
+                  {r.text}
+                </text>
+              ))}
+              <g class:list={['line-now', index === STILL && 'line-still']} opacity="0">
+                {unit.map((r) => (
+                  <text class="line" x="105" y={r.y} text-anchor="middle">
+                    {r.text}
+                  </text>
+                ))}
                 <animate
                   attributeName="opacity"
                   values="0;1;1;0;0"
-                  keyTimes={`0;0.03;${1 / LINES.length};${1 / LINES.length + 0.03};1`}
-                  dur={`${LINES.length * LINE_SECONDS}s`}
+                  keyTimes={`0;0.03;${1 / units.length};${1 / units.length + 0.03};1`}
+                  dur={`${units.length * LINE_SECONDS}s`}
                   begin={`${index * LINE_SECONDS}s`}
                   repeatCount="indefinite"
                 />
-              </text>
+              </g>
             </g>
           ))}
 
-          <rect class="bar" x="30" y="378" width="150" height="4" rx="2" />
-          <rect class="bar-done" x="30" y="378" width="62" height="4" rx="2" />
-          <circle class="bar-done" cx="92" cy="380" r="5.5" />
+          {wave.map((height, i) => (
+            <rect class={i < 15 ? 'bar-done' : 'bar'} x={30 + i * 4} y={380 - height / 2} width="2.5" height={height} rx="1.25" />
+          ))}
 
           <path class="control" d="M68 402 v20 l-15 -10 z M49 402 h4 v20 h-4 z" />
           <circle class="control" cx="105" cy="412" r="18" />
@@ -172,6 +182,10 @@ const LABEL =
       </svg>
     ))
   }
+  <p class="credit">
+    Lyrics on the phone: “Echoplex” by Nine Inch Nails, from <cite>The Slip</cite>, used under{' '}
+    <a href="https://creativecommons.org/licenses/by-nc-sa/3.0/us/">CC BY-NC-SA 3.0 US</a>. This picture is shared under the same licence.
+  </p>
 </div>
 
 <style>
@@ -377,12 +391,29 @@ const LABEL =
   }
 
   .track {
-    fill: rgba(255, 255, 255, 0.9);
+    fill: rgba(255, 255, 255, 0.95);
+    font-size: 15px;
+    font-weight: 700;
   }
 
-  .artist,
+  .artist {
+    fill: rgba(255, 255, 255, 0.55);
+    font-size: 11.5px;
+  }
+
   .bar {
     fill: rgba(255, 255, 255, 0.28);
+  }
+
+  .credit {
+    margin-top: 0.75rem;
+    color: var(--scene-muted);
+    font-size: var(--sl-text-xs);
+    text-align: center;
+  }
+
+  .credit a {
+    color: var(--sl-color-text-accent);
   }
 
   .line {
@@ -391,12 +422,12 @@ const LABEL =
     font-weight: 600;
   }
 
-  .line-now,
+  .line-now .line,
   .bar-done {
     fill: var(--plyrix-highlight);
   }
 
-  .line-now {
+  .line-now .line {
     font-weight: 700;
   }
 
