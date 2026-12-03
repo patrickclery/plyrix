@@ -662,15 +662,15 @@ def test_a_solid_white_wordmark_is_palette() -> None:
 
 # The brand note for Phase 5 (D-06) -----------------------------------------------------------
 
-NON_AFFILIATION = "plyrix is an independent project, not affiliated with or endorsed by Plex, Inc."
+TRADEMARK = "Plex is a trademark of Plex, Inc."
 
 
 def readme() -> str:
     return (BRAND / "README.md").read_text()
 
 
-def test_readme_states_non_affiliation() -> None:
-    assert NON_AFFILIATION in readme()
+def test_readme_names_the_trademark() -> None:
+    assert TRADEMARK in readme()
 
 
 def test_readme_credits_the_font() -> None:

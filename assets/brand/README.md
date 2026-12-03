@@ -35,13 +35,9 @@ Mozilla Foundation and Telefonica S.A., bBox Type GmbH and Carrois Corporate GbR
 Font Name "Fira"" and "Licensed under the Open Font License, version 1.1 or later". Fira Sans is
 licensed under the SIL Open Font License 1.1 (https://openfontlicense.org).
 
-## Non-affiliation
+## Other names
 
-Use this sentence wherever the logo appears beside Plex:
-
-plyrix is an independent project, not affiliated with or endorsed by Plex, Inc.
-
-Plex is a trademark of Plex, Inc.
+plyrix isn't tied to one music server, so don't present it as part of any of them. Plex is a trademark of Plex, Inc.
 
 ## Regenerating
 

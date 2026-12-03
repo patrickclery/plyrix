@@ -234,7 +234,7 @@ LEAD = (
     "Why rely on lyrics services that track your metadata? "
     "LRCLIB publishes its whole lyrics database as a free download, so you can host it yourself."
 )
-DISCLAIMER = "plyrix is an independent project, not affiliated with or endorsed by Plex, Inc."
+ANY_SERVER = "plyrix isn't tied to one music server. It writes plain lyric files beside your tracks, which Plex, Navidrome and Jellyfin all read."
 SOURCE_NOTE = re.compile(r"measured \d{4}-\d{2}-\d{2}", re.IGNORECASE)
 
 
@@ -377,8 +377,8 @@ def test_lyrics_and_legal_gives_the_stance_and_the_routes() -> None:
 def test_the_license_section_and_the_footer() -> None:
     text = section("License")
     assert "MIT" in text and "[LICENSE](LICENSE)" in text
-    assert blocks(readme())[-1] == DISCLAIMER
-    assert readme().count(DISCLAIMER) == 1
+    assert blocks(readme())[-1] == ANY_SERVER
+    assert readme().count(ANY_SERVER) == 1
 
 
 # The site's source is in the checker's scope (05-05)

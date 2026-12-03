@@ -570,7 +570,7 @@ The lyrics come from LRCLIB and its contributors. [LRCLIB](https://github.com/tr
 
 ## Lyrics and legal
 
-plyrix ships no lyrics: not in this repo, its packages, its images or its site. It writes sidecars on the user's own machine, from the user's own copy of LRCLIB. plyrix doesn't redistribute LRCLIB's database dump; it links to the official source, https://lrclib.net/db-dumps, and credits LRCLIB. Follow LRCLIB's terms for the dump and what it holds.
+plyrix ships no lyrics: not in this repo, its packages, its images or its site. The one exception is the picture on the site's front page, which shows a few lines of "Echoplex" by Nine Inch Nails, used with credit under the song's CC BY-NC-SA 3.0 US licence. It writes sidecars on the user's own machine, from the user's own copy of LRCLIB. plyrix doesn't redistribute LRCLIB's database dump; it links to the official source, https://lrclib.net/db-dumps, and credits LRCLIB. Follow LRCLIB's terms for the dump and what it holds.
 
 Questions and concerns go in a GitHub issue. Report a security problem privately through https://github.com/patrickclery/plyrix/security/advisories/new.
 
@@ -578,4 +578,4 @@ Questions and concerns go in a GitHub issue. Report a security problem privately
 
 plyrix is MIT licensed; see [LICENSE](LICENSE).
 
-plyrix is an independent project, not affiliated with or endorsed by Plex, Inc.
+plyrix isn't tied to one music server. It writes plain lyric files beside your tracks, which Plex, Navidrome and Jellyfin all read.

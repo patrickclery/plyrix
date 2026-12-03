@@ -13,7 +13,7 @@ const README = readFileSync(join(SITE, '..', 'README.md'), 'utf8');
 const BRAND = join(SITE, '..', 'assets', 'brand');
 const LEAD =
   'Why rely on lyrics services that track your metadata? LRCLIB publishes its whole lyrics database as a free download, so you can host it yourself.';
-const DISCLAIMER = 'plyrix is an independent project, not affiliated with or endorsed by Plex, Inc.';
+const ANY_SERVER = "plyrix isn't tied to one music server. It writes plain lyric files beside your tracks, which Plex, Navidrome and Jellyfin all read.";
 // The same pattern as tests/test_lyric_leak.py's TIMESTAMPED_LINE.
 const TIMESTAMPED_LINE = /^\s*\[\d{1,2}:\d{2}([.:]\d{1,3})?\]/;
 
@@ -171,16 +171,16 @@ test('every root-relative href and src is under /plyrix/ and resolves in dist', 
   assert.deepEqual(problems, []);
 });
 
-test('the splash page holds the lead and the disclaimer', () => {
+test('the splash page holds the lead and the any-server note', () => {
   const index = readFileSync(join(DIST, 'index.html'), 'utf8');
   assert.ok(text(index).includes(LEAD));
-  assert.ok(text(index).includes(DISCLAIMER));
+  assert.ok(text(index).includes(ANY_SERVER));
 });
 
-test('every page holds the disclaimer and the LRCLIB credit', () => {
+test('every page holds the any-server note and the LRCLIB credit', () => {
   for (const [file, html] of pages()) {
     if (file.endsWith('404.html')) continue;
-    assert.ok(text(html).includes(DISCLAIMER), file);
+    assert.ok(text(html).includes(ANY_SERVER), file);
     assert.ok(html.includes('https://github.com/tranxuanthang/lrclib'), file);
   }
 });
