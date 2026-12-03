@@ -234,7 +234,10 @@ LEAD = (
     "Why rely on lyrics services that track your metadata? "
     "LRCLIB publishes its whole lyrics database as a free download, so you can host it yourself."
 )
-ANY_SERVER = "plyrix isn't tied to one music server. It writes plain lyric files beside your tracks, which Plex, Navidrome and Jellyfin all read."
+ANY_SERVER = (
+    "plyrix isn't tied to one music server. It writes plain lyric files beside your tracks, "
+    "which Plex, Navidrome and Jellyfin all read."
+)
 SOURCE_NOTE = re.compile(r"measured \d{4}-\d{2}-\d{2}", re.IGNORECASE)
 
 
