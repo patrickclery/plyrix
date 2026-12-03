@@ -12,11 +12,14 @@ const LYRICS = [
   ['Just like they said'],
   ['I built this place', 'with broken parts'],
   ['Just like they said'],
+  ['You chip away', 'the old version of you'],
+  ["You'd be surprised", 'at what you can do'],
+  ["I'm safe in here"],
 ];
 let row = 0;
-const units = LYRICS.map((rows) => rows.map((text) => ({ text, y: 240 + 22 * row++ })));
+const units = LYRICS.map((rows) => rows.map((text) => ({ text, y: 54 + 18 * row++ })));
 const STILL = 2;
-const wave = Array.from({ length: 38 }, (_, i) => Math.round((4 + 14 * Math.abs(Math.sin(i * 1.7) * Math.cos(i * 0.6 + 1))) * 10) / 10);
+const wave = Array.from({ length: 26 }, (_, i) => Math.round((5 + 17 * Math.abs(Math.sin(i * 1.7) * Math.cos(i * 0.6 + 1))) * 10) / 10);
 const LINE_SECONDS = 2.5;
 
 const parts = {
@@ -80,6 +83,11 @@ const LABEL =
           <marker id={`scene-${layout.name}-arrow`} viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
             <path d="M1 1 L9 5 L1 9 Z" class="head" />
           </marker>
+          <linearGradient id={`scene-${layout.name}-dusk`} x1="0.3" y1="0" x2="0.7" y2="1">
+            <stop offset="0" stop-color="#3a416b" />
+            <stop offset="0.5" stop-color="#3b3540" />
+            <stop offset="1" stop-color="#644c33" />
+          </linearGradient>
           <marker id={`scene-${layout.name}-link`} viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
             <path d="M1 1 L9 5 L1 9 Z" class="head head-link" />
           </marker>
@@ -131,37 +139,26 @@ const LABEL =
         <g class="phone" transform={layout.phone}>
           <rect class="shadow" x="7" y="7" width="210" height="460" rx="32" />
           <rect class="case" width="210" height="460" rx="32" />
-          <rect class="screen" x="12" y="12" width="186" height="436" rx="22" />
-          <rect class="speaker" x="82" y="22" width="46" height="7" rx="3.5" />
-
-          <rect class="cover" x="45" y="46" width="120" height="120" rx="14" />
-          <g class="note-icon">
-            <path d="M92 84 L138 74 V88 L92 98 Z" />
-            <rect x="92" y="90" width="6" height="40" />
-            <rect x="132" y="80" width="6" height="40" />
-            <ellipse cx="86" cy="130" rx="12" ry="9" transform="rotate(-18 86 130)" />
-            <ellipse cx="126" cy="120" rx="12" ry="9" transform="rotate(-18 126 120)" />
-          </g>
-          <text class="track" x="105" y="192" text-anchor="middle">Echoplex</text>
-          <text class="artist" x="105" y="209" text-anchor="middle">Nine Inch Nails</text>
+          <rect x="12" y="12" width="186" height="436" rx="22" fill={`url(#scene-${layout.name}-dusk)`} />
+          <rect class="handle" x="90" y="24" width="30" height="4" rx="2" />
 
           {units.map((unit, index) => (
             <g>
               {unit.map((r) => (
-                <text class="line" x="105" y={r.y} text-anchor="middle">
+                <text class="line" x="26" y={r.y}>
                   {r.text}
                 </text>
               ))}
               <g class:list={['line-now', index === STILL && 'line-still']} opacity="0">
                 {unit.map((r) => (
-                  <text class="line" x="105" y={r.y} text-anchor="middle">
+                  <text class="line" x="26" y={r.y}>
                     {r.text}
                   </text>
                 ))}
                 <animate
                   attributeName="opacity"
                   values="0;1;1;0;0"
-                  keyTimes={`0;0.03;${1 / units.length};${1 / units.length + 0.03};1`}
+                  keyTimes={`0;0.03;${(1 / units.length).toFixed(3)};${(1 / units.length + 0.03).toFixed(3)};1`}
                   dur={`${units.length * LINE_SECONDS}s`}
                   begin={`${index * LINE_SECONDS}s`}
                   repeatCount="indefinite"
@@ -170,14 +167,20 @@ const LABEL =
             </g>
           ))}
 
+          <text class="time" x="26" y="281">0:22</text>
+          <text class="time" x="184" y="281" text-anchor="end">4:12</text>
           {wave.map((height, i) => (
-            <rect class={i < 15 ? 'bar-done' : 'bar'} x={30 + i * 4} y={380 - height / 2} width="2.5" height={height} rx="1.25" />
+            <rect class={i < 3 ? 'bar-done' : 'bar'} x={54 + i * 4} y={278 - height / 2} width="2.5" height={height} rx="1.25" />
           ))}
 
-          <path class="control" d="M68 402 v20 l-15 -10 z M49 402 h4 v20 h-4 z" />
-          <circle class="control" cx="105" cy="412" r="18" />
-          <path class="pause" d="M98 404 h5 v16 h-5 z M107 404 h5 v16 h-5 z" />
-          <path class="control" d="M142 402 v20 l15 -10 z M157 402 h4 v20 h-4 z" />
+          <text class="artist" x="105" y="318" text-anchor="middle">Nine Inch Nails</text>
+          <text class="track" x="105" y="336" text-anchor="middle">Echoplex</text>
+          <text class="album" x="105" y="352" text-anchor="middle">The Slip (2008)</text>
+
+          <path class="control" d="M66 388 v24 l-18 -12 z M43 388 h5 v24 h-5 z" />
+          <circle class="pause-disc" cx="105" cy="400" r="24" />
+          <path class="control" d="M97 390 h5 v20 h-5 z M108 390 h5 v20 h-5 z" />
+          <path class="control" d="M144 388 v24 l18 -12 z M162 388 h5 v24 h-5 z" />
         </g>
       </svg>
     ))
@@ -197,7 +200,6 @@ const LABEL =
     --scene-wall: var(--sl-color-black);
     --scene-shadow: rgba(0, 0, 0, 0.55);
     --scene-hi: #a3ff3c;
-    --scene-screen: #0d1517;
     inline-size: min(64rem, 100cqi, 100vw - 2rem);
     margin-top: 1rem;
     text-align: start;
@@ -374,35 +376,34 @@ const LABEL =
     stroke-width: 3;
   }
 
-  .screen {
-    fill: var(--scene-screen);
+  .handle {
+    fill: rgba(255, 255, 255, 0.4);
   }
 
-  .speaker {
-    fill: #2c3839;
-  }
-
-  .cover {
-    fill: var(--plyrix-tile);
-  }
-
-  .note-icon {
-    fill: rgba(255, 255, 255, 0.92);
-  }
-
-  .track {
-    fill: rgba(255, 255, 255, 0.95);
-    font-size: 15px;
-    font-weight: 700;
+  .time {
+    fill: rgba(255, 255, 255, 0.9);
+    font-size: 9.5px;
+    font-weight: 600;
   }
 
   .artist {
-    fill: rgba(255, 255, 255, 0.55);
+    fill: rgba(255, 255, 255, 0.9);
     font-size: 11.5px;
   }
 
+  .track {
+    fill: #fff;
+    font-size: 14px;
+    font-weight: 700;
+  }
+
+  .album {
+    fill: rgba(255, 255, 255, 0.6);
+    font-size: 10.5px;
+  }
+
   .bar {
-    fill: rgba(255, 255, 255, 0.28);
+    fill: rgba(255, 255, 255, 0.3);
   }
 
   .credit {
@@ -417,9 +418,9 @@ const LABEL =
   }
 
   .line {
-    fill: rgba(255, 255, 255, 0.38);
-    font-size: 13.5px;
-    font-weight: 600;
+    fill: rgba(255, 255, 255, 0.45);
+    font-size: 12.5px;
+    font-weight: 700;
   }
 
   .line-now .line,
@@ -427,16 +428,12 @@ const LABEL =
     fill: var(--plyrix-highlight);
   }
 
-  .line-now .line {
-    font-weight: 700;
-  }
-
   .control {
-    fill: rgba(255, 255, 255, 0.9);
+    fill: rgba(255, 255, 255, 0.95);
   }
 
-  .pause {
-    fill: var(--scene-screen);
+  .pause-disc {
+    fill: rgba(255, 255, 255, 0.16);
   }
 
   /* With reduced motion the lines hold still, the middle one lit. */
