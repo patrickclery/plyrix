@@ -26,7 +26,11 @@ export default defineConfig({
       favicon: '/favicon.svg',
       social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/patrickclery/plyrix' }],
       sidebar: [{ label: 'Docs', items: [{ autogenerate: { directory: 'docs' } }] }],
-      components: { Footer: './src/components/Footer.astro', Hero: './src/components/Hero.astro' },
+      components: {
+        Footer: './src/components/Footer.astro',
+        Hero: './src/components/Hero.astro',
+        Search: './src/components/Search.astro',
+      },
       customCss: ['./src/styles/custom.css'],
     }),
   ],
