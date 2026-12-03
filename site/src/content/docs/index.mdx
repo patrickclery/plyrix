@@ -5,17 +5,6 @@ template: splash
 hero:
   title: "Lyrics from your homelab, not someone else's cloud."
   tagline: 'Why rely on lyrics services that track your metadata? LRCLIB publishes its whole lyrics database as a free download, so you can host it yourself.'
-  actions:
-    - text: Get started
-      link: /plyrix/docs/install/
-      icon: right-arrow
-    - text: Why self-host
-      link: '#why-self-host'
-      variant: secondary
-    - text: GitHub
-      link: https://github.com/patrickclery/plyrix
-      icon: external
-      variant: minimal
 ---
 
 import { Aside, LinkCard, CardGrid } from '@astrojs/starlight/components';
@@ -25,7 +14,7 @@ import Compare from '../../components/Compare.astro';
 
 plyrix exists because self-hosting and decentralization matter. LRCLIB publishes its whole database for anyone to download, so the lyrics for your library can live on your own hardware and not behind somebody else's service.
 
-It is made for homelab enthusiasts, most of all anyone with a NAS and some storage to spare. If you already run your own music server at home, plyrix adds lyrics the same way: on your own machine, with nothing asked of the outside world.
+It is made for homelab enthusiasts, most of all anyone with a NAS and some storage to spare. If you already run your own music server at home, plyrix adds lyrics the same way: on your own machine, with nothing asked of the outside world. It [never touches an audio file](/plyrix/docs/audio-safety/): the lyrics go in small text files beside your tracks.
 
 <Compare />
 

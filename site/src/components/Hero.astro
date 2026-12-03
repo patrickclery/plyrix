@@ -1,5 +1,5 @@
 ---
-// The splash page's hero, centred: a pill, the headline, the lead and the actions from the page's
+// The splash page's hero, centred: the headline, the lead and any actions from the page's
 // `hero` frontmatter, then the phone-and-home-server picture. It replaces Starlight's two-column
 // hero.
 import { LinkButton } from '@astrojs/starlight/components';
@@ -10,7 +10,6 @@ const { title = data.title, tagline, actions = [] } = data.hero || {};
 ---
 
 <div class="plyrix-hero">
-  <a class="pill" href="/plyrix/docs/audio-safety/">Self-hosted. Never touches an audio file.</a>
   <h1 id="_top" data-page-title set:html={title} />
   {tagline && <p class="tagline" set:html={tagline} />}
   {
@@ -33,24 +32,9 @@ const { title = data.title, tagline, actions = [] } = data.hero || {};
     flex-direction: column;
     align-items: center;
     gap: 1.5rem;
-    padding-block: clamp(2.5rem, 8vmin, 6rem) 1.5rem;
+    padding-block: clamp(1.5rem, 4vmin, 3rem) 1.5rem;
     text-align: center;
     background: radial-gradient(30rem 18rem at top, var(--plyrix-glow), transparent);
-  }
-
-  .pill {
-    padding: 0.3rem 1rem;
-    border: 1px solid var(--plyrix-pill-rule);
-    border-radius: 999px;
-    background: var(--plyrix-glow);
-    color: var(--sl-color-text-accent);
-    font-size: var(--sl-text-sm);
-    font-weight: 500;
-    text-decoration: none;
-  }
-
-  .pill:hover {
-    border-color: var(--sl-color-text-accent);
   }
 
   h1 {
