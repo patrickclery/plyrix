@@ -1,12 +1,18 @@
 ---
 // The hero's picture: a phone playing a song with its lyric lines lighting up in turn, asking a
 // home server for it, and the server drawn as a house cut open to show what is inside. The app
-// on the phone is invented and its lyric lines are bars, so the picture holds no lyrics, no
-// artwork and nobody else's interface.
+// on the phone is invented and so are its lyric lines, written for this picture, so it holds no
+// real song's lyrics, no artwork and nobody else's interface.
 //
 // It is drawn twice from the same parts: wide, and tall for narrow screens. CSS shows one.
 const BOX_H = 70;
-const LINES = [130, 150, 110, 142, 96];
+const LINES = [
+  'Radio hums in the dark',
+  'Every word comes home',
+  'Sing it back to me',
+  'Loud as the open road',
+  'Till the morning light',
+];
 const LINE_SECONDS = 2;
 
 const parts = {
@@ -125,16 +131,23 @@ const LABEL =
           <rect class="speaker" x="82" y="22" width="46" height="7" rx="3.5" />
 
           <rect class="cover" x="45" y="46" width="120" height="120" rx="14" />
-          <circle class="disc" cx="105" cy="106" r="36" />
-          <circle class="disc" cx="105" cy="106" r="20" />
-          <circle class="disc-hole" cx="105" cy="106" r="6" />
+          <g class="note-icon">
+            <path d="M92 84 L138 74 V88 L92 98 Z" />
+            <rect x="92" y="90" width="6" height="40" />
+            <rect x="132" y="80" width="6" height="40" />
+            <ellipse cx="86" cy="130" rx="12" ry="9" transform="rotate(-18 86 130)" />
+            <ellipse cx="126" cy="120" rx="12" ry="9" transform="rotate(-18 126 120)" />
+          </g>
           <rect class="track" x="55" y="184" width="100" height="9" rx="4.5" />
           <rect class="artist" x="75" y="201" width="60" height="7" rx="3.5" />
 
-          {LINES.map((width, index) => (
+          {LINES.map((line, index) => (
             <g>
-              <rect class="line" x="30" y={232 + index * 26} width={width} height="9" rx="4.5" />
-              <rect class:list={['line-now', index === 2 && 'line-still']} x="30" y={231 + index * 26} width={width} height="11" rx="5.5" opacity="0">
+              <text class="line" x="105" y={242 + index * 26} text-anchor="middle">
+                {line}
+              </text>
+              <text class:list={['line', 'line-now', index === 2 && 'line-still']} x="105" y={242 + index * 26} text-anchor="middle" opacity="0">
+                {line}
                 <animate
                   attributeName="opacity"
                   values="0;1;1;0;0"
@@ -143,7 +156,7 @@ const LABEL =
                   begin={`${index * LINE_SECONDS}s`}
                   repeatCount="indefinite"
                 />
-              </rect>
+              </text>
             </g>
           ))}
 
@@ -359,14 +372,8 @@ const LABEL =
     fill: var(--plyrix-tile);
   }
 
-  .disc {
-    fill: none;
-    stroke: rgba(255, 255, 255, 0.5);
-    stroke-width: 2;
-  }
-
-  .disc-hole {
-    fill: rgba(255, 255, 255, 0.85);
+  .note-icon {
+    fill: rgba(255, 255, 255, 0.92);
   }
 
   .track {
@@ -374,14 +381,23 @@ const LABEL =
   }
 
   .artist,
-  .line,
   .bar {
     fill: rgba(255, 255, 255, 0.28);
+  }
+
+  .line {
+    fill: rgba(255, 255, 255, 0.38);
+    font-size: 13.5px;
+    font-weight: 600;
   }
 
   .line-now,
   .bar-done {
     fill: var(--plyrix-highlight);
+  }
+
+  .line-now {
+    font-weight: 700;
   }
 
   .control {
