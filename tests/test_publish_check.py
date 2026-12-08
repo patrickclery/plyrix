@@ -108,6 +108,7 @@ def test_a_private_path_anywhere_in_history_fails(repo: GateRepo) -> None:
 
 def test_the_planning_submodule_pointer_passes(repo: GateRepo) -> None:
     sha = repo.head()
+    (repo.path / ".planning").mkdir()  # an empty folder is a submodule that is not checked out
     repo.git("update-index", "--add", "--cacheinfo", f"160000,{sha},.planning")
     repo.git("commit", "-q", "--no-verify", "-m", "point .planning at the planning repo")
     result = repo.hook([repo.push_line()])
