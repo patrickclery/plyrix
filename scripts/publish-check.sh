@@ -86,10 +86,18 @@ check_clean_tree() {
 
 check_private_paths() {
   local hits
-  hits=$(git log --all --format=%H -- "${PRIVATE_PATHS[@]}")
+  hits=$(git log --all --format=%H -- "${PRIVATE_PATHS[@]}" ':(exclude).planning')
   if [ -n "$hits" ]; then
     echo "$hits" | head -5 >&2
     fail "commits on some ref touch a private path (${PRIVATE_PATHS[*]})"
+  fi
+  # .planning may be tracked only as a submodule pointer (mode 160000) to the private planning
+  # repo: the pointer is a commit id, and the files stay in that repo. A file under it fails.
+  hits=$(git log --all -m --raw --no-renames --format= -- .planning |
+    awk '/^:/ && ($1 !~ /^:(000000|160000)$/ || $2 !~ /^(000000|160000)$/)')
+  if [ -n "$hits" ]; then
+    echo "$hits" | head -5 >&2
+    fail "commits on some ref touch a private path (.planning holds files, not a submodule)"
   fi
   ok "private paths"
 }

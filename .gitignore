@@ -1,6 +1,7 @@
 PROJECT-BRIEF.md
 CLAUDE.local.md
 reference/
+# .planning/ is a submodule of the private repo patrickclery/plyrix-planning
 .planning/
 .claude/
 .venv/

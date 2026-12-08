@@ -106,6 +106,15 @@ def test_a_private_path_anywhere_in_history_fails(repo: GateRepo) -> None:
     assert "touch a private path" in result.stderr
 
 
+def test_the_planning_submodule_pointer_passes(repo: GateRepo) -> None:
+    sha = repo.head()
+    repo.git("update-index", "--add", "--cacheinfo", f"160000,{sha},.planning")
+    repo.git("commit", "-q", "--no-verify", "-m", "point .planning at the planning repo")
+    result = repo.hook([repo.push_line()])
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "publish-check: private paths ok" in result.stdout
+
+
 def test_a_planted_term_on_another_branch_fails(repo: GateRepo) -> None:
     repo.git("switch", "-q", "-c", "other")
     repo.commit_file("later.txt", f"{TERM}\n")
