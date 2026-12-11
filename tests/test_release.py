@@ -204,6 +204,44 @@ def test_the_image_is_multi_arch_attested_and_never_latest() -> None:
     assert step_uses(job, "anchore/scan-action")
 
 
+TAG_SCRIPT = ROOT / "scripts" / "image-tags.sh"
+
+
+def image_tags(*args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["bash", str(TAG_SCRIPT), *args], capture_output=True, text=True, check=False
+    )
+
+
+@pytest.mark.parametrize(
+    ("tag", "expected"),
+    [
+        ("v0.1.0", ["0.1.0", "0.1", "latest"]),
+        ("v2.10.3", ["2.10.3", "2.10", "latest"]),
+        ("v0.1.0-rc.1", ["0.1.0-rc.1"]),
+    ],
+)
+def test_image_tags_follow_the_tag_policy(tag: str, expected: list[str]) -> None:
+    result = image_tags(tag)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [f"{IMAGE}:{name}" for name in expected]
+
+
+@pytest.mark.parametrize("tag", ["release-1", "v1.2", "v0.1.0rc1", ""])
+def test_image_tags_refuse_anything_that_is_not_a_release_tag(tag: str) -> None:
+    result = image_tags(tag)
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert "is not a release tag" in result.stderr
+
+
+def test_image_tags_need_an_argument() -> None:
+    result = image_tags()
+    assert result.returncode != 0
+    assert result.stdout == ""
+    assert "usage" in result.stderr
+
+
 def test_nothing_publishes_latest_lrclib_npm_or_cargo() -> None:
     # The runner label is the only `latest` allowed.
     text = RELEASE.read_text(encoding="utf-8").lower().replace("runs-on: ubuntu-latest", "")
