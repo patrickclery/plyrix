@@ -25,6 +25,7 @@ dependencies = [
   "typer>=0.27,<0.28",
   "platformdirs>=4.14,<5",
   "urllib3>=2.8,<3",
+  "watchfiles>=1.3,<2",
 ]
 
 [project.scripts]
@@ -278,4 +279,5 @@ markers = [
   "docker_image: needs the locally built plyrix:local image, never run in hosted CI",
   "lidarr_e2e: needs Docker, the local linuxserver/lidarr image and a local LRCLIB, never run in hosted CI",
   "lrclib_update: needs Docker and the locally built pinned LRCLIB image, never run in hosted CI",
+  "inotify: needs a filesystem that delivers inotify events; runs in hosted CI",
 ]

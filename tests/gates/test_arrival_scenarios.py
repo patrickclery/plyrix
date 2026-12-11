@@ -1,0 +1,139 @@
+"""Arrival gate: real inotify events on a library under tmp_path reach the spool and the drain.
+
+It needs only a filesystem that delivers inotify events and a temporary folder, so it runs in
+hosted CI and is selected with `-m inotify`. Where inotify delivers nothing it skips, except under
+GITHUB_ACTIONS, where it fails, so hosted CI can never pass by skipping. It holds no tag values
+and no lyric text.
+"""
+
+import os
+import threading
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from pathlib import Path
+
+import pytest
+import watchfiles
+
+from conftest import RunCli, StubLrclib, copy_track, parse_counts, sidecars_in, state_db_path
+from plyrix import lidarr, spool, watch
+
+pytestmark = pytest.mark.inotify
+
+Collect = Callable[[], list[lidarr.Event]]
+
+
+@pytest.fixture(scope="module")
+def inotify_works(tmp_path_factory: pytest.TempPathFactory) -> None:
+    """Skip, or fail in hosted CI, when this filesystem delivers no inotify events."""
+    folder = tmp_path_factory.mktemp("probe")
+    stop = threading.Event()
+    seen: list[set[tuple[watchfiles.Change, str]]] = []
+
+    def listen() -> None:
+        for changes in watchfiles.watch(
+            str(folder), watch_filter=None, rust_timeout=200, stop_event=stop
+        ):
+            seen.append(changes)
+            stop.set()
+
+    thread = threading.Thread(target=listen, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 5
+    while not seen and time.monotonic() < deadline:
+        (folder / "probe.flac").write_bytes(b"x")
+        time.sleep(0.2)
+    stop.set()
+    thread.join(timeout=5)
+    if not seen:
+        message = "this filesystem delivers no inotify events"
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            pytest.fail(message)
+        pytest.skip(message)
+
+
+@contextmanager
+def watch_spool(root: Path, spool_dir: Path, settle: float = 0.5) -> Iterator[Collect]:
+    """Run the watcher over root in a thread, and yield a function giving what it has queued.
+
+    The function waits until the queue has stayed unchanged for twice the settle time plus a
+    second, and returns the queued events, oldest first.
+    """
+    stop = threading.Event()
+    ready = threading.Event()
+    problems: list[str] = []
+
+    def say(message: str) -> None:
+        if "watching" in message:
+            ready.set()
+
+    options = watch.Options(
+        root=os.fsencode(os.path.realpath(root)),
+        spool_dir=spool_dir,
+        settle=settle,
+        verbose=True,
+    )
+    events = watch.inotify_batches(options.root, stop, problems.append)
+    thread = threading.Thread(
+        target=watch.run,
+        args=(options,),
+        kwargs={
+            "events": events,
+            "clock": time.monotonic,
+            "stop": stop,
+            "say": say,
+            "warn": problems.append,
+        },
+        daemon=True,
+    )
+    thread.start()
+    assert ready.wait(10), "the watch did not start"
+
+    def queued() -> list[Path]:
+        return spool.entries(spool_dir)
+
+    def collect() -> list[lidarr.Event]:
+        quiet = 2 * settle + 1
+        before = queued()
+        changed = time.monotonic()
+        while time.monotonic() - changed < quiet:
+            time.sleep(0.1)
+            now = queued()
+            if now != before:
+                before, changed = now, time.monotonic()
+        events_found = [lidarr.parse(spool.read(path)) for path in before]
+        return [event for event in events_found if event is not None]
+
+    try:
+        yield collect
+    finally:
+        stop.set()
+        thread.join(timeout=10)
+        assert not thread.is_alive()
+        assert problems == []
+
+
+def test_a_copied_album_is_queued_once_and_drains_to_lyrics(
+    tmp_path: Path, stub_lrclib: StubLrclib, run_cli: RunCli, inotify_works: None
+) -> None:
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    spool_dir = state_db_path(tmp_path).parent / "lidarr-spool"
+    with watch_spool(lib, spool_dir) as collect:
+        tracks = [copy_track(lib, "Artist/Album", name) for name in ("01.flac", "02.flac")]
+        queued = collect()
+        assert len(queued) == 1
+        assert sorted(queued[0].added) == sorted(str(track.resolve()) for track in tracks)
+        assert queued[0].artist_path == str(tracks[0].resolve().parent)
+
+        result = run_cli(
+            ["drain"],
+            {"PLYRIX_MUSIC_ROOT": str(lib), "PLYRIX_LRCLIB_URL": stub_lrclib.base_url},
+        )
+        assert result.returncode == 0, result.stderr
+        assert parse_counts(result.stdout)["drained"] == 1
+        assert sorted(sidecars_in(lib)) == sorted(track.with_suffix(".lrc") for track in tracks)
+        assert spool.entries(spool_dir) == []
+
+        assert collect() == []

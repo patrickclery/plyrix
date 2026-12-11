@@ -77,6 +77,20 @@ def parse(environ: Mapping[str, str]) -> Event | None:
     )
 
 
+def arrival_event(folder: str, tracks: Sequence[str] = ()) -> dict[str, str]:
+    """Return the fields of the AlbumDownload event the watcher queues for a settled folder.
+
+    The watcher queues an album the way Lidarr's hook would. The artist path is the folder
+    itself, so a name the track list can't carry, such as one holding the separator, still runs
+    the whole folder, and with no tracks it is a whole-folder run.
+    """
+    return {
+        EVENT_TYPE: ALBUM_DOWNLOAD,
+        ADDED_TRACK_PATHS: _SEPARATOR.join(tracks),
+        ARTIST_PATH: folder,
+    }
+
+
 def parse_path_map(entries: Sequence[str]) -> list[tuple[str, str]]:
     """Return each FROM=TO entry as a pair, with trailing slashes stripped.
 

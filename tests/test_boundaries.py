@@ -338,6 +338,8 @@ STDLIB_ALLOWED = {
     },
     "plyrix.tags": {"errno", "io", "typing"},
     "plyrix.walker": {"collections", "dataclasses", "enum", "errno", "fnmatch", "os"},
+    "plyrix.arrivals": {"os"},
+    "plyrix.watch": {"collections", "dataclasses", "os", "pathlib", "threading", "typing"},
 }
 
 

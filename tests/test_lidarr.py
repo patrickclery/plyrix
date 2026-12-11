@@ -238,3 +238,31 @@ def test_lidarr_env_sets_deleted_paths_only_on_an_upgrade() -> None:
     assert "Lidarr_AddedTrackPaths" not in plain
     assert "Lidarr_DeletedPaths" not in plain
     assert upgrade["Lidarr_DeletedPaths"] == "/m/A/old.mp3"
+
+
+def test_an_arrival_event_round_trips_through_parse() -> None:
+    fields = lidarr.arrival_event("/lib/A/B", ["/lib/A/B/1.flac", "/lib/A/B/2.flac"])
+    parsed = lidarr.parse(fields)
+    assert parsed is not None
+    assert parsed.type == lidarr.ALBUM_DOWNLOAD
+    assert parsed.added == ("/lib/A/B/1.flac", "/lib/A/B/2.flac")
+    assert parsed.artist_path == "/lib/A/B"
+    assert not parsed.is_upgrade
+
+
+def test_an_arrival_with_no_tracks_is_a_whole_folder_run(tmp_path: Path) -> None:
+    folder = tmp_path / "A"
+    folder.mkdir()
+    parsed = lidarr.parse(lidarr.arrival_event(str(folder)))
+    assert parsed is not None
+    assert parsed.added == ()
+    assert lidarr.album_folders(parsed) == [str(folder)]
+
+
+def test_a_track_path_holding_the_separator_falls_back_to_the_folder(tmp_path: Path) -> None:
+    folder = tmp_path / "A"
+    folder.mkdir()
+    track = str(folder / "a|b.flac")
+    parsed = lidarr.parse(lidarr.arrival_event(str(folder), [track]))
+    assert parsed is not None
+    assert lidarr.album_folders(parsed) == [str(folder)]
