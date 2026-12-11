@@ -621,6 +621,7 @@ def test_an_unknown_variable_warns_and_the_run_continues(
         "PLYRIX_LIDARR_E2E",
         "PLYRIX_LIDARR_E2E_ALBUM",
         "PLYRIX_LRCLIB_UPDATE_GATE",
+        "PLYRIX_ROOT_GATE",
         "PLYRIX_EXCLUDES",
         "plyrix_excludes",
         "NOT_PLYRIX_TYPO",

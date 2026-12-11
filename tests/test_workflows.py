@@ -280,6 +280,20 @@ def test_ci_runs_the_one_test_command_on_every_python() -> None:
     assert runs.index("uv sync --locked") < runs.index("uv run pytest")
 
 
+def test_ci_matches_owner_and_group_as_root() -> None:
+    # A skip would let the step pass without proving anything, so the gate switch turns it into a
+    # failure, and this pins the exact command and its place after the default suite.
+    job = load(CI.read_text(encoding="utf-8"))["jobs"]["test"]
+    runs = [str(step["run"]).strip() for step in job["steps"] if "run" in step]
+    command = (
+        "sudo env PLYRIX_ROOT_GATE=1 PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m pytest "
+        "-p no:cacheprovider -q tests/test_ownership.py -k as_root"
+    )
+    assert command in runs
+    assert runs.index("uv run pytest") < runs.index(command)
+    assert "${{" not in command
+
+
 def test_ci_installs_a_checksummed_gitleaks() -> None:
     text = CI.read_text(encoding="utf-8")
     assert "gitleaks_8.30.1_linux_x64.tar.gz" in text

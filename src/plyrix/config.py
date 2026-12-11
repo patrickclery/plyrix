@@ -44,6 +44,7 @@ _TOOLING_ENV = frozenset(
         "PLYRIX_LIDARR_E2E",
         "PLYRIX_LIDARR_E2E_ALBUM",
         "PLYRIX_LRCLIB_UPDATE_GATE",
+        "PLYRIX_ROOT_GATE",
     }
 )
 _SOURCE_ERROR_FIELD = re.compile(r'field "(\w+)"')

@@ -105,6 +105,7 @@ class Counts:
     looked_up: int = 0
     lrc_few_lines: int = 0
     lrc_low_coverage: int = 0
+    owner_not_matched: int = 0
     # Reasons
     no_match_not_found: int = 0
     no_match_rejected: int = 0
@@ -1249,9 +1250,10 @@ def _sidecar_state(job: _Job, track: Track, kind: Kind) -> SidecarState:
 class _LedgerLog(sidecars.PublishLog):
     """Keep one sidecar's ledger row true as its publish goes on."""
 
-    def __init__(self, conn: db.Connection, path: bytes) -> None:
+    def __init__(self, conn: db.Connection, path: bytes, counts: Counts) -> None:
         self._conn = conn
         self._path = path
+        self._counts = counts
 
     def temp_chosen(self, temp: bytes) -> None:
         db.add_temp(self._conn, temp)
@@ -1264,6 +1266,9 @@ class _LedgerLog(sidecars.PublishLog):
 
     def claim_gone(self) -> None:
         db.clear_claiming(self._conn, self._path)
+
+    def owner_not_matched(self) -> None:
+        self._counts.owner_not_matched += 1
 
 
 def _publish(job: _Job, track: Track, kind: Kind, data: bytes, lrclib_id: int | None) -> str:
@@ -1322,7 +1327,7 @@ def _write_sidecar(
         conn, path, kind, digest, len(data), job.run_id, lrclib_id, job.dump_id, replacing
     )
     try:
-        result = write(_LedgerLog(conn, path))
+        result = write(_LedgerLog(conn, path, job.counts))
     except OSError:
         # The sidecar may be complete by now, so the row stays for the next run's recover().
         return "write_failed"

@@ -304,6 +304,7 @@ ACTION_COUNTS = (
     "looked_up",
     "lrc_few_lines",
     "lrc_low_coverage",
+    "owner_not_matched",
 )
 REASON_COUNTS = (
     "no_match_not_found",

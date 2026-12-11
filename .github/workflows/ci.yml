@@ -50,6 +50,8 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - run: uv sync --locked
       - run: uv run pytest
+      - name: Match owner and group as root
+        run: sudo env PLYRIX_ROOT_GATE=1 PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m pytest -p no:cacheprovider -q tests/test_ownership.py -k as_root
 
   lint:
     runs-on: ubuntu-latest

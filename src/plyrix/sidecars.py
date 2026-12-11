@@ -17,6 +17,11 @@ from plyrix.lrc import as_written
 # os.link failed because this filesystem has no usable hard links, so claim the name instead.
 # EXDEV is not here: os.replace would raise it too, so it ends the attempt.
 _UNSUPPORTED = frozenset({errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS, errno.EMLINK})
+# fchown refused because this process or filesystem may not change ownership: an unprivileged
+# user, root_squash NFS, SMB or FAT. The sidecar is still written, and the miss is counted.
+_NOT_ALLOWED = frozenset(
+    {errno.EPERM, errno.EACCES, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS, errno.EINVAL}
+)
 _READ_SIZE = 1 << 16
 _TEMP_NAME = re.compile(rb"\.plyrix-[0-9a-f]{8}\.part")
 _TEMP_MAX_AGE_SECONDS = 3600
@@ -57,6 +62,9 @@ class PublishLog:
     def claim_gone(self) -> None:
         """This writer's claim is not at the name: it was never made, was removed or was taken."""
 
+    def owner_not_matched(self) -> None:
+        """The sidecar was written, but the audio's owner or group could not be given to it."""
+
 
 def encode(text: str) -> bytes:
     """Return sidecar bytes: UTF-8 with no BOM, LF line endings and no stray control characters."""
@@ -88,7 +96,7 @@ def publish(
     log.temp_chosen(temp)
     leftover: bytes | None = temp
     try:
-        _write_temp(temp, data, attributes)
+        _write_temp(temp, data, attributes, log)
         result = None if method is Method.PLAIN else _link(temp, dest)
         if result is None:
             result = _claim_then_replace(temp, dest, log)
@@ -131,7 +139,7 @@ def replace_owned(
     log.temp_chosen(temp)
     leftover: bytes | None = temp
     try:
-        _write_temp(temp, data, attributes)
+        _write_temp(temp, data, attributes, log)
         if not _holds(track, kind, expected_sha256):
             return Result.EXISTS
         try:
@@ -299,24 +307,51 @@ def _audio_attributes(track: Track) -> os.stat_result | None:
         return None
 
 
-def _write_temp(temp: bytes, data: bytes, attributes: os.stat_result | None = None) -> None:
+def _write_temp(
+    temp: bytes, data: bytes, attributes: os.stat_result | None, log: PublishLog
+) -> None:
     """Write complete, flushed contents to a new hidden file. The caller removes it on failure.
 
-    With attributes, the file gets that audio file's permission bits before a byte is written. A
-    track whose audio is gone (attributes None) keeps the umask mode.
+    With attributes, the file gets that audio file's owner, group and permission bits before a
+    byte is written. A track whose audio is gone (attributes None) keeps what the process gives a
+    new file. An owner or group the process may not give is left, and log hears of it once.
     """
     descriptor = os.open(temp, _NEW_FILE, 0o666)
     try:
         if attributes is not None:
-            # The descriptor is the temp's own inode, which becomes the sidecar, so the sidecar is
-            # never seen with another mode. Masking with 0o777 drops setuid, setgid and sticky.
-            os.fchmod(descriptor, stat.S_IMODE(attributes.st_mode) & 0o777)
+            _match_attributes(descriptor, attributes, log)
         remaining = memoryview(data)
         while remaining:
             remaining = remaining[os.write(descriptor, remaining) :]
         os.fsync(descriptor)
     finally:
         os.close(descriptor)
+
+
+def _match_attributes(descriptor: int, audio: os.stat_result, log: PublishLog) -> None:
+    """Give the temp its audio's owner, group and mode, through the descriptor.
+
+    The descriptor is the temp's own inode, which becomes the sidecar, so the sidecar is never seen
+    with other attributes. The mode comes last, as a chown can clear setgid, and it is masked with
+    0o777 so setuid, setgid and sticky are never copied. Only an error that says ownership may not
+    be changed is passed over: the owner is tried with the group, then the group alone.
+    """
+    if _ids(os.fstat(descriptor)) != _ids(audio):
+        for uid in (audio.st_uid, -1):
+            try:
+                os.fchown(descriptor, uid, audio.st_gid)
+            except OSError as error:
+                if error.errno not in _NOT_ALLOWED:
+                    raise
+            else:
+                break
+        if _ids(os.fstat(descriptor)) != _ids(audio):
+            log.owner_not_matched()
+    os.fchmod(descriptor, stat.S_IMODE(audio.st_mode) & 0o777)
+
+
+def _ids(found: os.stat_result) -> tuple[int, int]:
+    return (found.st_uid, found.st_gid)
 
 
 def _link(temp: bytes, dest: bytes) -> Result | None:
