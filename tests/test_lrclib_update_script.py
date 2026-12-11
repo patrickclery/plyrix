@@ -90,6 +90,8 @@ class Update:
             "PLYRIX_LRCLIB_URL": stub.base_url,
             "PLYRIX_STATE_DB": str(self.state_db),
             "PLYRIX_DUMP_ID": OLD,
+            # The follow-up run walks this library, whose fixture copy has an mtime of now.
+            "PLYRIX_WATCH_SETTLE": "0",
         }
 
     def fake(self, name: str, body: str) -> Path:

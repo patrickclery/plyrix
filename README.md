@@ -163,6 +163,7 @@ Add `--dry-run` to see what a run would do first. A dry run reads tags and asks 
 | Lidarr path map | none | `PLYRIX_LIDARR_PATH_MAP`, as a JSON list | `lidarr_path_map` | none |
 | Lidarr spool folder | none | `PLYRIX_LIDARR_SPOOL` | `lidarr_spool` | `lidarr-spool` beside the state database |
 | Lidarr hook time budget, in seconds | none | `PLYRIX_LIDARR_BUDGET` | `lidarr_budget` | `60` |
+| How long an audio file must go unchanged before a run reads it, in seconds; 0 turns the check off | none | `PLYRIX_WATCH_SETTLE` | `watch_settle` | `10` |
 
 A flag beats a variable, a variable beats a secret file, and a secret file beats the config file. An unknown `PLYRIX_` variable gets a warning, and a mistake in a setting stops the run with exit code 2.
 
@@ -199,7 +200,8 @@ A run prints one `name=value` line per count. Neither the counts nor the report 
 | Group | Counts | What they say |
 |---|---|---|
 | Coverage | `synced`, `plain`, `plain_skipped`, `instrumental`, `no_match`, `blocked_foreign`, `untagged` | What each track has. A re-run still reports these. `plain_skipped` is plain lyrics left out by `--plain skip`, and `blocked_foreign` is a file plyrix can't prove it wrote holding the name it needs. |
-| Problems | `unavailable`, `unreadable`, `read_failed`, `folder_unreadable`, `fs_no_atomic_publish`, `stem_collision`, `symlink`, `too_long`, `write_failed` | What stopped a track or a folder being looked at. Each walked item adds one to exactly one coverage or problem count. |
+| Problems | `unavailable`, `unreadable`, `read_failed`, `folder_unreadable`, `fs_no_atomic_publish`, `stem_collision`, `symlink`, `too_long`, `write_failed` | What stopped a track or a folder being looked at. Each walked item adds one to exactly one coverage, problem or waiting count. |
+| Waiting | `settling` | Audio changed within `watch_settle` seconds, left for a later run with nothing recorded. It is not a problem and does not change the exit code. |
 | Actions | `written_lrc`, `written_txt`, `upgraded`, `adopted`, `lrc_stale`, `skipped_unchanged`, `looked_up`, `lrc_few_lines`, `lrc_low_coverage` | What this run did. `upgraded` is a `.txt` replaced by a `.lrc`, `adopted` is an existing sidecar plyrix now tracks and never replaces, and `lrc_stale` is a `.lrc` that no longer fits its track. The last two flag a `.lrc` that was written but has few timed lines, or whose timing stops well before the track ends. |
 | Reasons | `no_match_not_found`, `no_match_rejected`, `no_match_doubtful_artist`, `no_match_doubtful_title`, `no_match_doubtful_duration`, `no_match_doubtful_version`, `no_match_timing_rejected` | Why a track has no match. These add up to `no_match`. A `doubtful` reason means LRCLIB answered, but that field didn't agree with the track's tags. |
 

@@ -277,6 +277,15 @@ def needs_lookup(
     return result.outcome not in (Outcome.UNTAGGED, Outcome.UNREADABLE)
 
 
+def is_settling(mtime_ns: int, now_ns: int, window_s: float) -> bool:
+    """Say whether an audio file changed so recently that its writer may not be done.
+
+    A window of 0 turns the check off. The distance is absolute, so a future mtime from a skewed
+    clock counts as young only within one window, and is never skipped for good.
+    """
+    return window_s > 0 and abs(now_ns - mtime_ns) < window_s * 1_000_000_000
+
+
 def _plain_result_is_out_of_date(result: TrackResult, txt: SidecarState) -> bool:
     """Say whether a result about a .txt no longer says what is at its name.
 

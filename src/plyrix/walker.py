@@ -20,6 +20,7 @@ class Problem(enum.Enum):
     UNREADABLE = "unreadable"
     READ_FAILED = "read_failed"
     FOLDER_UNREADABLE = "folder_unreadable"
+    SETTLING = "settling"
 
 
 @dataclass(frozen=True)
@@ -35,6 +36,7 @@ def walk(
     start: bytes,
     excludes: Sequence[str],
     on_folder: Callable[[bytes], None] = lambda _folder: None,
+    young: Callable[[int], bool] | None = None,
 ) -> Iterator[Track | Skip]:
     """Yield each audio file under start, in sorted order, without following symlinks.
 
@@ -42,6 +44,10 @@ def walk(
     root, whatever start is, and a matching folder is never opened. An error costs only the entry
     it happened on, so one bad folder or file never stops a run. on_folder is called once for each
     folder listed, whether or not it holds any audio.
+
+    The walker reads no clock. young gets each audio file's st_mtime_ns, and a file it says is
+    young is yielded as a SETTLING Skip. It still counts toward its stem, as a sidecar written now
+    would serve it too.
     """
     patterns = [os.fsencode(exclude).rstrip(b"/") for exclude in excludes]
     if _inside_an_excluded_folder(root, start, patterns):
@@ -57,7 +63,7 @@ def walk(
             continue
         on_folder(directory)
         subdirs: list[bytes] = []
-        audio: list[tuple[bytes, bytes]] = []
+        audio: list[tuple[bytes, bytes, bool]] = []
         for entry in entries:
             if _excluded(root, entry.path, patterns):
                 continue
@@ -72,15 +78,18 @@ def walk(
                 elif is_audio:
                     if entry.is_file(follow_symlinks=False):
                         # Listing doesn't touch the file. This shows a path past PATH_MAX here.
-                        entry.stat(follow_symlinks=False)
-                        audio.append((entry.name, stem))
+                        status = entry.stat(follow_symlinks=False)
+                        settling = young is not None and young(status.st_mtime_ns)
+                        audio.append((entry.name, stem, settling))
                     else:
                         yield Skip(entry.path, Problem.UNREADABLE)
             except OSError as error:
                 yield Skip(entry.path, _problem(error))
-        stems = Counter(stem for _, stem in audio)
-        for name, stem in audio:
-            if stems[stem] > 1:
+        stems = Counter(stem for _, stem, _ in audio)
+        for name, stem, settling in audio:
+            if settling:
+                yield Skip(os.path.join(directory, name), Problem.SETTLING)
+            elif stems[stem] > 1:
                 yield Skip(os.path.join(directory, name), Problem.STEM_COLLISION)
             else:
                 yield Track(directory, name, stem)

@@ -142,6 +142,9 @@ class Settings(BaseSettings):
     lidarr_spool: Path | None = None
     # How long one Lidarr import may wait on the hook, checked between tracks (D-04).
     lidarr_budget: float = Field(default=60.0, gt=0, allow_inf_nan=False)
+    # An audio file changed this recently may still be being written, so a run leaves it for later
+    # with no ledger row. 0 turns the check off.
+    watch_settle: float = Field(default=10.0, ge=0, allow_inf_nan=False)
 
     @field_validator(
         "music_root", "state_db", "report_file", "plex_music_root", "lidarr_spool", mode="before"
@@ -216,7 +219,9 @@ class Settings(BaseSettings):
             raise ValueError("not a usable dump id")
         return dump_id
 
-    @field_validator("max_rate", "plex_pace", "plex_section", "lidarr_budget", mode="before")
+    @field_validator(
+        "max_rate", "plex_pace", "plex_section", "lidarr_budget", "watch_settle", mode="before"
+    )
     @classmethod
     def _is_not_a_switch(cls, value: object) -> object:
         # Pydantic would read a TOML true as 1, which would silently pace the run or pick a section.

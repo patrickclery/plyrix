@@ -34,6 +34,7 @@ from plyrix.domain import (
     affected_by_update,
     decide_existing,
     decide_found,
+    is_settling,
     lookup_artist,
     needs_lookup,
     release_year,
@@ -71,7 +72,7 @@ class Counts:
 
     Actions say what this run did about a track, and reasons say why a no_match has no match, so
     the reasons add up to no_match. A re-run still reports coverage, with skipped_unchanged saying
-    no work was done.
+    no work was done. A settling file is reported and gets no row.
     """
 
     # Coverage
@@ -92,6 +93,8 @@ class Counts:
     symlink: int = 0
     too_long: int = 0
     write_failed: int = 0
+    # Waiting
+    settling: int = 0
     # Actions
     written_lrc: int = 0
     written_txt: int = 0
@@ -324,7 +327,15 @@ def run(
             recover(conn, root, remove=not settings.dry_run)
             try:
                 for start in kept:
-                    for item in walker.walk(root, start, settings.excludes, on_folder):
+                    for item in walker.walk(
+                        root,
+                        start,
+                        settings.excludes,
+                        on_folder,
+                        young=lambda mtime_ns: is_settling(
+                            mtime_ns, time.time_ns(), settings.watch_settle
+                        ),
+                    ):
                         if deadline is not None and clock() >= deadline:
                             end_reason = END_BUDGET
                             raise BudgetStop(job.counts)

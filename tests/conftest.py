@@ -481,6 +481,9 @@ def cli_env(tmp_path: Path, env: dict[str, str]) -> dict[str, str]:
         **inherited,
         "XDG_STATE_HOME": str(tmp_path / "state"),
         "XDG_CONFIG_HOME": str(tmp_path / "config"),
+        # Every fixture copy has an mtime of now, so a test that exercises the settle window
+        # sets it itself.
+        "PLYRIX_WATCH_SETTLE": "0",
         **env,
     }
 
@@ -495,6 +498,16 @@ def start_cli(
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
     )
+
+
+@pytest.fixture(autouse=True)
+def _window_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Turn the settle window off for in-process settings.
+
+    Every fixture copy has an mtime of now, so with the default window a run would leave it for
+    later. A test that exercises the window sets it itself.
+    """
+    monkeypatch.setenv("PLYRIX_WATCH_SETTLE", "0")
 
 
 def state_db_path(tmp_path: Path) -> Path:

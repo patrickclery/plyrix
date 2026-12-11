@@ -293,6 +293,7 @@ PROBLEM_COUNTS = (
     "too_long",
     "write_failed",
 )
+WAITING_COUNTS = ("settling",)
 ACTION_COUNTS = (
     "written_lrc",
     "written_txt",
@@ -313,7 +314,13 @@ REASON_COUNTS = (
     "no_match_doubtful_version",
     "no_match_timing_rejected",
 )
-ALL_COUNTS = (*COVERAGE_COUNTS, *PROBLEM_COUNTS, *ACTION_COUNTS, *REASON_COUNTS)
+ALL_COUNTS = (
+    *COVERAGE_COUNTS,
+    *PROBLEM_COUNTS,
+    *WAITING_COUNTS,
+    *ACTION_COUNTS,
+    *REASON_COUNTS,
+)
 FOREIGN = b"not written by plyrix\n"
 
 
@@ -2236,7 +2243,8 @@ def test_counts_every_walked_item_lands_in_one_class(
 
     assert proc.returncode == 0, proc.stderr
     counts = parse_counts(proc.stdout)
-    assert sum(counts.get(name, 0) for name in (*COVERAGE_COUNTS, *PROBLEM_COUNTS)) == len(walked)
+    walked_counts = (*COVERAGE_COUNTS, *PROBLEM_COUNTS, *WAITING_COUNTS)
+    assert sum(counts.get(name, 0) for name in walked_counts) == len(walked)
     assert counts.get("synced") == 1
     assert counts.get("stem_collision") == 2
     assert counts.get("symlink") == 1
