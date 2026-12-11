@@ -152,7 +152,7 @@ def test_a_copied_album_is_queued_once_and_drains_to_lyrics(
         tracks = [copy_track(lib, "Artist/Album", name) for name in ("01.flac", "02.flac")]
         queued = collect()
         assert len(queued) == 1
-        assert sorted(queued[0].added) == sorted(str(track.resolve()) for track in tracks)
+        assert queued[0].added == ()
         assert queued[0].artist_path == str(tracks[0].resolve().parent)
 
         result = run_cli(
@@ -182,14 +182,15 @@ def test_layouts_queue_each_audio_folder_once(tmp_path: Path, inotify_works: Non
         trash = copy_track(lib, ".Trash", "x.flac")
         queued = collect()
 
-    by_folder = {event.artist_path: sorted(event.added) for event in queued}
+    by_folder = {event.artist_path: event.added for event in queued}
     assert len(queued) == 3, by_folder
-    for disc in ("Disc 1", "Disc 2"):
-        folder = (lib / "Artist" / "Album" / disc).resolve()
-        assert by_folder[str(folder)] == sorted(
-            str(track.resolve()) for track in discs if track.parent.name == disc
-        )
-    assert by_folder[str(flat[0].resolve().parent)] == sorted(str(t.resolve()) for t in flat)
+    assert set(by_folder) == {
+        str((lib / "Artist" / "Album" / "Disc 1").resolve()),
+        str((lib / "Artist" / "Album" / "Disc 2").resolve()),
+        str(flat[0].resolve().parent),
+    }
+    assert all(added == () for added in by_folder.values())
+    assert len(discs) == 4
     assert not any("@eaDir" in folder or ".Trash" in folder for folder in by_folder)
     assert thumbnail.exists() and trash.exists()
 
@@ -457,9 +458,8 @@ def test_an_arrival_route_queues_one_entry(
         queued = collect()
     assert len(queued) == route.queues, [event.artist_path for event in queued]
     if route.queues:
-        tracks = sorted(str(path.resolve()) for path in folder.glob("*.flac"))
-        assert len(tracks) == TRACKS
-        assert sorted(queued[0].added) == tracks
+        assert len(list(folder.glob("*.flac"))) == TRACKS
+        assert queued[0].added == ()
         assert queued[0].artist_path == str(folder.resolve())
 
 
@@ -501,7 +501,8 @@ def test_chmod_r_of_a_finished_album_queues_it_once(tmp_path: Path, inotify_work
                 os.chmod(os.path.join(base, name), 0o640)
         queued = collect()
     assert len(queued) == 1
-    assert sorted(queued[0].added) == sorted(str(track.resolve()) for track in tracks)
+    assert queued[0].added == ()
+    assert queued[0].artist_path == str(tracks[0].resolve().parent)
 
 
 def test_a_folder_that_never_goes_quiet_is_queued_after_max_wait(
