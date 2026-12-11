@@ -909,3 +909,11 @@ def test_watch_refuses_a_max_wait_below_the_settle_time_with_exit_2(
 
     assert proc.returncode == 2
     assert cli.WATCH_MAX_WAIT_TOO_SHORT in proc.stderr.decode()
+
+
+def test_importing_the_cli_does_not_load_watchfiles() -> None:
+    code = "import sys, plyrix.cli; sys.exit(int(bool({'watchfiles', 'anyio'} & set(sys.modules))))"
+    proc = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, check=False, timeout=60
+    )
+    assert proc.returncode == 0, proc.stderr.decode()

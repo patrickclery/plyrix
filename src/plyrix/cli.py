@@ -20,7 +20,6 @@ from plyrix import (
     refresh,
     report,
     spool,
-    watch,
 )
 from plyrix.domain import Kind, show
 from plyrix.state import db
@@ -604,6 +603,10 @@ def watch_command(
         _stop(WATCH_MAX_WAIT_TOO_SHORT, 2)
     guard.install([settings.music_root], read_only=True, allow_spawn=True)
     typer.echo(NOTICE, err=True)
+    # Imported here so that every other command, the Lidarr hook included, starts without
+    # watchfiles' native extension.
+    from plyrix import watch
+
     options = watch.Options(
         root=os.fsencode(os.path.realpath(settings.music_root)),
         spool_dir=hook.spool_folder(settings),
