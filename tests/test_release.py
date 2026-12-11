@@ -18,6 +18,7 @@ import yaml  # type: ignore[import-untyped]  # PyYAML ships no stubs
 
 import plyrix
 from test_repo_scan import base_env
+from test_workflows import ancestors, is_publishing
 
 ROOT = Path(__file__).resolve().parents[1]
 RELEASE = ROOT / ".github" / "workflows" / "release.yml"
@@ -66,16 +67,6 @@ def runs(job: dict[str, Any]) -> list[str]:
     return [" ".join(str(s["run"]).split()) for s in job["steps"] if "run" in s]
 
 
-def ancestors(found: dict[str, dict[str, Any]], name: str) -> set[str]:
-    """Every job that must finish before `name` can start, following `needs` transitively."""
-    needs = found[name].get("needs", [])
-    direct = [needs] if isinstance(needs, str) else list(needs)
-    result = set(direct)
-    for parent in direct:
-        result |= ancestors(found, parent)
-    return result
-
-
 def pyproject_version() -> str:
     data = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     version = data["project"]["version"]
@@ -99,7 +90,7 @@ def test_no_publish_job_can_start_before_the_checks() -> None:
         assert set(CHECKS) <= ancestors(found, name), name
     for name in CHECKS:
         job = found[name]
-        assert name not in PUBLISH
+        assert not is_publishing(job), name
         assert "packages" not in (job.get("permissions") or {}), name
         assert job.get("environment") is None, name
         assert not step_uses(job, "docker/login-action"), name

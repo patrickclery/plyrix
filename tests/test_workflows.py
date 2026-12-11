@@ -188,6 +188,7 @@ def needs_of(job: dict[str, Any]) -> list[str]:
 
 
 def ancestors(found: dict[str, dict[str, Any]], name: str) -> set[str]:
+    """Every job that must finish before `name` can start, following `needs` transitively."""
     result: set[str] = set()
     for parent in needs_of(found[name]):
         result |= {parent} | ancestors(found, parent)
