@@ -21,7 +21,16 @@ from pathlib import Path
 
 import pytest
 
-from conftest import FIXTURES, RECORD, RunCli, StubLrclib, parse_counts, snap, state_db_path
+from conftest import (
+    FIXTURES,
+    RECORD,
+    RunCli,
+    StubLrclib,
+    cli_env,
+    parse_counts,
+    snap,
+    state_db_path,
+)
 from plyrix import pipeline, sidecars
 from plyrix.config import Settings
 from plyrix.domain import Kind
@@ -130,17 +139,12 @@ def crash_at(
     env: dict[str, str] | None = None,
 ) -> None:
     """Run the real command in a child until it kills itself, and require that it did."""
-    inherited = {k: v for k, v in os.environ.items() if not k.startswith("PLYRIX_")}
     proc = subprocess.run(
         [sys.executable, "-c", CHILD, point, lib],
-        env={
-            **inherited,
-            "XDG_STATE_HOME": str(tmp_path / "state"),
-            "XDG_CONFIG_HOME": str(tmp_path / "config"),
-            "PLYRIX_LRCLIB_URL": stub.base_url,
-            "PLYRIX_DUMP_ID": dump_id,
-            **(env or {}),
-        },
+        env=cli_env(
+            tmp_path,
+            {"PLYRIX_LRCLIB_URL": stub.base_url, "PLYRIX_DUMP_ID": dump_id, **(env or {})},
+        ),
         capture_output=True,
         check=False,
         timeout=60,

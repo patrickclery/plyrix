@@ -455,15 +455,9 @@ def run_cli(tmp_path: Path) -> RunCli:
         env: dict[str, str] | None = None,
         cwd: Path | None = None,
     ) -> "subprocess.CompletedProcess[bytes]":
-        inherited = {k: v for k, v in os.environ.items() if not k.startswith("PLYRIX_")}
         return subprocess.run(
             [Path(sys.executable).parent / "plyrix", *args],
-            env={
-                **inherited,
-                "XDG_STATE_HOME": str(tmp_path / "state"),
-                "XDG_CONFIG_HOME": str(tmp_path / "config"),
-                **(env or {}),
-            },
+            env=cli_env(tmp_path, env or {}),
             cwd=cwd,
             capture_output=True,
             check=False,
@@ -474,8 +468,15 @@ def run_cli(tmp_path: Path) -> RunCli:
 
 
 def cli_env(tmp_path: Path, env: dict[str, str]) -> dict[str, str]:
-    """Return run_cli's environment: no inherited PLYRIX_ variable, state and config in tmp_path."""
-    inherited = {k: v for k, v in os.environ.items() if not k.startswith("PLYRIX_")}
+    """Return run_cli's environment: no inherited PLYRIX_ variable, state and config in tmp_path.
+
+    Every plyrix child a test starts gets its environment here, so a suite-wide test default
+    belongs in this function.
+    """
+    # pydantic-settings reads PLYRIX_ names in any letter case, as clean_env already assumes, so
+    # a developer's lower-case setting must not reach a child either. The caller's keys go last,
+    # so a test that sets a name in any case still wins.
+    inherited = {k: v for k, v in os.environ.items() if not k.upper().startswith("PLYRIX_")}
     return {
         **inherited,
         "XDG_STATE_HOME": str(tmp_path / "state"),
@@ -651,15 +652,9 @@ def audited_run(
 ) -> tuple["subprocess.CompletedProcess[bytes]", list[str]]:
     """Run the real command in a child, and return it with the library files it opened."""
     log = tmp_path / "opened.json"
-    inherited = {k: v for k, v in os.environ.items() if not k.startswith("PLYRIX_")}
     proc = subprocess.run(
         [sys.executable, "-c", AUDITED_RUN, log, "run", lib, "--dump-id", dump_id],
-        env={
-            **inherited,
-            "XDG_STATE_HOME": str(tmp_path / "state"),
-            "XDG_CONFIG_HOME": str(tmp_path / "config"),
-            "PLYRIX_LRCLIB_URL": stub.base_url,
-        },
+        env=cli_env(tmp_path, {"PLYRIX_LRCLIB_URL": stub.base_url}),
         capture_output=True,
         check=False,
         timeout=120,
@@ -701,15 +696,9 @@ def tripwired_plex_refresh(
 ) -> tuple["subprocess.CompletedProcess[bytes]", list[str]]:
     """Run the real plex-refresh in a child, and return it with every host it resolved."""
     log = tmp_path / "hosts.json"
-    inherited = {k: v for k, v in os.environ.items() if not k.startswith("PLYRIX_")}
     proc = subprocess.run(
         [sys.executable, "-c", TRIPWIRED_PLEX_REFRESH, log, "plex-refresh", *args],
-        env={
-            **inherited,
-            "XDG_STATE_HOME": str(tmp_path / "state"),
-            "XDG_CONFIG_HOME": str(tmp_path / "config"),
-            **env,
-        },
+        env=cli_env(tmp_path, env),
         capture_output=True,
         check=False,
         timeout=120,
