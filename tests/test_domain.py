@@ -18,6 +18,7 @@ from plyrix.domain import (
     TrackResult,
     TrackTags,
     affected_by_update,
+    is_settling,
     lookup_artist,
     needs_lookup,
     record_id,
@@ -464,3 +465,31 @@ def test_not_affected_never_asks_more(
     wide = needs_lookup(row, tags_hash, dump_id, plain, txt=txt, affected=True)
 
     assert not narrowed or wide
+
+
+SECOND = 1_000_000_000
+
+
+@pytest.mark.parametrize(
+    ("mtime_ns", "now_ns", "window_s", "expected"),
+    [
+        (1_000 * SECOND, 1_000 * SECOND, 0, False),
+        (1_000 * SECOND, 1_000 * SECOND, 10, True),
+        (1_000 * SECOND - 9_900_000_000, 1_000 * SECOND, 10, True),
+        (1_000 * SECOND - 10 * SECOND, 1_000 * SECOND, 10, False),
+        (1_000 * SECOND + 5 * SECOND, 1_000 * SECOND, 10, True),
+        (1_000 * SECOND + 11 * SECOND, 1_000 * SECOND, 10, False),
+    ],
+    ids=[
+        "window_off",
+        "now",
+        "just_inside",
+        "exactly_the_window",
+        "future_inside",
+        "future_beyond",
+    ],
+)
+def test_is_settling_counts_a_file_young_only_within_one_window(
+    mtime_ns: int, now_ns: int, window_s: float, expected: bool
+) -> None:
+    assert is_settling(mtime_ns, now_ns, window_s) is expected

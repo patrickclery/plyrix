@@ -2049,3 +2049,29 @@ def test_child_processes_never_get_forced_colour() -> None:
 
     assert [name for name in COLOUR_FORCERS if name in os.environ] == []
     assert os.environ.get("NO_COLOR") == "1"
+
+
+@pytest.mark.parametrize("value", ["0", "2.5"])
+def test_watch_settle_accepts_zero_and_a_fraction(
+    clean_env: Path, monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    monkeypatch.setenv("PLYRIX_WATCH_SETTLE", value)
+
+    assert plex_settings(clean_env).watch_settle == float(value)
+
+
+@pytest.mark.parametrize("value", ["-1", "nan", "inf", "true"])
+def test_watch_settle_rejects_negative_nan_inf_and_booleans(
+    clean_env: Path, monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    lib = clean_env / "lib"
+    lib.mkdir(exist_ok=True)
+    if value == "true":
+        write_toml(default_toml(clean_env), watch_settle=True)
+    else:
+        monkeypatch.setenv("PLYRIX_WATCH_SETTLE", value)
+
+    with pytest.raises(config.ConfigError) as caught:
+        config.Settings.load(lib, {"lrclib_url": DEAD_URL})
+
+    assert "watch_settle (PLYRIX_WATCH_SETTLE)" in caught.value.message

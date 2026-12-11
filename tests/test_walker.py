@@ -443,3 +443,29 @@ def test_on_folder_is_not_called_for_a_folder_it_could_not_list(tmp_path: Path) 
 
     assert found == [walker.Skip(missing, walker.Problem.UNREADABLE)]
     assert seen == []
+
+
+def test_a_young_file_is_a_settling_skip_and_never_a_track(tmp_path: Path) -> None:
+    touch(tmp_path, "a/t.flac")
+    root = os.fsencode(tmp_path)
+
+    found = list(walker.walk(root, root, [], young=lambda _ns: True))
+
+    assert found == [Skip(root + b"/a/t.flac", Problem.SETTLING)]
+
+
+def test_a_young_file_still_counts_toward_its_stem(tmp_path: Path) -> None:
+    touch(tmp_path, "a/t.flac", "a/t.mp3")
+    young_name = os.fsencode(tmp_path / "a" / "t.flac")
+    root = os.fsencode(tmp_path)
+
+    def young(mtime_ns: int) -> bool:
+        return mtime_ns == os.stat(young_name).st_mtime_ns
+
+    os.utime(tmp_path / "a" / "t.mp3", ns=(1, 1))
+    found = list(walker.walk(root, root, [], young=young))
+
+    assert sorted(found, key=lambda item: item.path if isinstance(item, Skip) else b"") == [
+        Skip(root + b"/a/t.flac", Problem.SETTLING),
+        Skip(root + b"/a/t.mp3", Problem.STEM_COLLISION),
+    ]
