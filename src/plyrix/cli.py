@@ -416,7 +416,8 @@ def _drain_backlog(settings: config.Settings, budget_end: float) -> None:
 
 
 def _print_drain(counts: hook.DrainCounts) -> None:
-    for name in ("queued", "drained", "waiting", "left", "quarantined", "failed_tracks"):
+    names = ("queued", "drained", "waiting", "left", "quarantined", "failed_tracks", "written")
+    for name in names:
         typer.echo(f"{name}={getattr(counts, name)}")
 
 

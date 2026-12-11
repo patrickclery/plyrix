@@ -78,10 +78,18 @@ class Result:
     plex_left: bool = False
 
 
-def handle(settings: Settings, event: lidarr.Event, *, deadline: float | None = None) -> Result:
+def handle(
+    settings: Settings,
+    event: lidarr.Event,
+    *,
+    deadline: float | None = None,
+    refresh: bool = True,
+) -> Result:
     """Run the event's album folders that are inside music_root, in this process.
 
-    A tripwire stop is a BaseException, so it passes through to the caller untouched.
+    A tripwire stop is a BaseException, so it passes through to the caller untouched. With Plex
+    configured, the folders run are refreshed in Plex after the run; a drain passes refresh=False
+    and refreshes once for all its albums instead.
     """
     folders = lidarr.album_folders(event, lidarr.parse_path_map(settings.lidarr_path_map))
     inside, refused = config.contain(settings, folders)
@@ -105,7 +113,9 @@ def handle(settings: Settings, event: lidarr.Event, *, deadline: float | None = 
         if error.exit_code == _LOCKED_EXIT:
             return Result(Outcome.RETRY, None, ran, skipped, error.message, LOCKED)
         return Result(Outcome.FAILED, None, ran, skipped, error.message)
-    reply, refreshed, left = _refresh_plex(settings, ran, deadline)
+    reply, refreshed, left = (
+        _refresh_plex(settings, ran, deadline) if refresh else (None, None, False)
+    )
     return Result(
         Outcome.WAITING if counts.settling else Outcome.DONE,
         counts,
@@ -155,9 +165,11 @@ class DrainCounts:
     left: int = 0
     quarantined: int = 0
     failed_tracks: int = 0
+    # Lyric files the drain wrote, .lrc and .txt together.
+    written: int = 0
     stopped: str | None = field(default=None, compare=False)
     message: str | None = field(default=None, compare=False)
-    # The Plex refreshes of the drained albums, summed, and the first reply that wasn't OK.
+    # The one Plex refresh of the albums the drain ran, and its reply if it wasn't OK.
     refreshed: refresh.RefreshCounts | None = field(default=None, compare=False)
     plex_reply: plex.Reply | None = field(default=None, compare=False)
     plex_left: bool = field(default=False, compare=False)
@@ -178,6 +190,12 @@ def drain_spool(
     drain and leaves the rest. A music_root that is missing or empty, as an unmounted one is,
     stops it before the first file, so a remount can't empty the queue into failed/. A dry run
     changes nothing in the spool.
+
+    An album with a track changed within watch_settle seconds is counted as waiting and its file
+    stays queued for a later drain, and the albums after it still run.
+
+    There is one Plex pass per drain, after the last album, over the folders of every album run,
+    so the first album's refresh waits for the drain to end.
     """
     folder = spool_folder(settings)
     try:
@@ -190,6 +208,7 @@ def drain_spool(
         counts.stopped, counts.message = ROOT, ROOT_UNAVAILABLE
         counts.left = counts.queued
         return counts
+    ran: list[bytes] = []
     for path in paths:
         if deadline is not None and clock() >= deadline:
             counts.stopped = BUDGET
@@ -203,12 +222,13 @@ def drain_spool(
         except OSError:
             # Unreadable, such as written by another uid: set aside, so it can't block the queue.
             event = None
-        result = None if event is None else handle(settings, event, deadline=deadline)
+        result = (
+            None if event is None else handle(settings, event, deadline=deadline, refresh=False)
+        )
         if result is not None and result.outcome is Outcome.WAITING:
             # Not a stop: the album keeps its file, and the entries after it still run.
             counts.waiting += 1
-            counts.failed_tracks += result.counts.failed() if result.counts else 0
-            _add_refresh(counts, result)
+            _add_counts(counts, result, ran)
             continue
         if result is not None and result.outcome not in _FINISHED:
             counts.stopped = result.reason if result.outcome is Outcome.RETRY else STATE
@@ -226,8 +246,12 @@ def drain_spool(
             break
         if done and result is not None:
             counts.drained += 1
-            counts.failed_tracks += result.counts.failed() if result.counts else 0
-            _add_refresh(counts, result)
+            _add_counts(counts, result, ran)
+    if ran:
+        reply, refreshed, left = _refresh_plex(settings, tuple(sorted(set(ran))), deadline)
+        counts.plex_reply = reply if reply is not plex.Reply.OK else None
+        counts.refreshed = refreshed
+        counts.plex_left = left
     counts.left = counts.queued - counts.drained - counts.quarantined
     return counts
 
@@ -241,16 +265,12 @@ def _root_ready(settings: Settings) -> bool:
         return False
 
 
-def _add_refresh(counts: DrainCounts, result: Result) -> None:
-    counts.plex_left = counts.plex_left or result.plex_left
-    if result.plex_reply is not None and result.plex_reply is not plex.Reply.OK:
-        counts.plex_reply = counts.plex_reply or result.plex_reply
-    if result.refreshed is None:
-        return
-    if counts.refreshed is None:
-        counts.refreshed = refresh.RefreshCounts()
-    for name, value in vars(result.refreshed).items():
-        setattr(counts.refreshed, name, getattr(counts.refreshed, name) + value)
+def _add_counts(counts: DrainCounts, result: Result, ran: list[bytes]) -> None:
+    """Add what one album's run did to the drain's counts, and its folders to the Plex pass."""
+    ran.extend(result.folders)
+    if result.counts is not None:
+        counts.failed_tracks += result.counts.failed()
+        counts.written += result.counts.written_lrc + result.counts.written_txt
 
 
 def _queued_event(path: Path) -> lidarr.Event | None:

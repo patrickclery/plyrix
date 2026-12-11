@@ -1003,6 +1003,35 @@ def test_drain_refreshes_what_it_drains(
     assert nonzero(proc.stdout)["refreshed"] == 1
 
 
+def test_a_drain_of_three_albums_lists_plex_once_and_refreshes_each_once(
+    tmp_path: Path, stub_lrclib: StubLrclib, stub_plex: StubPlex, run_cli: RunCli
+) -> None:
+    lib = tmp_path / "lib"
+    albums = [copy_track(lib, name) for name in ("A", "B", "C")]
+    for album in albums:
+        spool.put(spool_dir(tmp_path), lidarr_env(added=[album]))
+    stub_plex.tracks = [
+        plex_track(str(index), str(index + 10), real(album))
+        for index, album in enumerate(albums, start=1)
+    ]
+
+    proc = run_cli(["drain"], env={**setup_env(lib, stub_lrclib), **plex_vars(stub_plex)})
+
+    assert proc.returncode == 0, proc.stderr
+    listings = [
+        request
+        for request in stub_plex.requests
+        if request["method"] == "GET"
+        and request["path"] == "/library/sections/1/all"
+        and request["headers"].get("x-plex-container-start", "0") == "0"  # type: ignore[attr-defined]
+    ]
+    assert len(listings) == 1
+    assert sorted(stub_plex.put_keys()) == ["11", "12", "13"]
+    counts = nonzero(proc.stdout)
+    assert counts["refreshed"] == 3
+    assert counts["written"] == 3
+
+
 def test_a_deleted_lrc_comes_back_on_the_next_hook(
     tmp_path: Path, stub_lrclib: StubLrclib, run_cli: RunCli
 ) -> None:

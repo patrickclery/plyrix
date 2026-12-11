@@ -527,6 +527,7 @@ The folder is `lidarr_spool`, which is `lidarr-spool` beside the state database 
 | `left` | Albums still queued for the next drain, including those waiting. |
 | `quarantined` | Files moved to `failed/`. |
 | `failed_tracks` | Tracks in drained albums whose write, file read or LRCLIB lookup failed. The next run tries them again. |
+| `written` | Lyric files the drain wrote, `.lrc` and `.txt` together. |
 
 The hook runs its own album whatever its files' times, as Lidarr fires it after its import has finished. A drain keeps the `watch_settle` window, so an album queued while its files were still arriving is kept and run by a later drain, and the albums after it still run. A whole-library `plyrix run` that left any file settling keeps the queue, because it has not covered those albums.
 
@@ -551,7 +552,7 @@ The hook runs its own album whatever its files' times, as Lidarr fires it after 
 
 ### Plex and the hook
 
-With Plex configured, the hook and `plyrix drain` refresh only the albums in the folders they just ran, paced by `plex_pace` and within the budget, and print the refresh counts. An album Plex hasn't scanned yet counts as `not_in_plex` and stays queued for the next `plyrix plex-refresh`, as does one the budget left. Without Plex settings, the new sidecars wait in the refresh queue as every sidecar does.
+With Plex configured, the hook and `plyrix drain` refresh only the albums in the folders they just ran, paced by `plex_pace` and within the budget, and print the refresh counts. The hook refreshes its own album at once. A drain refreshes Plex once, after its last album, for every album it ran, so Plex is listed once per drain however many albums were queued. An album Plex hasn't scanned yet counts as `not_in_plex` and stays queued for the next `plyrix plex-refresh`, as does one the budget left. Without Plex settings, the new sidecars wait in the refresh queue as every sidecar does.
 
 ### What Lidarr does with plyrix's sidecars
 
