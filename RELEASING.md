@@ -1,6 +1,8 @@
 # Releasing plyrix
 
-Releases are cut by hand and published by `.github/workflows/release.yml` when an annotated `vX.Y.Z` tag is pushed. It publishes the sdist and wheel to PyPI by trusted publishing, with attestations, and the `linux/amd64` and `linux/arm64` image to `ghcr.io/patrickclery/plyrix`. A stable `vX.Y.Z` tag gets `X.Y.Z`, `X.Y` and the moving `latest` tag; a pre-release tag gets only its exact tag, so `latest` goes on stable tags only. `scripts/image-tags.sh` holds that rule. Then the workflow creates the GitHub Release. LRCLIB's image is never published.
+Releases are cut by hand and published by `.github/workflows/release.yml` when an annotated `vX.Y.Z` tag is pushed. It publishes the sdist and wheel to PyPI by trusted publishing, with attestations, and the `linux/amd64` and `linux/arm64` image to `ghcr.io/patrickclery/plyrix`. The image gets the `X.Y.Z`, `X.Y` and moving `latest` tags. Then the workflow creates the GitHub Release. LRCLIB's image is never published.
+
+Only a stable `vX.Y.Z` tag is released by this workflow, so `latest` goes on stable tags only. A pre-release tag doesn't start it. `scripts/image-tags.sh` holds the tag rule, and `verify` runs it on the tag, so a tag that script refuses fails before anything is published. `scripts/publish-check.sh --release` accepts the same shape.
 
 The jobs run in this order. `verify`, `dist` and `image-check` run first; `image-check` builds the `amd64` and `arm64` images without pushing, runs the image gate on both (the `arm64` one under QEMU) and scans both with grype. Then the `pypi` approval, then PyPI, then the image, then the GitHub Release. If any of the first three fails, nothing after it starts.
 

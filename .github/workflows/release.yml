@@ -4,10 +4,13 @@ name: release
 # dry run: it builds, smoke-tests and scans, and every publish job is skipped. Nothing reaches a
 # registry before verify, dist and image-check pass and the `pypi` environment's reviewer approves
 # the pypi job; image-publish and github-release follow it.
+#
+# Only a stable vX.Y.Z tag is released. The trigger, verify (through scripts/image-tags.sh) and
+# scripts/publish-check.sh --release accept that one shape; a pre-release tag starts nothing.
 
 on:
   push:
-    tags: ["v*.*.*"]
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
   workflow_dispatch:
 
 permissions: {}
@@ -49,12 +52,17 @@ jobs:
           version: "0.13.7"
           python-version: "3.14"
           enable-cache: false
+      # scripts/image-tags.sh is what image-publish tags the image with, after PyPI has published.
+      # Running it here refuses a tag it would refuse there, before anything can publish.
       - name: Check the tag
         if: github.ref_type == 'tag'
+        env:
+          TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          test "$(git cat-file -t "refs/tags/$GITHUB_REF_NAME")" = tag
-          test "${GITHUB_REF_NAME#v}" = "$(uv version --short)"
+          test "$(git cat-file -t "refs/tags/$TAG")" = tag
+          test "${TAG#v}" = "$(uv version --short)"
+          scripts/image-tags.sh "$TAG" >/dev/null
       - run: uv lock --check
       - run: uv sync --locked
       - run: uv run pytest

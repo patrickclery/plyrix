@@ -40,6 +40,9 @@ regex = "{CLONE_TERM}"
 keywords = ["{CLONE_TERM}"]
 """
 IMAGE = "ghcr.io/patrickclery/plyrix"
+# The one release tag shape: the trigger's filter pattern, and the same shape as a regex.
+TAG_TRIGGER = "v[0-9]+.[0-9]+.[0-9]+"
+TAG_SHAPE = r"^v[0-9]+\.[0-9]+\.[0-9]+$"
 NESTED = "PLYRIX_RELEASE_GATE_PROOF"
 
 
@@ -83,7 +86,7 @@ def pyproject_version() -> str:
 def test_release_runs_only_on_a_version_tag_push_or_by_hand() -> None:
     data = release()
     on = data.get("on", data.get(True))
-    assert on == {"push": {"tags": ["v*.*.*"]}, "workflow_dispatch": None}
+    assert on == {"push": {"tags": [TAG_TRIGGER]}, "workflow_dispatch": None}
     assert data["permissions"] == {}
     assert data["concurrency"]["cancel-in-progress"] is False
 
@@ -162,6 +165,7 @@ def test_verify_checks_the_tag_and_runs_the_suite_on_3_14() -> None:
     assert "uv version --short" in text
     check = next(s for s in job["steps"] if s.get("name") == "Check the tag")
     assert check["if"] == "github.ref_type == 'tag'"
+    assert "continue-on-error" not in check
     commands = runs(job)
     for command in ["uv lock --check", "uv sync --locked", "uv run pytest"]:
         assert command in commands
@@ -206,10 +210,60 @@ def test_the_image_is_multi_arch_attested_and_tagged_by_the_script() -> None:
 TAG_SCRIPT = ROOT / "scripts" / "image-tags.sh"
 
 
+# `uv version --short` prints a pre-release as `0.1.0rc1`, so that is the spelling a tag would
+# need to pass verify's version comparison; it and the post and four-part forms are refused too.
+NOT_RELEASE_TAGS = [
+    "release-1",
+    "v1.2",
+    "v0.1.0rc1",
+    "v0.1.0-rc.1",
+    "v0.1.0.post1",
+    "v1.2.3.4",
+    "0.1.0",
+    "v0.1.0\n",
+    "",
+]
+
+
 def image_tags(*args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["bash", str(TAG_SCRIPT), *args], capture_output=True, text=True, check=False
-    )
+    # Run as the workflow runs it, with no interpreter in front, so a lost executable bit fails.
+    return subprocess.run([str(TAG_SCRIPT), *args], capture_output=True, text=True, check=False)
+
+
+def test_the_tag_script_is_executable_in_the_index() -> None:
+    # The workflow checks out the index's mode, not this working tree's.
+    entry = subprocess.run(
+        ["git", "ls-files", "--stage", "--", "scripts/image-tags.sh"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert entry.split()[0] == "100755", entry
+    assert os.access(TAG_SCRIPT, os.X_OK)
+
+
+def test_verify_refuses_a_tag_the_tag_script_refuses_before_anything_publishes() -> None:
+    found = jobs()
+    check = next(s for s in found["verify"]["steps"] if s.get("name") == "Check the tag")
+    assert check["env"] == {"TAG": "${{ github.ref_name }}"}
+    lines = [" ".join(line.split()) for line in str(check["run"]).splitlines()]
+    assert lines[0] == "set -euo pipefail"
+    assert 'scripts/image-tags.sh "$TAG" >/dev/null' in lines
+    # The same call image-publish makes after PyPI, so the two cannot disagree about a tag.
+    publish = next(s for s in found["image-publish"]["steps"] if s.get("id") == "tags")
+    assert 'scripts/image-tags.sh "$TAG"' in publish["run"]
+    for name in PUBLISH:
+        assert "verify" in ancestors(found, name), name
+
+
+def test_the_trigger_the_tag_script_and_publish_check_accept_one_tag_shape() -> None:
+    assert TAG_TRIGGER.replace(".", "\\.") == TAG_SHAPE.strip("^$")
+    gate = (ROOT / "scripts" / "publish-check.sh").read_text(encoding="utf-8")
+    assert f'[[ "$tag" =~ {TAG_SHAPE} ]] || fail' in gate
+    for tag in ["v0.1.0", "v2.10.3", *NOT_RELEASE_TAGS]:
+        accepted = image_tags(tag).returncode == 0
+        assert accepted == (re.fullmatch(TAG_SHAPE.strip("^$"), tag) is not None), tag
 
 
 @pytest.mark.parametrize(
@@ -217,7 +271,6 @@ def image_tags(*args: str) -> subprocess.CompletedProcess[str]:
     [
         ("v0.1.0", ["0.1.0", "0.1", "latest"]),
         ("v2.10.3", ["2.10.3", "2.10", "latest"]),
-        ("v0.1.0-rc.1", ["0.1.0-rc.1"]),
     ],
 )
 def test_image_tags_follow_the_tag_policy(tag: str, expected: list[str]) -> None:
@@ -226,12 +279,12 @@ def test_image_tags_follow_the_tag_policy(tag: str, expected: list[str]) -> None
     assert result.stdout.splitlines() == [f"{IMAGE}:{name}" for name in expected]
 
 
-@pytest.mark.parametrize("tag", ["release-1", "v1.2", "v0.1.0rc1", ""])
+@pytest.mark.parametrize("tag", NOT_RELEASE_TAGS)
 def test_image_tags_refuse_anything_that_is_not_a_release_tag(tag: str) -> None:
     result = image_tags(tag)
     assert result.returncode == 1
     assert result.stdout == ""
-    assert "is not a release tag" in result.stderr
+    assert "is not a vX.Y.Z release tag" in result.stderr
 
 
 def test_image_tags_need_an_argument() -> None:
@@ -287,6 +340,8 @@ def test_releasing_states_the_image_tag_policy_and_dry_run() -> None:
     text = " ".join(RELEASING.read_text(encoding="utf-8").split())
     assert "never `latest`" not in text
     assert "`latest` goes on stable tags only" in text
+    assert "Only a stable `vX.Y.Z` tag is released by this workflow" in text
+    assert "pre-release tag gets" not in text
     assert "gh workflow run release.yml --ref main" in text
     assert "imagetools inspect" in text
 
