@@ -2,10 +2,11 @@
 
 
 class Settler:
-    """Per-folder quiet period. Folders are opaque keys."""
+    """Per-folder quiet period and maximum wait. Folders are opaque keys."""
 
-    def __init__(self, quiet: float) -> None:
+    def __init__(self, quiet: float, max_wait: float) -> None:
         self._quiet = quiet
+        self._max_wait = max_wait
         self._seen: dict[bytes, tuple[float, float]] = {}
 
     def changed(self, folder: bytes, now: float) -> None:
@@ -14,8 +15,16 @@ class Settler:
         self._seen[folder] = (first, now)
 
     def due(self, now: float) -> list[bytes]:
-        """Return, sorted, the folders quiet for the settle time, and forget them."""
-        done = [folder for folder, (_, last) in self._seen.items() if now - last >= self._quiet]
+        """Return, sorted, the folders to act on, and forget them.
+
+        A folder is due when it has been quiet for the settle time, or when it first changed
+        max_wait ago, so a folder that never goes quiet is still queued.
+        """
+        done = [
+            folder
+            for folder, (first, last) in self._seen.items()
+            if now - last >= self._quiet or now - first >= self._max_wait
+        ]
         for folder in done:
             del self._seen[folder]
         return sorted(done)

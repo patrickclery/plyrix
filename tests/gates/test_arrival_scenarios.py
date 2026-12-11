@@ -54,7 +54,9 @@ def inotify_works(tmp_path_factory: pytest.TempPathFactory) -> None:
 
 
 @contextmanager
-def watch_spool(root: Path, spool_dir: Path, settle: float = 0.5) -> Iterator[Collect]:
+def watch_spool(
+    root: Path, spool_dir: Path, settle: float = 0.5, max_wait: float = 5.0
+) -> Iterator[Collect]:
     """Run the watcher over root in a thread, and yield a function giving what it has queued.
 
     The function waits until the queue has stayed unchanged for twice the settle time plus a
@@ -72,6 +74,7 @@ def watch_spool(root: Path, spool_dir: Path, settle: float = 0.5) -> Iterator[Co
         root=os.fsencode(os.path.realpath(root)),
         spool_dir=spool_dir,
         settle=settle,
+        max_wait=max_wait,
         verbose=True,
     )
     events = watch.inotify_batches(options.root, stop, problems.append)
