@@ -20,6 +20,14 @@ USES = re.compile(r"^\s*(?:-\s+)?uses:\s*(?P<ref>\S+)(?P<rest>.*)$")
 PINNED = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_./-]+)?@[0-9a-f]{40}$")
 VERSION_COMMENT = re.compile(r"^\s+#\s*v\d+\.\d+\.\d+\s*$")
 EXPRESSION = re.compile(r"\$\{\{")
+# Status functions that let a job start after a need failed or was skipped.
+OVERRIDES = ("always()", "failure()", "cancelled()")
+PUSH_ONLY = "github.event_name == 'push'"
+PUBLISH_COMMANDS = ("gh release create", "docker push", "twine upload", "uv publish")
+# The whole line, so `echo`, `|| true` or a `-k` filter around the gate does not count as the gate.
+GATE_LINE = re.compile(
+    r"(?:PLYRIX_DOCKER_GATE=1 )?uv run pytest tests/gates/test_image\.py -m docker_image"
+)
 
 
 def workflow_files() -> list[Path]:
@@ -110,22 +118,60 @@ def run_texts(job: dict[str, Any]) -> list[str]:
 
 def is_publishing(job: dict[str, Any]) -> bool:
     for step in job.get("steps") or []:
-        if str(step.get("uses", "")).startswith("pypa/gh-action-pypi-publish@"):
+        uses = str(step.get("uses", ""))
+        if uses.startswith("pypa/gh-action-pypi-publish@"):
             return True
-        if (
-            str(step.get("uses", "")).startswith("docker/build-push-action@")
-            and (step.get("with") or {}).get("push") is True
-        ):
+        # Only an absent or false `push` cannot push; an expression is decided at run time.
+        pushes = (step.get("with") or {}).get("push", False) is not False
+        if uses.startswith("docker/build-push-action@") and pushes:
             return True
-    return any("gh release create" in text for text in run_texts(job))
+    texts = [" ".join(text.split()) for text in run_texts(job)]
+    return any(command in text for text in texts for command in PUBLISH_COMMANDS)
+
+
+def continues_on_error(item: dict[str, Any]) -> bool:
+    return item.get("continue-on-error", False) is not False
+
+
+def always_runs_and_fails(step: dict[str, Any]) -> bool:
+    """No `if` can skip the step and its failure fails the job."""
+    return "if" not in step and not continues_on_error(step)
+
+
+def gate_steps(job: dict[str, Any]) -> list[dict[str, Any]]:
+    return [
+        step
+        for step in job.get("steps") or []
+        if any(
+            GATE_LINE.fullmatch(" ".join(line.split()))
+            for line in str(step.get("run", "")).splitlines()
+        )
+    ]
+
+
+def scan_steps(job: dict[str, Any]) -> list[dict[str, Any]]:
+    return [
+        step
+        for step in job.get("steps") or []
+        if str(step.get("uses", "")).startswith("anchore/scan-action@")
+    ]
 
 
 def is_check(job: dict[str, Any]) -> bool:
-    """A job that runs the image gate and a grype scan and cannot push anything itself."""
-    uses = [str(step.get("uses", "")) for step in job.get("steps") or []]
-    gate = any("tests/gates/test_image.py" in text for text in run_texts(job))
-    scan = any(u.startswith("anchore/scan-action@") for u in uses)
-    return gate and scan and not is_publishing(job)
+    """A job that runs the image gate and a grype scan, fails when either fails, and cannot push.
+
+    Every gate and scan step in the job has to hold, so one skipped architecture is not a check.
+    """
+    gates = gate_steps(job)
+    scans = scan_steps(job)
+    return (
+        bool(gates)
+        and bool(scans)
+        and all(always_runs_and_fails(step) for step in [*gates, *scans])
+        and all((step.get("with") or {}).get("fail-build") is True for step in scans)
+        and not continues_on_error(job)
+        and not is_publishing(job)
+    )
 
 
 def needs_of(job: dict[str, Any]) -> list[str]:
@@ -140,26 +186,44 @@ def ancestors(found: dict[str, dict[str, Any]], name: str) -> set[str]:
     return result
 
 
+def overrides(job: dict[str, Any]) -> bool:
+    return any(word in str(job.get("if", "")) for word in OVERRIDES)
+
+
+def push_only(job: dict[str, Any]) -> bool:
+    """The job's `if` cannot hold on any event but a push: the push test, alone or and-ed."""
+    condition = " ".join(str(job.get("if", "")).split())
+    if condition.startswith("${{") and condition.endswith("}}"):
+        condition = condition[3:-2]
+    if "||" in condition:
+        return False
+    return PUSH_ONLY in [part.strip() for part in condition.split("&&")]
+
+
 def publish_problems(workflow: dict[Any, Any]) -> list[str]:
-    """No publishing job may run unless an image check is among its needs, whatever the trigger."""
+    """No publishing job may run unless an image check passed before it, whatever the trigger.
+
+    A skipped or failed job stops the jobs that need it only while none of them overrides that,
+    so no job on the way to a publishing job may use a status function or continue on error.
+    """
     found = workflow.get("jobs") or {}
     manual = trigger_names(workflow) - {"push"}
     problems = []
     for name, job in found.items():
         if not is_publishing(job):
             continue
-        before = ancestors(found, name)
+        before = sorted(ancestors(found, name))
+        chain = [name, *before]
         if not any(is_check(found[parent]) for parent in before):
             problems.append(f"job {name}: no image check among its needs")
-        condition = str(job.get("if", ""))
-        if any(word in condition for word in ("always()", "failure()", "cancelled()")):
-            problems.append(f"job {name}: its if overrides a failed need")
-        if manual:
-            guarded = [name, *before]
-            if not any(
-                "github.event_name == 'push'" in str(found[j].get("if", "")) for j in guarded
-            ):
-                problems.append(f"job {name}: a {sorted(manual)} run can reach it")
+        for link in chain:
+            if overrides(found[link]):
+                problems.append(f"job {name}: the if on {link} overrides a failed or skipped need")
+        for link in before:
+            if continues_on_error(found[link]):
+                problems.append(f"job {name}: {link} continues on error, so its failure is lost")
+        if manual and not any(push_only(found[link]) for link in chain):
+            problems.append(f"job {name}: a {sorted(manual)} run can reach it")
     return problems
 
 
@@ -278,6 +342,8 @@ CHECK_JOB = """\
     steps:
       - run: uv run pytest tests/gates/test_image.py -m docker_image
       - uses: anchore/scan-action@27805bf3b4e84b4a5c980df22ed233c00390a439 # v7.4.2
+        with:
+          fail-build: true
 """
 PUSH_IMAGE = """\
     steps:
@@ -285,6 +351,8 @@ PUSH_IMAGE = """\
         with:
           push: true
 """
+GUARDED = "    if: github.event_name == 'push'\n"
+BOTH_TRIGGERS = "  push:\n  workflow_dispatch:"
 
 
 def planted(on: str, jobs: str) -> dict[Any, Any]:
@@ -303,9 +371,7 @@ def test_publish_rule_control_refuses_a_publish_that_runs_after_a_failure() -> N
 
 def test_publish_rule_control_refuses_a_manual_run_that_can_publish() -> None:
     jobs = CHECK_JOB + "  publish:\n    needs: check\n" + PUSH_IMAGE
-    assert any(
-        "can reach" in p for p in publish_problems(planted("  push:\n  workflow_dispatch:", jobs))
-    )
+    assert any("can reach" in p for p in publish_problems(planted(BOTH_TRIGGERS, jobs)))
 
 
 def test_publish_rule_control_refuses_a_check_that_also_pushes() -> None:
@@ -315,22 +381,154 @@ def test_publish_rule_control_refuses_a_check_that_also_pushes() -> None:
 
 
 def test_publish_rule_control_passes_a_good_graph() -> None:
-    jobs = (
-        CHECK_JOB
-        + "  publish:\n    needs: check\n    if: github.event_name == 'push'\n"
-        + PUSH_IMAGE
-    )
-    assert publish_problems(planted("  push:\n  workflow_dispatch:", jobs)) == []
+    jobs = CHECK_JOB + "  publish:\n    needs: check\n" + GUARDED + PUSH_IMAGE
+    assert publish_problems(planted(BOTH_TRIGGERS, jobs)) == []
 
 
 def test_publish_rule_control_sees_the_condition_on_an_ancestor() -> None:
     jobs = (
         CHECK_JOB
-        + "  first:\n    needs: check\n    if: github.event_name == 'push'\n    steps: []\n"
-        + "  publish:\n    needs: first\n"
+        + "  first:\n    needs: check\n"
+        + GUARDED
+        + "    steps: []\n  publish:\n    needs: first\n"
         + PUSH_IMAGE
     )
-    assert publish_problems(planted("  push:\n  workflow_dispatch:", jobs)) == []
+    assert publish_problems(planted(BOTH_TRIGGERS, jobs)) == []
+
+
+def test_publish_rule_control_refuses_an_always_job_after_the_guard() -> None:
+    # On a manual run `gate` is skipped, `mid` runs anyway, and `publish` follows `mid`.
+    jobs = (
+        CHECK_JOB
+        + "  gate:\n    needs: check\n"
+        + GUARDED
+        + "    steps: []\n  mid:\n    needs: gate\n    if: always()\n    steps: []\n"
+        + "  publish:\n    needs: mid\n"
+        + PUSH_IMAGE
+    )
+    problems = publish_problems(planted(BOTH_TRIGGERS, jobs))
+    assert any("the if on mid overrides" in p for p in problems)
+
+
+@pytest.mark.parametrize("word", ["always()", "'!cancelled()'", "failure()"])
+def test_publish_rule_control_refuses_an_always_job_after_the_check(word: str) -> None:
+    # `check` fails, `mid` runs anyway and succeeds, and `publish` follows `mid`.
+    jobs = (
+        CHECK_JOB
+        + f"  mid:\n    needs: check\n    if: {word}\n    steps: []\n"
+        + "  publish:\n    needs: mid\n"
+        + GUARDED
+        + PUSH_IMAGE
+    )
+    problems = publish_problems(planted(BOTH_TRIGGERS, jobs))
+    assert any("the if on mid overrides" in p for p in problems)
+
+
+def test_publish_rule_control_refuses_a_job_on_the_way_that_continues_on_error() -> None:
+    jobs = (
+        CHECK_JOB
+        + "  mid:\n    needs: check\n    continue-on-error: true\n    steps: []\n"
+        + "  publish:\n    needs: mid\n"
+        + PUSH_IMAGE
+    )
+    assert any("mid continues on error" in p for p in publish_problems(planted("  push:", jobs)))
+
+
+@pytest.mark.parametrize(
+    "condition",
+    [
+        "github.event_name == 'push' || github.event_name == 'workflow_dispatch'",
+        "github.event_name == 'push' || true",
+        "${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}",
+        "github.event_name != 'pull_request'",
+        "\"!(github.event_name == 'push')\"",
+        "contains('push workflow_dispatch', github.event_name)",
+    ],
+    ids=["or-dispatch", "or-true", "wrapped-or", "not-pr", "negated", "contains"],
+)
+def test_publish_rule_control_refuses_a_guard_widened_to_a_manual_run(condition: str) -> None:
+    jobs = CHECK_JOB + f"  publish:\n    needs: check\n    if: {condition}\n" + PUSH_IMAGE
+    assert any("can reach" in p for p in publish_problems(planted(BOTH_TRIGGERS, jobs)))
+
+
+@pytest.mark.parametrize(
+    "condition",
+    [
+        "github.event_name == 'push' && github.ref_type == 'tag'",
+        "${{ github.event_name == 'push' }}",
+    ],
+    ids=["and-tag", "wrapped"],
+)
+def test_publish_rule_control_passes_a_guard_that_only_narrows(condition: str) -> None:
+    jobs = CHECK_JOB + f"  publish:\n    needs: check\n    if: {condition}\n" + PUSH_IMAGE
+    assert publish_problems(planted(BOTH_TRIGGERS, jobs)) == []
+
+
+GATE_STEP = "      - run: uv run pytest tests/gates/test_image.py -m docker_image\n"
+SCAN_OPTIONS = "        with:\n          fail-build: true\n"
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("  check:\n", "  check:\n    continue-on-error: true\n"),
+        (GATE_STEP, GATE_STEP + "        continue-on-error: true\n"),
+        (GATE_STEP, GATE_STEP + "        if: false\n"),
+        (SCAN_OPTIONS, "        continue-on-error: true\n" + SCAN_OPTIONS),
+        (SCAN_OPTIONS, "        if: false\n" + SCAN_OPTIONS),
+        ("fail-build: true", "fail-build: false"),
+        ("uv run pytest tests", "echo tests"),
+        ("-m docker_image\n", "-m docker_image || true\n"),
+        ("-m docker_image\n", "-m docker_image -k nothing\n"),
+    ],
+    ids=[
+        "job-continues",
+        "gate-continues",
+        "gate-skipped",
+        "scan-continues",
+        "scan-skipped",
+        "scan-does-not-fail",
+        "gate-echoed",
+        "gate-or-true",
+        "gate-filtered",
+    ],
+)
+def test_publish_rule_control_refuses_a_check_that_cannot_fail(old: str, new: str) -> None:
+    assert CHECK_JOB.count(old) == 1
+    jobs = CHECK_JOB.replace(old, new) + "  publish:\n    needs: check\n" + PUSH_IMAGE
+    assert any("no image check" in p for p in publish_problems(planted("  push:", jobs)))
+
+
+def test_publish_rule_control_wants_every_gate_and_scan_step_to_hold() -> None:
+    # A second gate step that is switched off: one architecture would go unchecked.
+    extra = GATE_STEP + "        if: false\n"
+    jobs = CHECK_JOB + extra + "  publish:\n    needs: check\n" + PUSH_IMAGE
+    assert any("no image check" in p for p in publish_problems(planted("  push:", jobs)))
+
+
+@pytest.mark.parametrize(
+    "steps_text",
+    [
+        "      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0\n"
+        "        with:\n          push: ${{ github.event_name == 'push' }}\n",
+        "      - run: docker push ghcr.io/example/image:1\n",
+        "      - run: uvx twine upload dist/*\n",
+        "      - run: uv publish\n",
+        "      - run: |\n          set -euo pipefail\n          gh release create v1 dist/*\n",
+    ],
+    ids=["push-expression", "docker-push", "twine-upload", "uv-publish", "gh-release"],
+)
+def test_publish_rule_control_sees_every_way_to_publish(steps_text: str) -> None:
+    jobs = "  publish:\n    steps:\n" + steps_text
+    assert any("no image check" in p for p in publish_problems(planted("  push:", jobs)))
+
+
+def test_publish_rule_control_does_not_call_a_build_that_cannot_push_a_publish() -> None:
+    quiet = PUSH_IMAGE.replace("push: true", "push: false")
+    assert publish_problems(planted("  push:", "  build:\n" + quiet)) == []
+    assert (
+        publish_problems(planted("  push:", "  build:\n" + quiet.split("        with:")[0])) == []
+    )
 
 
 # CI's other jobs, the scheduled audit and Dependabot (05-03)
