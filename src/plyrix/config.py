@@ -146,6 +146,9 @@ class Settings(BaseSettings):
     # An audio file changed this recently may still be being written, so a run leaves it for later
     # with no ledger row. 0 turns the check off.
     watch_settle: float = Field(default=10.0, ge=0, allow_inf_nan=False)
+    # A folder that never goes quiet, such as a long copy or a seeding torrent, is still queued
+    # after this long.
+    watch_max_wait: float = Field(default=600.0, gt=0, allow_inf_nan=False)
 
     @field_validator(
         "music_root", "state_db", "report_file", "plex_music_root", "lidarr_spool", mode="before"
@@ -221,7 +224,13 @@ class Settings(BaseSettings):
         return dump_id
 
     @field_validator(
-        "max_rate", "plex_pace", "plex_section", "lidarr_budget", "watch_settle", mode="before"
+        "max_rate",
+        "plex_pace",
+        "plex_section",
+        "lidarr_budget",
+        "watch_settle",
+        "watch_max_wait",
+        mode="before",
     )
     @classmethod
     def _is_not_a_switch(cls, value: object) -> object:

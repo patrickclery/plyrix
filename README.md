@@ -166,6 +166,7 @@ Add `--dry-run` to see what a run would do first. A dry run reads tags and asks 
 | Lidarr spool folder | none | `PLYRIX_LIDARR_SPOOL` | `lidarr_spool` | `lidarr-spool` beside the state database |
 | Lidarr hook time budget, in seconds | none | `PLYRIX_LIDARR_BUDGET` | `lidarr_budget` | `60` |
 | How long an audio file must go unchanged before a run reads it, in seconds; 0 turns the check off | none | `PLYRIX_WATCH_SETTLE` | `watch_settle` | `10` |
+| Longest a folder that keeps changing waits before it is queued, in seconds | none | `PLYRIX_WATCH_MAX_WAIT` | `watch_max_wait` | `600` |
 
 A flag beats a variable, a variable beats a secret file, and a secret file beats the config file. An unknown `PLYRIX_` variable gets a warning, and a mistake in a setting stops the run with exit code 2.
 

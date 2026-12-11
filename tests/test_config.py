@@ -2076,3 +2076,30 @@ def test_watch_settle_rejects_negative_nan_inf_and_booleans(
         config.Settings.load(lib, {"lrclib_url": DEAD_URL})
 
     assert "watch_settle (PLYRIX_WATCH_SETTLE)" in caught.value.message
+
+
+@pytest.mark.parametrize(("value", "expected"), [(None, 600.0), ("0.5", 0.5)])
+def test_watch_max_wait_defaults_to_600_and_accepts_a_fraction(
+    clean_env: Path, monkeypatch: pytest.MonkeyPatch, value: str | None, expected: float
+) -> None:
+    if value is not None:
+        monkeypatch.setenv("PLYRIX_WATCH_MAX_WAIT", value)
+
+    assert plex_settings(clean_env).watch_max_wait == expected
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "nan", "inf", "true"])
+def test_watch_max_wait_rejects_zero_negative_nan_inf_and_booleans(
+    clean_env: Path, monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    lib = clean_env / "lib"
+    lib.mkdir(exist_ok=True)
+    if value == "true":
+        write_toml(default_toml(clean_env), watch_max_wait=True)
+    else:
+        monkeypatch.setenv("PLYRIX_WATCH_MAX_WAIT", value)
+
+    with pytest.raises(config.ConfigError) as caught:
+        config.Settings.load(lib, {"lrclib_url": DEAD_URL})
+
+    assert "watch_max_wait (PLYRIX_WATCH_MAX_WAIT)" in caught.value.message

@@ -20,6 +20,7 @@ from plyrix import (
     refresh,
     report,
     spool,
+    watch,
 )
 from plyrix.domain import Kind, show
 from plyrix.state import db
@@ -510,6 +511,7 @@ def drain(
     config_file: Annotated[
         Path | None, typer.Option("--config", help="TOML config file to read.")
     ] = None,
+    quiet: Annotated[bool, typer.Option("--quiet", hidden=True)] = False,
 ) -> None:
     """Run the albums the Lidarr hook queued, removing each once its run has finished."""
     config.warn_unknown_env(os.environ)
@@ -524,9 +526,10 @@ def drain(
     if not queued:
         raise typer.Exit(0)
     guard.install([settings.music_root], read_only=settings.dry_run)
-    typer.echo(NOTICE, err=True)
-    if settings.dry_run:
-        typer.echo(DRY_RUN, err=True)
+    if not quiet:
+        typer.echo(NOTICE, err=True)
+        if settings.dry_run:
+            typer.echo(DRY_RUN, err=True)
     try:
         counts = hook.drain_spool(settings)
     except guard.GuardViolation as violation:
@@ -560,6 +563,45 @@ def drain(
             f"albums: {counts.failed_tracks}; the next run will try them again",
             EXIT_UNFINISHED,
         )
+
+
+WATCH_DRY_RUN = (
+    "plyrix: watch can't run with dry_run (PLYRIX_DRY_RUN) set, "
+    "as a dry-run drain never empties the queue"
+)
+
+
+@app.command("watch")
+def watch_command(
+    config_file: Annotated[
+        Path | None, typer.Option("--config", help="TOML config file to read.")
+    ] = None,
+) -> None:
+    """Watch the music folder and get lyrics for new music as it lands."""
+    config.warn_unknown_env(os.environ)
+    try:
+        settings, _ = config.Settings.load(None, {}, config_file)
+    except config.ConfigError as error:
+        _stop(error.message, 2)
+    if settings.dry_run:
+        _stop(WATCH_DRY_RUN, 2)
+    if not os.path.isdir(settings.music_root):
+        _stop(hook.ROOT_NOT_A_FOLDER, 2)
+    guard.install([settings.music_root], read_only=True, allow_spawn=True)
+    typer.echo(NOTICE, err=True)
+    options = watch.Options(
+        root=os.fsencode(os.path.realpath(settings.music_root)),
+        spool_dir=hook.spool_folder(settings),
+        settle=settings.watch_settle,
+        max_wait=settings.watch_max_wait,
+        verbose=settings.verbose,
+        config_file=config_file,
+    )
+    try:
+        watch.serve(options, typer.echo, lambda line: typer.echo(line, err=True))
+    except guard.GuardViolation as violation:
+        _stop(f"{TRIPPED}{violation}", EXIT_TRIPPED)
+    _stop_if_tripped()
 
 
 NO_LIVE_DUMP = (

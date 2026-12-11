@@ -2,11 +2,15 @@
 
 It hears changes under music_root, waits until a folder has been quiet for the settle time, and
 puts one Lidarr-shaped event in the spool, which a drain turns into lyric files. It never writes in
-the library and never opens the state database. It is the only module that imports watchfiles. The
-child process that runs the drain is not here yet.
+the library and never opens the state database. It is the only module that imports watchfiles
+and the only one that imports subprocess: it starts one `plyrix drain` child at a time, which does
+the work, and judges from the spool and the child's counts whether to start another.
 """
 
 import os
+import signal
+import subprocess  # noqa: TID251, S404 -- the watcher's one child is the only spawn plyrix makes
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterable, Iterator
@@ -27,6 +31,13 @@ _STEP_MS = 50
 _RESTART_NOTICE_SECONDS = 60.0
 # How long to wait between looks for a music_root that has gone.
 _ROOT_POLL_SECONDS = 2.0
+# The wait after a drain that made no progress; Task 2's rules double it.
+_FIRST_WAIT = 30.0
+# How long a stopping child gets to end before it is killed. Safe, as intents are recorded before
+# writes and recover() finishes or rolls back on the next run.
+_STOP_WAIT_SECONDS = 10.0
+# Each tick reads the child's pipes this long, so a full pipe can never stall it.
+_READ_SECONDS = 0.05
 
 
 @dataclass(frozen=True)
@@ -38,6 +49,15 @@ class Options:
     settle: float
     max_wait: float
     verbose: bool
+    config_file: Path | None = None
+
+
+def drain_command(options: Options) -> list[str]:
+    """Return the child's argv: this interpreter, so no PATH lookup, and no shell."""
+    command = [sys.executable, "-m", "plyrix", "drain", "--quiet"]
+    if options.config_file is not None:
+        command += ["--config", os.fspath(options.config_file)]
+    return command
 
 
 class Ticker(Protocol):
@@ -150,3 +170,139 @@ def _queue(options: Options, folder: bytes, say: Callable[[str], None]) -> None:
     spool.put(options.spool_dir, event)
     if options.verbose:
         say(f"queued {os.fsdecode(os.path.relpath(folder, options.root))}")
+
+
+class Child(Protocol):
+    """What the supervisor needs of a drain child; subprocess.Popen[bytes] satisfies it."""
+
+    def poll(self) -> int | None: ...
+
+    def communicate(self, *, timeout: float | None = None) -> tuple[bytes, bytes]: ...
+
+    def terminate(self) -> None: ...
+
+    def kill(self) -> None: ...
+
+    def wait(self, timeout: float | None = None) -> int: ...
+
+
+class Supervisor:
+    """Start one drain child at a time while the spool holds entries, and judge each by progress.
+
+    It never touches a spool entry and never opens the state database. Progress is an entry that
+    was queued at launch and is gone now, as the exit code can't say a drain was locked out.
+    """
+
+    def __init__(
+        self,
+        launch: Callable[[], Child],
+        spool_dir: Path,
+        settle: float,
+        say: Callable[[str], None],
+        warn: Callable[[str], None],
+    ) -> None:
+        self._launch = launch
+        self._spool_dir = spool_dir
+        self._settle = settle
+        self._say = say
+        self._warn = warn
+        self._child: Child | None = None
+        self._launched: frozenset[str] = frozenset()
+        self._next_launch = 0.0
+
+    def tick(self, now: float) -> None:
+        if self._child is not None:
+            self._collect(self._child, now)
+        if self._child is None and now >= self._next_launch:
+            names = self._names()
+            if names:
+                self._start(now, names)
+
+    def shutdown(self) -> None:
+        child, self._child = self._child, None
+        if child is None:
+            return
+        child.terminate()
+        try:
+            child.wait(timeout=_STOP_WAIT_SECONDS)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait()
+
+    def _names(self) -> frozenset[str]:
+        try:
+            return frozenset(path.name for path in spool.entries(self._spool_dir))
+        except OSError:
+            return frozenset()
+
+    def _start(self, now: float, names: frozenset[str]) -> None:
+        try:
+            self._child = self._launch()
+        except OSError:
+            self._warn("plyrix: the drain could not be started; trying again in 30 seconds")
+            self._next_launch = now + _FIRST_WAIT
+            return
+        self._launched = names
+
+    def _collect(self, child: Child, now: float) -> None:
+        try:
+            out, err = child.communicate(timeout=_READ_SECONDS)
+        except subprocess.TimeoutExpired:
+            return
+        self._child = None
+        for line in err.decode(errors="replace").splitlines():
+            if line.strip():
+                self._warn(line)
+        counts = _counts(out)
+        if counts.get("drained", 0) >= 1:
+            self._say(
+                f"plyrix: albums drained: {counts['drained']}, "
+                f"lyric files written: {counts.get('written', 0)}"
+            )
+        gone = self._launched - self._names()
+        self._next_launch = now if gone else now + _FIRST_WAIT
+
+
+def _counts(stdout: bytes) -> dict[str, int]:
+    """Return the name=value lines of the drain's stdout, and nothing else."""
+    found: dict[str, int] = {}
+    for line in stdout.decode(errors="replace").splitlines():
+        name, separator, value = line.partition("=")
+        if separator and name in ("drained", "waiting", "written") and value.isdigit():
+            found[name] = int(value)
+    return found
+
+
+def serve(options: Options, say: Callable[[str], None], warn: Callable[[str], None]) -> None:
+    """Watch until SIGTERM or SIGINT, draining what arrives with one child at a time."""
+    stop = threading.Event()
+
+    def on_signal(signum: int, frame: object) -> None:
+        stop.set()
+
+    signal.signal(signal.SIGTERM, on_signal)
+    signal.signal(signal.SIGINT, on_signal)
+
+    def launch() -> Child:
+        # A fixed argv with no shell and no user-controlled part but the --config path. A new
+        # session keeps a terminal's Ctrl-C from reaching the child, so only the supervisor
+        # stops it.
+        return subprocess.Popen(  # noqa: S603
+            drain_command(options),
+            env={**os.environ, "PLYRIX_VERBOSE": "0"},
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+        )
+
+    supervisor = Supervisor(launch, options.spool_dir, options.settle, say, warn)
+    run(
+        options,
+        events=inotify_batches(options.root, stop, warn),
+        clock=time.monotonic,
+        stop=stop,
+        say=say,
+        warn=warn,
+        ticker=supervisor,
+    )

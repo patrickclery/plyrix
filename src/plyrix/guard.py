@@ -55,11 +55,16 @@ _SPAWN = frozenset(
     }
 )
 
+# What CPython 3.13 and 3.14 raise for one subprocess.Popen: 3.13 raises Popen only, 3.14 also
+# raises os.posix_spawn (RESEARCH A3). Every other spawn event still trips under allow_spawn.
+_POPEN = frozenset({"subprocess.Popen", "os.posix_spawn"})
+
 _MEMORY = b":memory:"
 _URI_PREFIX = b"file:"
 
 _roots: tuple[bytes, ...] = ()
 _read_only = False
+_allow_spawn = False
 # Sticky, so the CLI still fails a run when something swallowed the exception.
 tripped: list[str] = []
 
@@ -145,19 +150,23 @@ def _hook(event: str, args: tuple[Any, ...]) -> None:
         database = _database_path(args[0])
         if database != _MEMORY and any(_under(path) for path in _resolve(database)):
             _trip(event, "database inside the library")
-    elif event in _SPAWN:
+    elif event in _SPAWN and not (_allow_spawn and event in _POPEN):
         _trip(event, "plyrix never spawns a process or loads native code at run time")
 
 
 def install(
     roots: Iterable[str | bytes | os.PathLike[str] | os.PathLike[bytes]],
     read_only: bool = False,
+    allow_spawn: bool = False,
 ) -> None:
     """Start the tripwire. Python has no way to remove it, so call this once per process.
 
-    With read_only, no name under a root is allowed, sidecars and temps included.
+    With read_only, no name under a root is allowed, sidecars and temps included. With
+    allow_spawn, a subprocess.Popen passes, which is how `plyrix watch` starts its drain; os.fork,
+    os.system, os.exec and native code loading still trip.
     """
-    global _read_only, _roots
+    global _allow_spawn, _read_only, _roots
+    _allow_spawn = allow_spawn
     _read_only = read_only
     _roots = tuple(os.path.realpath(os.fsencode(root)) for root in roots)
     sys.addaudithook(_hook)

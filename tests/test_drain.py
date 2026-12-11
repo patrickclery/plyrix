@@ -95,6 +95,23 @@ def test_drain_runs_each_queued_album(
     assert {path: sha(path) for path in before} == before
 
 
+def test_drain_quiet_drops_the_notice_and_keeps_the_counts(
+    tmp_path: Path, stub_lrclib: StubLrclib, run_cli: RunCli
+) -> None:
+    lib = tmp_path / "lib"
+    a = copy_track(lib, "A")
+    queue(tmp_path, a, artist=lib)
+
+    proc = run_cli(["drain", "--quiet"], env=env_for(lib, stub_lrclib))
+
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stderr == b""
+    counts = parse_counts(proc.stdout)
+    assert counts["drained"] == 1
+    assert counts["written"] == 1
+    assert a.with_suffix(".lrc").exists()
+
+
 def test_drain_applies_the_current_path_map(
     tmp_path: Path, stub_lrclib: StubLrclib, run_cli: RunCli
 ) -> None:

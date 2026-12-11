@@ -7,6 +7,9 @@ and no lyric text.
 """
 
 import os
+import signal
+import stat
+import subprocess
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -16,8 +19,18 @@ from pathlib import Path
 import pytest
 import watchfiles
 
-from conftest import RunCli, StubLrclib, copy_track, parse_counts, sidecars_in, state_db_path
+from conftest import (
+    CANARY,
+    RunCli,
+    StubLrclib,
+    copy_track,
+    parse_counts,
+    sidecars_in,
+    start_cli,
+    state_db_path,
+)
 from plyrix import lidarr, spool, watch
+from plyrix.cli import NOTICE
 
 pytestmark = pytest.mark.inotify
 
@@ -140,3 +153,76 @@ def test_a_copied_album_is_queued_once_and_drains_to_lyrics(
         assert spool.entries(spool_dir) == []
 
         assert collect() == []
+
+
+WATCHING = "plyrix: watching music_root (PLYRIX_MUSIC_ROOT)"
+SUMMARY = "plyrix: albums drained: "
+
+
+def read_lines(proc: "subprocess.Popen[bytes]") -> list[str]:
+    """Return a list that a thread fills with the process's stdout lines, so no test blocks."""
+    lines: list[str] = []
+    stream = proc.stdout
+    assert stream is not None
+
+    def read() -> None:
+        for line in stream:
+            lines.append(line.decode().rstrip("\n"))
+
+    threading.Thread(target=read, daemon=True).start()
+    return lines
+
+
+def wait_for(lines: list[str], wanted: Callable[[], bool], seconds: float) -> bool:
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if wanted():
+            return True
+        time.sleep(0.2)
+    return wanted()
+
+
+def test_a_copied_album_gets_lyrics_with_no_manual_run_and_the_watcher_goes_idle(
+    tmp_path: Path, stub_lrclib: StubLrclib, inotify_works: None
+) -> None:
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    settle = 2
+    proc = start_cli(
+        tmp_path,
+        ["watch"],
+        {
+            "PLYRIX_MUSIC_ROOT": str(lib),
+            "PLYRIX_LRCLIB_URL": stub_lrclib.base_url,
+            "PLYRIX_WATCH_SETTLE": str(settle),
+            "PLYRIX_VERBOSE": "1",
+        },
+    )
+    try:
+        lines = read_lines(proc)
+        assert wait_for(lines, lambda: WATCHING in lines, 20), lines
+
+        tracks = [copy_track(lib, "Artist/Album", name) for name in ("01.flac", "02.flac")]
+        tracks[1].chmod(0o640)
+        lyrics = [track.with_suffix(".lrc") for track in tracks]
+        assert wait_for(lines, lambda: all(path.exists() for path in lyrics), settle + 60), lines
+        for track, lyric in zip(tracks, lyrics, strict=True):
+            assert stat.S_IMODE(lyric.stat().st_mode) == stat.S_IMODE(track.stat().st_mode)
+        assert wait_for(lines, lambda: any(line.startswith(SUMMARY) for line in lines), 30), lines
+        assert spool.entries(state_db_path(tmp_path).parent / "lidarr-spool") == []
+
+        time.sleep(2 * settle + 2)
+        proc.send_signal(signal.SIGTERM)
+        assert proc.wait(timeout=30) == 0
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+    stderr = proc.stderr.read().decode() if proc.stderr else ""
+    assert [line for line in lines if line.startswith("queued ")] == ["queued Artist/Album"]
+    assert [line for line in lines if line.startswith(SUMMARY)] == [
+        f"{SUMMARY}1, lyric files written: 2"
+    ]
+    assert stderr.splitlines() == [NOTICE]
+    assert CANARY not in stderr
+    assert not any(CANARY in line for line in lines)

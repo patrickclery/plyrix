@@ -276,7 +276,12 @@ WRITER_CLASSES = {"FileIO", "FileHandler"}
 TAGS_BANNED_ATTRIBUTES = {"other", "as_dict", "comment"}
 
 _OS_WRITE_ALLOWED_IN = {"plyrix.sidecars"}
-_MODULES_ALLOWED_IN = {"plyrix.state.db": {"sqlite3"}, "plyrix.state.lrclib_db": {"sqlite3"}}
+_MODULES_ALLOWED_IN = {
+    "plyrix.state.db": {"sqlite3"},
+    "plyrix.state.lrclib_db": {"sqlite3"},
+    # The watcher starts one `plyrix drain` child, and nothing else spawns.
+    "plyrix.watch": {"subprocess"},
+}
 _METHODS_ALLOWED_IN = {
     "plyrix.state.db": {"mkdir"},
     "plyrix.report": {"open", "unlink"},
@@ -344,6 +349,9 @@ STDLIB_ALLOWED = {
         "dataclasses",
         "os",
         "pathlib",
+        "signal",
+        "subprocess",
+        "sys",
         "threading",
         "time",
         "typing",
