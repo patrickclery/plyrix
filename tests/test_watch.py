@@ -255,6 +255,21 @@ def test_verbose_says_it_is_watching_once_and_what_it_queued(tmp_path: Path) -> 
     assert said == ["plyrix: watching music_root (PLYRIX_MUSIC_ROOT)", "queued A/B"]
 
 
+class WaitingStop(threading.Event):
+    """An event whose wait never sleeps, and which brings a folder back on its second wait."""
+
+    def __init__(self, bring_back: Path | None) -> None:
+        super().__init__()
+        self.bring_back = bring_back
+        self.timeouts: list[float | None] = []
+
+    def wait(self, timeout: float | None = None) -> bool:
+        self.timeouts.append(timeout)
+        if self.bring_back is not None and len(self.timeouts) == 2:
+            self.bring_back.mkdir()
+        return self.is_set()
+
+
 class Fake:
     """A stand-in for watchfiles.watch: each call plays the next script, then stops the loop."""
 
@@ -283,7 +298,7 @@ class Moving:
 
 
 def test_a_non_utf8_name_restarts_the_watch_with_one_warning(tmp_path: Path) -> None:
-    stop = threading.Event()
+    stop = WaitingStop(None)
     clock = Moving()
     warned: list[str] = []
     root = b(lib_of(tmp_path))
@@ -357,19 +372,67 @@ def test_the_inotify_limit_warns_and_retries_instead_of_crashing(tmp_path: Path)
     assert str(tmp_path) not in warned[0]
 
 
-class WaitingStop(threading.Event):
-    """An event whose wait never sleeps, and which brings a folder back on its second wait."""
+def test_another_watcher_error_is_not_blamed_on_a_file_name(tmp_path: Path) -> None:
+    stop = WaitingStop(None)
+    warned: list[str] = []
 
-    def __init__(self, bring_back: Path | None) -> None:
-        super().__init__()
-        self.bring_back = bring_back
-        self.timeouts: list[float | None] = []
+    def broken() -> Iterator[set[tuple[object, str]]]:
+        raise RuntimeError("error in underlying watcher")
+        yield set()
 
-    def wait(self, timeout: float | None = None) -> bool:
-        self.timeouts.append(timeout)
-        if self.bring_back is not None and len(self.timeouts) == 2:
-            self.bring_back.mkdir()
-        return self.is_set()
+    fake = Fake(stop, broken)
+    list(watch.inotify_batches(b(lib_of(tmp_path)), stop, warned.append, watch_fn=fake))
+    assert len(warned) == 1
+    assert "UTF-8" not in warned[0]
+    assert "underlying" not in warned[0]
+
+
+def test_a_dying_watch_restarts_after_a_doubling_wait_that_a_clean_batch_resets(
+    tmp_path: Path,
+) -> None:
+    stop = WaitingStop(None)
+    root = b(lib_of(tmp_path))
+
+    def broken() -> Iterator[set[tuple[object, str]]]:
+        raise RuntimeError("error in underlying watcher")
+        yield set()
+
+    def works_then_breaks() -> Iterator[set[tuple[object, str]]]:
+        yield set()
+        raise RuntimeError("error in underlying watcher")
+
+    fake = Fake(stop, broken, broken, broken, works_then_breaks)
+    list(watch.inotify_batches(root, stop, lambda line: None, watch_fn=fake))
+    assert stop.timeouts == [1.0, 2.0, 4.0, 1.0]
+
+
+def test_the_wait_between_restarts_stops_doubling_at_a_minute(tmp_path: Path) -> None:
+    stop = WaitingStop(None)
+
+    def broken() -> Iterator[set[tuple[object, str]]]:
+        raise RuntimeError("error in underlying watcher")
+        yield set()
+
+    fake = Fake(stop, *[broken] * 9)
+    list(watch.inotify_batches(b(lib_of(tmp_path)), stop, lambda line: None, watch_fn=fake))
+    assert stop.timeouts == [1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 60.0, 60.0, 60.0]
+
+
+def test_a_folder_deleted_mid_setup_restarts_without_saying_the_root_is_gone(
+    tmp_path: Path,
+) -> None:
+    stop = WaitingStop(None)
+    warned: list[str] = []
+
+    def raced() -> Iterator[set[tuple[object, str]]]:
+        raise FileNotFoundError("No path was found.")
+        yield set()
+
+    fake = Fake(stop, raced)
+    list(watch.inotify_batches(b(lib_of(tmp_path)), stop, warned.append, watch_fn=fake))
+    assert fake.calls == 2
+    assert warned == []
+    assert stop.timeouts == [1.0]
 
 
 def test_a_deleted_root_waits_and_restarts_the_watch(tmp_path: Path) -> None:

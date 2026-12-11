@@ -27,8 +27,12 @@ _TICK_MS = 500
 # A grouping window, in milliseconds; watchfiles' own default of 1600 is far too slow.
 _DEBOUNCE_MS = 200
 _STEP_MS = 50
-# A watch that failed on an undecodable name restarts at once, and says so at most this often.
+# A watch that died says so at most this often.
 _RESTART_NOTICE_SECONDS = 60.0
+# A restart walks the whole library to add its watches, so a watch that keeps dying waits this
+# long before the first restart, doubling up to the longest; a batch that arrives resets it.
+_RESTART_FIRST_SECONDS = 1.0
+_RESTART_LONGEST_SECONDS = 60.0
 # How long to wait between looks for a music_root that has gone.
 _ROOT_POLL_SECONDS = 2.0
 # CONTEXT [Backoff]: a drain that can't progress (LRCLIB down, the weekly run holding the lock)
@@ -87,11 +91,21 @@ def inotify_batches(
     """Yield each batch of changed paths under root, sorted, and an empty list on a quiet tick.
 
     watch_filter is None because the default one drops events under folders such as .git, and
-    plyrix's own allow-list is the only filter. The watch is started again when it dies: for a
-    file name that is not UTF-8, which watchfiles raises as a plain RuntimeError, and for a root
-    that was deleted or is not there yet. A message names a setting, never a file.
+    plyrix's own allow-list is the only filter. The watch is started again, after a growing wait,
+    when it dies: for a file name that is not UTF-8, which watchfiles raises as a plain
+    RuntimeError, for any other watcher error, and for a root that was deleted or is not there
+    yet. A message names a setting, never a file.
     """
     last_notice: float | None = None
+    delay = _RESTART_FIRST_SECONDS
+
+    def notice(message: str) -> None:
+        nonlocal last_notice
+        now = clock()
+        if last_notice is None or now - last_notice >= _RESTART_NOTICE_SECONDS:
+            last_notice = now
+            warn(message)
+
     while not stop.is_set():
         try:
             for changes in watch_fn(
@@ -107,32 +121,39 @@ def inotify_batches(
                 stop_event=stop,
             ):
                 batch = [(kind, os.fsencode(path)) for kind, path in changes]
+                delay = _RESTART_FIRST_SECONDS
                 yield sorted(path for _, path in batch)
                 if any(_root_deleted(root, kind, path) for kind, path in batch):
                     # The watch of a deleted root stays silent for good, even once it is back.
                     _wait_for_root(root, stop, warn)
                     break
-        except RuntimeError:
-            now = clock()
-            if last_notice is None or now - last_notice >= _RESTART_NOTICE_SECONDS:
-                last_notice = now
-                warn(
+        except RuntimeError as error:
+            # watchfiles raises the same type for every error in its watcher thread, and puts the
+            # file name in the message of the one it raises for a name that isn't UTF-8.
+            if "Unable to decode path" in str(error):
+                notice(
                     "plyrix: a file name that is not UTF-8 stopped the watch for a moment; "
                     "restarting, and the next weekly run will cover anything missed"
                 )
+            else:
+                notice("plyrix: the watch stopped on an error; restarting")
+            stop.wait(delay)
+            delay = min(delay * 2, _RESTART_LONGEST_SECONDS)
         except FileNotFoundError:
-            _wait_for_root(root, stop, warn)
+            # A subfolder deleted while the watches are added raises this too, with the root there.
+            if os.path.isdir(root):
+                stop.wait(delay)
+                delay = min(delay * 2, _RESTART_LONGEST_SECONDS)
+            else:
+                _wait_for_root(root, stop, warn)
         except OSError:
-            # The inotify watch limit, or a folder that can't be watched: say so once per window
-            # and back off, as a restart walks the whole library again.
-            now = clock()
-            if last_notice is None or now - last_notice >= _RESTART_NOTICE_SECONDS:
-                last_notice = now
-                warn(
-                    "plyrix: the watch could not be started (the inotify watch limit or a "
-                    "folder's permissions); retrying"
-                )
-            stop.wait(_RESTART_NOTICE_SECONDS)
+            # The inotify watch limit, or a folder that can't be watched.
+            notice(
+                "plyrix: the watch could not be started (the inotify watch limit or a "
+                "folder's permissions); retrying"
+            )
+            stop.wait(delay)
+            delay = min(delay * 2, _RESTART_LONGEST_SECONDS)
 
 
 def _root_deleted(root: bytes, kind: object, path: bytes) -> bool:
