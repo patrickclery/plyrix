@@ -182,7 +182,7 @@ def test_dist_builds_and_checks_and_pypi_publishes_by_trusted_publishing() -> No
     assert not {"password", "user", "repository-url"} & set(options)
 
 
-def test_the_image_is_multi_arch_attested_and_never_latest() -> None:
+def test_the_image_is_multi_arch_attested_and_tagged_by_the_script() -> None:
     job = jobs()["image-publish"]
     assert step_uses(job, "docker/setup-qemu-action")
     assert step_uses(job, "docker/setup-buildx-action")
@@ -198,9 +198,8 @@ def test_the_image_is_multi_arch_attested_and_never_latest() -> None:
     assert options["sbom"] is True
     tags_step = [s for s in job["steps"] if s.get("id") == "tags"]
     assert len(tags_step) == 1
-    assert "GITHUB_REF_NAME" in tags_step[0]["run"]
-    assert f"{IMAGE}:$version" in tags_step[0]["run"]
-    assert f"{IMAGE}:$minor" in tags_step[0]["run"]
+    assert tags_step[0]["env"] == {"TAG": "${{ github.ref_name }}"}
+    assert 'scripts/image-tags.sh "$TAG"' in tags_step[0]["run"]
     assert step_uses(job, "anchore/scan-action")
 
 
@@ -282,6 +281,14 @@ def test_releasing_documents_the_hand_procedure() -> None:
     ]:
         assert phrase in text, phrase
     assert "RELEASING.md" in (ROOT / "CONTRIBUTING.md").read_text(encoding="utf-8")
+
+
+def test_releasing_states_the_image_tag_policy_and_dry_run() -> None:
+    text = " ".join(RELEASING.read_text(encoding="utf-8").split())
+    assert "never `latest`" not in text
+    assert "`latest` goes on stable tags only" in text
+    assert "gh workflow run release.yml --ref main" in text
+    assert "imagetools inspect" in text
 
 
 # publish-check.sh --release, on a clone of this repo
