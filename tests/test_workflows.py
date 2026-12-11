@@ -25,8 +25,9 @@ OVERRIDES = ("always()", "failure()", "cancelled()")
 PUSH_ONLY = "github.event_name == 'push'"
 PUBLISH_COMMANDS = ("gh release create", "docker push", "twine upload", "uv publish")
 # The whole line, so `echo`, `|| true` or a `-k` filter around the gate does not count as the gate.
+GATE_SWITCH = "PLYRIX_DOCKER_GATE"
 GATE_LINE = re.compile(
-    r"(?:PLYRIX_DOCKER_GATE=1 )?uv run pytest tests/gates/test_image\.py -m docker_image"
+    rf"(?P<inline>{GATE_SWITCH}=1 )?uv run pytest tests/gates/test_image\.py -m docker_image"
 )
 
 
@@ -138,15 +139,20 @@ def always_runs_and_fails(step: dict[str, Any]) -> bool:
     return "if" not in step and not continues_on_error(step)
 
 
+def gate_lines(step: dict[str, Any]) -> list[re.Match[str]]:
+    lines = [" ".join(line.split()) for line in str(step.get("run", "")).splitlines()]
+    return [match for line in lines if (match := GATE_LINE.fullmatch(line)) is not None]
+
+
 def gate_steps(job: dict[str, Any]) -> list[dict[str, Any]]:
-    return [
-        step
-        for step in job.get("steps") or []
-        if any(
-            GATE_LINE.fullmatch(" ".join(line.split()))
-            for line in str(step.get("run", "")).splitlines()
-        )
-    ]
+    return [step for step in job.get("steps") or [] if gate_lines(step)]
+
+
+def gate_is_on(job: dict[str, Any], step: dict[str, Any]) -> bool:
+    """tests/gates/test_image.py skips every test unless the switch is 1, and a skip exits 0."""
+    env = {**(job.get("env") or {}), **(step.get("env") or {})}
+    on = str(env.get(GATE_SWITCH, "")) == "1"
+    return all(on or line["inline"] for line in gate_lines(step))
 
 
 def scan_steps(job: dict[str, Any]) -> list[dict[str, Any]]:
@@ -160,7 +166,8 @@ def scan_steps(job: dict[str, Any]) -> list[dict[str, Any]]:
 def is_check(job: dict[str, Any]) -> bool:
     """A job that runs the image gate and a grype scan, fails when either fails, and cannot push.
 
-    Every gate and scan step in the job has to hold, so one skipped architecture is not a check.
+    Every gate and scan step in the job has to hold, so one skipped architecture is not a check,
+    and every gate step has to switch the gate on, or it skips its tests and passes.
     """
     gates = gate_steps(job)
     scans = scan_steps(job)
@@ -168,6 +175,7 @@ def is_check(job: dict[str, Any]) -> bool:
         bool(gates)
         and bool(scans)
         and all(always_runs_and_fails(step) for step in [*gates, *scans])
+        and all(gate_is_on(job, step) for step in gates)
         and all((step.get("with") or {}).get("fail-build") is True for step in scans)
         and not continues_on_error(job)
         and not is_publishing(job)
@@ -340,7 +348,7 @@ def test_expression_rule_control() -> None:
 CHECK_JOB = """\
   check:
     steps:
-      - run: uv run pytest tests/gates/test_image.py -m docker_image
+      - run: PLYRIX_DOCKER_GATE=1 uv run pytest tests/gates/test_image.py -m docker_image
       - uses: anchore/scan-action@27805bf3b4e84b4a5c980df22ed233c00390a439 # v7.4.2
         with:
           fail-build: true
@@ -464,7 +472,10 @@ def test_publish_rule_control_passes_a_guard_that_only_narrows(condition: str) -
     assert publish_problems(planted(BOTH_TRIGGERS, jobs)) == []
 
 
-GATE_STEP = "      - run: uv run pytest tests/gates/test_image.py -m docker_image\n"
+GATE_STEP = (
+    "      - run: PLYRIX_DOCKER_GATE=1 uv run pytest tests/gates/test_image.py -m docker_image\n"
+)
+GATE_OFF = "      - run: uv run pytest tests/gates/test_image.py -m docker_image\n"
 SCAN_OPTIONS = "        with:\n          fail-build: true\n"
 
 
@@ -480,6 +491,9 @@ SCAN_OPTIONS = "        with:\n          fail-build: true\n"
         ("uv run pytest tests", "echo tests"),
         ("-m docker_image\n", "-m docker_image || true\n"),
         ("-m docker_image\n", "-m docker_image -k nothing\n"),
+        (GATE_STEP, GATE_OFF),
+        (GATE_STEP, GATE_OFF + "        env:\n          PLYRIX_DOCKER_GATE: '0'\n"),
+        (GATE_STEP, GATE_STEP.replace("=1 ", "=0 ")),
     ],
     ids=[
         "job-continues",
@@ -491,12 +505,30 @@ SCAN_OPTIONS = "        with:\n          fail-build: true\n"
         "gate-echoed",
         "gate-or-true",
         "gate-filtered",
+        "gate-not-switched-on",
+        "gate-switched-off-in-env",
+        "gate-switched-off-inline",
     ],
 )
 def test_publish_rule_control_refuses_a_check_that_cannot_fail(old: str, new: str) -> None:
     assert CHECK_JOB.count(old) == 1
     jobs = CHECK_JOB.replace(old, new) + "  publish:\n    needs: check\n" + PUSH_IMAGE
     assert any("no image check" in p for p in publish_problems(planted("  push:", jobs)))
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        (GATE_STEP, GATE_OFF + "        env:\n          PLYRIX_DOCKER_GATE: '1'\n"),
+        ("  check:\n", "  check:\n    env:\n      PLYRIX_DOCKER_GATE: 1\n"),
+    ],
+    ids=["step-env", "job-env"],
+)
+def test_publish_rule_control_passes_a_gate_switched_on_through_env(old: str, new: str) -> None:
+    assert CHECK_JOB.count(old) == 1
+    jobs = CHECK_JOB.replace(old, new).replace(GATE_STEP, GATE_OFF)
+    jobs += "  publish:\n    needs: check\n" + PUSH_IMAGE
+    assert publish_problems(planted("  push:", jobs)) == []
 
 
 def test_publish_rule_control_wants_every_gate_and_scan_step_to_hold() -> None:

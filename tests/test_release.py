@@ -124,11 +124,30 @@ def test_image_check_smoke_tests_and_scans_both_architectures() -> None:
         assert scan["with"]["fail-build"] is True
         assert scan["with"]["severity-cutoff"] == "high"
         assert scan["with"]["only-fixed"] is True
-    smoke = [s for s in job["steps"] if "PLYRIX_GATE_IMAGE" in (s.get("env") or {})]
-    assert len(smoke) == 1
-    assert smoke[0]["env"]["PLYRIX_GATE_IMAGE"] == "plyrix:arm64"
-    assert smoke[0]["env"]["DOCKER_DEFAULT_PLATFORM"] == "linux/arm64"
-    assert "tests/gates/test_image.py" in smoke[0]["run"]
+    # The gate skips every test unless PLYRIX_DOCKER_GATE is 1, and a skipped run exits 0, so
+    # each architecture's step is pinned whole: dropping the switch or a step fails here.
+    gate = "uv run pytest tests/gates/test_image.py -m docker_image"
+    gates = [s for s in job["steps"] if "tests/gates/test_image.py" in str(s.get("run", ""))]
+    assert [s["name"] for s in gates] == ["Image gate on amd64", "Smoke test on arm64 under QEMU"]
+    amd64, arm64 = gates
+    # With no PLYRIX_GATE_IMAGE the gate reads plyrix:local, the amd64 build.
+    assert amd64["env"] == {"PLYRIX_DOCKER_GATE": "1"}
+    assert " ".join(amd64["run"].split()) == gate
+    assert arm64["env"] == {
+        "PLYRIX_DOCKER_GATE": "1",
+        "PLYRIX_GATE_IMAGE": "plyrix:arm64",
+        "DOCKER_DEFAULT_PLATFORM": "linux/arm64",
+    }
+    lines = [" ".join(line.split()) for line in arm64["run"].splitlines()]
+    assert lines[0] == "set -euo pipefail"
+    assert lines[-1] == gate
+    assert any("docker image inspect" in line and line.endswith("= arm64") for line in lines)
+    for step in [*gates, *scans]:
+        assert "if" not in step, step
+        assert "continue-on-error" not in step, step
+    assert "if" not in job
+    assert "continue-on-error" not in job
+    assert "env" not in job
 
 
 def test_each_job_holds_only_the_permission_it_needs() -> None:
