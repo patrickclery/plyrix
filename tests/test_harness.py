@@ -15,15 +15,24 @@ CONFTEST = "tests/conftest.py"
 LAUNCHERS = {"run", "Popen", "check_output", "check_call", "call"}
 RUNNERS = {"run_cli", "start_cli"}
 
-# Children that run a tool or an lrclib-* command, never plyrix reading a library. They keep their
-# own environment, because cli_env would move git's and uv's XDG_CONFIG_HOME and drop the LRCLIB_
-# names those scripts read. A key is a file relative to the repo root, or file::function.
+# Children that run a tool, a script or an lrclib-* command. Two of them also run `plyrix run`
+# over a library: the update script's follow-up and test_update_flow. They keep their own
+# environment, because cli_env would move git's and uv's XDG_CONFIG_HOME and drop the LRCLIB_
+# names those scripts read, so they set the test defaults that matter to a walk (such as
+# PLYRIX_WATCH_SETTLE) themselves, in Update.env. A key is a file relative to the repo root, or
+# file::function.
 OWN_ENVIRONMENT = {
     "tests/test_lidarr_shims.py": "runs the Lidarr shim shell scripts, which never walk a library",
     "tests/test_lrclib_setup_script.py": "runs scripts/lrclib-setup.sh against a fake docker",
-    "tests/test_lrclib_update_script.py": "runs scripts/lrclib-update.sh against a fake docker",
+    "tests/test_lrclib_update_script.py": (
+        "runs scripts/lrclib-update.sh against a fake docker, and its plyrix run follow-up; keeps "
+        "LRCLIB_* names and sets its own PLYRIX_WATCH_SETTLE in Update.env"
+    ),
     "tests/gates/test_lrclib_update_gate.py": "runs the lrclib-update script against real docker",
-    "tests/test_update_flow.py": "runs the lrclib-* commands, which never walk a library",
+    "tests/test_update_flow.py": (
+        "runs the lrclib-* commands and plyrix run, with the environment of "
+        "tests/test_lrclib_update_script.py's Update.env, which sets PLYRIX_WATCH_SETTLE"
+    ),
     "tests/test_packaging.py": "runs docker, uv and the entrypoint script, not a library walk",
     "tests/test_publish_check.py": "runs scripts/publish-check.sh with git and gitleaks",
     "tests/test_release.py": "runs release scripts and git, not a library walk",
