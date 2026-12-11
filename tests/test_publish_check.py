@@ -16,6 +16,8 @@ from test_repo_scan import DENY_LIST, TERM, base_env
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ("scan-private.sh", "publish-check.sh", "install-hooks.sh", "check_public_text.py")
 ZEROS = "0" * 40
+# Split so the joined token never sits in this file: CI's scan job runs gitleaks over the tree.
+FAKE_TOKEN = "gh" + "p_" + "aB3dE5gH7jK9mN1pQ3sT5vX7zA9cD1fG3hJ5"
 
 
 @pytest.fixture(autouse=True)
@@ -114,6 +116,39 @@ def test_the_planning_submodule_pointer_passes(repo: GateRepo) -> None:
     result = repo.hook([repo.push_line()])
     assert result.returncode == 0, result.stdout + result.stderr
     assert "publish-check: private paths ok" in result.stdout
+
+
+def drop_last_commit(repo: GateRepo) -> None:
+    """Drop the planted commit. It is never pushed, and a removal commit would not clear the gate
+    because history is scanned."""
+    repo.git("reset", "-q", "--hard", "HEAD~1")
+
+
+def test_a_planted_secret_fails_the_gate_and_dropping_it_passes(
+    repo: GateRepo, tmp_path: Path
+) -> None:
+    scaffold = tmp_path / "scaffold.toml"
+    scaffold.write_text("[extend]\nuseDefault = true\n", encoding="utf-8")  # no private rules
+    env = {**repo.env, "PLYRIX_DENY_LIST": str(scaffold)}
+    repo.commit_file("settings.txt", f"token = {FAKE_TOKEN}\n")
+    failed = repo.hook([repo.push_line()], env=env)
+    output = failed.stdout + failed.stderr
+    assert failed.returncode == 1, output
+    assert "scan-private.sh" in failed.stderr, output
+    assert FAKE_TOKEN not in output
+    drop_last_commit(repo)
+    passed = repo.hook([repo.push_line()], env=env)
+    assert passed.returncode == 0, passed.stdout + passed.stderr
+
+
+def test_a_planted_private_path_fails_the_gate_and_dropping_it_passes(repo: GateRepo) -> None:
+    repo.commit_file(".claude/notes.md", "clean words\n")
+    failed = repo.hook([repo.push_line()])
+    assert failed.returncode == 1, failed.stdout + failed.stderr
+    assert "touch a private path" in failed.stderr
+    drop_last_commit(repo)
+    passed = repo.hook([repo.push_line()])
+    assert passed.returncode == 0, passed.stdout + passed.stderr
 
 
 def test_a_planted_term_on_another_branch_fails(repo: GateRepo) -> None:
