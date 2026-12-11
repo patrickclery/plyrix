@@ -83,7 +83,11 @@ def test_root_level_audio_queues_the_root(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     "relative",
     [
-        ".hidden/01.flac",
+        ".Trash-1000/files/01.flac",
+        ".stfolder/01.flac",
+        ".AppleDouble/01.flac",
+        ".git/01.flac",
+        "A/._01.flac",
         "@eaDir/01.flac/SYNOFILE_THUMB_M.jpg",
         "#recycle/A/01.flac",
         "A/cover.jpg",
@@ -98,6 +102,19 @@ def test_non_music_paths_give_nothing(tmp_path: Path, relative: str) -> None:
     make(tmp_path, relative)
 
     assert classify(tmp_path, relative) == []
+
+
+@pytest.mark.parametrize(
+    "album",
+    ["...And Justice for All", "...Like Clockwork", ".5: The Gray Chapter", ".hidden"],
+)
+def test_an_album_whose_name_starts_with_a_dot_arrives(tmp_path: Path, album: str) -> None:
+    make(tmp_path, f"Artist/{album}/01.flac")
+
+    assert folders(classify(tmp_path, f"Artist/{album}/01.flac")) == [
+        os.fsencode(tmp_path / "Artist" / album)
+    ]
+    assert folders(classify(tmp_path, "Artist")) == [os.fsencode(tmp_path / "Artist" / album)]
 
 
 def test_a_nas_folder_inside_a_folder_is_not_looked_into(tmp_path: Path) -> None:

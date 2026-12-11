@@ -278,7 +278,7 @@ Plex answers many requests without checking the token, so a token can only be pr
 ### What counts as an arrival
 
 - Audio files with the suffixes plyrix reads, and folders. Each folder that directly holds audio is its own album, so `Disc 1` and `Disc 2` are queued apart.
-- Hidden folders (any name that starts with a dot), `@eaDir`, `#recycle` and anything the `excludes` setting matches are ignored.
+- Hidden system folders (`.Trash*`, `.stfolder`, `.stversions`, `.AppleDouble`, `.git`, `.svn`, `.thumbnails`, `.sync`), hidden files, `@eaDir`, `#recycle` and anything the `excludes` setting matches are ignored. Other folders whose names start with a dot, such as `...And Justice for All`, arrive like any other.
 - Lyric files and plyrix's own temp files never trigger it.
 - A tree with more than 200 audio folders moved in at once is queued as one whole-folder run.
 

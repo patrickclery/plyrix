@@ -9,9 +9,14 @@ from plyrix import walker
 from plyrix.domain import AUDIO_SUFFIXES
 
 # NAS thumbnail folders and recycle bins hold files with audio suffixes (RESEARCH Pattern 3).
-# A name that starts with a dot is skipped too, which covers plyrix's own temp names and every
-# hidden folder.
 _IGNORED_NAMES = frozenset({b"@eaDir", b"#recycle"})
+# Hidden system folders, by name: a blanket dot rule would also drop real albums such as
+# "...And Justice for All" and ".5: The Gray Chapter", which only the weekly run would then cover.
+# A hidden file is still skipped whatever its suffix, which covers plyrix's own temp names.
+_HIDDEN_FOLDERS = frozenset(
+    {b".stfolder", b".stversions", b".AppleDouble", b".git", b".svn", b".thumbnails", b".sync"}
+)
+_HIDDEN_FOLDER_PREFIXES = (b".Trash",)
 # CONTEXT [Grouping]: a tree with more audio folders than this is queued as one whole-folder
 # entry, as an unchanged track costs a run one stat, and a listing of each folder would not.
 _TREE_CAP = 200
@@ -35,11 +40,11 @@ def classify(root: bytes, path: bytes, excludes: Sequence[str] = ()) -> list[Arr
 
     An audio name gives its folder. A folder gives each folder under it that directly holds
     audio, since a folder renamed in raises one event for itself and none for what it holds, or
-    one tree arrival when there are more than the cap. A path under a hidden or NAS folder, or
-    one an exclude pattern matches, a vanished path or a path outside root gives nothing.
-    Symlinks are not followed.
+    one tree arrival when there are more than the cap. A path under a hidden system or NAS folder,
+    a hidden file, a path an exclude pattern matches, a vanished path and a path outside root give
+    nothing. Symlinks are not followed.
     """
-    if not _inside(root, path) or _ignored(root, path, excludes):
+    if not _inside(root, path) or _ignored(root, path, excludes, is_file=is_audio(path)):
         return []
     if is_audio(path):
         return [Arrival(os.path.dirname(path), False)]
@@ -57,7 +62,7 @@ def classify(root: bytes, path: bytes, excludes: Sequence[str] = ()) -> list[Arr
                         if entry.is_symlink():
                             continue
                         if entry.is_dir(follow_symlinks=False):
-                            if not _ignored(root, entry.path, excludes):
+                            if not _ignored(root, entry.path, excludes, is_file=False):
                                 pending.append(entry.path)
                         elif is_audio(entry.name):
                             holds_audio = True
@@ -93,9 +98,14 @@ def _inside(root: bytes, path: bytes) -> bool:
     return path.startswith(prefix)
 
 
-def _ignored(root: bytes, path: bytes, excludes: Sequence[str]) -> bool:
-    relative = path[len(root.rstrip(b"/")) + 1 :]
-    for part in relative.split(b"/"):
-        if part.startswith(b".") or part in _IGNORED_NAMES:
+def _ignored(root: bytes, path: bytes, excludes: Sequence[str], *, is_file: bool) -> bool:
+    parts = path[len(root.rstrip(b"/")) + 1 :].split(b"/")
+    name = parts.pop() if is_file else b""
+    if name.startswith(b"."):
+        return True
+    for part in parts:
+        if part in _IGNORED_NAMES or part in _HIDDEN_FOLDERS:
+            return True
+        if part.startswith(_HIDDEN_FOLDER_PREFIXES):
             return True
     return walker.is_excluded(root, path, excludes)
