@@ -126,6 +126,45 @@ def test_a_refused_chown_still_writes_and_is_counted(
     assert temps_in(lib / "Album") == []
 
 
+@pytest.mark.parametrize("code", [errno.EPERM, errno.ENOSYS, errno.EOPNOTSUPP])
+def test_a_refused_chmod_still_writes_and_is_counted_once(
+    code: int, tmp_path: Path, stub_lrclib: StubLrclib, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lib = tmp_path / "lib"
+    audio = copy_track(lib)
+    unmatchable(monkeypatch)
+
+    def refused(_descriptor: int, _mode: int) -> None:
+        raise OSError(code, os.strerror(code))
+
+    monkeypatch.setattr(os, "fchmod", refused)
+
+    counts = pipeline.run(settings_for(tmp_path, stub_lrclib, monkeypatch), os.fsencode(lib))
+
+    assert audio.with_suffix(".lrc").exists()
+    assert counts.written_lrc == 1
+    assert counts.write_failed == 0
+    assert counts.owner_not_matched == 1
+    assert temps_in(lib / "Album") == []
+
+
+def test_an_unexpected_chmod_error_fails_the_sidecar(
+    tmp_path: Path, stub_lrclib: StubLrclib, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lib = tmp_path / "lib"
+    audio = copy_track(lib)
+
+    def broken(_descriptor: int, _mode: int) -> None:
+        raise OSError(errno.EIO, os.strerror(errno.EIO))
+
+    monkeypatch.setattr(os, "fchmod", broken)
+
+    counts = pipeline.run(settings_for(tmp_path, stub_lrclib, monkeypatch), os.fsencode(lib))
+
+    assert counts.write_failed == 1
+    assert not audio.with_suffix(".lrc").exists()
+
+
 def test_an_unexpected_chown_error_fails_the_sidecar(
     tmp_path: Path, stub_lrclib: StubLrclib, monkeypatch: pytest.MonkeyPatch
 ) -> None:

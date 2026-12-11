@@ -17,8 +17,9 @@ from plyrix.lrc import as_written
 # os.link failed because this filesystem has no usable hard links, so claim the name instead.
 # EXDEV is not here: os.replace would raise it too, so it ends the attempt.
 _UNSUPPORTED = frozenset({errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS, errno.EMLINK})
-# fchown refused because this process or filesystem may not change ownership: an unprivileged
-# user, root_squash NFS, SMB or FAT. The sidecar is still written, and the miss is counted.
+# fchown or fchmod refused because this process or filesystem may not change ownership or mode: an
+# unprivileged user, root_squash NFS, SMB, FAT, or a FUSE or 9p mount with no setattr. The sidecar
+# is still written, as lyrics always arrive, and the miss is counted.
 _NOT_ALLOWED = frozenset(
     {errno.EPERM, errno.EACCES, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS, errno.EINVAL}
 )
@@ -63,7 +64,7 @@ class PublishLog:
         """This writer's claim is not at the name: it was never made, was removed or was taken."""
 
     def owner_not_matched(self) -> None:
-        """The sidecar was written, but the audio's owner or group could not be given to it."""
+        """The sidecar was written, but the audio's owner, group or mode could not be given."""
 
 
 def encode(text: str) -> bytes:
@@ -314,7 +315,7 @@ def _write_temp(
 
     With attributes, the file gets that audio file's owner, group and permission bits before a
     byte is written. A track whose audio is gone (attributes None) keeps what the process gives a
-    new file. An owner or group the process may not give is left, and log hears of it once.
+    new file. An owner, group or mode the process may not give is left, and log hears of it once.
     """
     descriptor = os.open(temp, _NEW_FILE, 0o666)
     try:
@@ -333,9 +334,11 @@ def _match_attributes(descriptor: int, audio: os.stat_result, log: PublishLog) -
 
     The descriptor is the temp's own inode, which becomes the sidecar, so the sidecar is never seen
     with other attributes. The mode comes last, as a chown can clear setgid, and it is masked with
-    0o777 so setuid, setgid and sticky are never copied. Only an error that says ownership may not
-    be changed is passed over: the owner is tried with the group, then the group alone.
+    0o777 so setuid, setgid and sticky are never copied. Only an error that says ownership or mode
+    may not be changed is passed over, and log hears of it once, as a filesystem that refuses one
+    refuses both: the owner is tried with the group, then the group alone.
     """
+    missed = False
     if _ids(os.fstat(descriptor)) != _ids(audio):
         for uid in (audio.st_uid, -1):
             try:
@@ -345,9 +348,15 @@ def _match_attributes(descriptor: int, audio: os.stat_result, log: PublishLog) -
                     raise
             else:
                 break
-        if _ids(os.fstat(descriptor)) != _ids(audio):
-            log.owner_not_matched()
-    os.fchmod(descriptor, stat.S_IMODE(audio.st_mode) & 0o777)
+        missed = _ids(os.fstat(descriptor)) != _ids(audio)
+    try:
+        os.fchmod(descriptor, stat.S_IMODE(audio.st_mode) & 0o777)
+    except OSError as error:
+        if error.errno not in _NOT_ALLOWED:
+            raise
+        missed = True
+    if missed:
+        log.owner_not_matched()
 
 
 def _ids(found: os.stat_result) -> tuple[int, int]:
