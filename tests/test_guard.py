@@ -135,6 +135,8 @@ BLOCKED = [
     Op("path_touch", "audio.touch()"),
     Op("os_chmod", "os.chmod(audio, 0o600)"),
     Op("os_fchmod", "os.fchmod(fd, 0o600)", setup=READ_WRITE_FD),
+    Op("os_fchown_audio", "os.fchown(fd, os.getuid(), os.getgid())", setup=READ_WRITE_FD),
+    Op("os_chmod_sidecar", "os.chmod(owned, 0o600)"),
     Op("path_chmod", "audio.chmod(0o600)"),
     Op("os_chown", "os.chown(audio, os.getuid(), os.getgid())"),
     Op("os_setxattr", 'os.setxattr(audio, "user.plyrix", b"x")', changes=False),
@@ -165,6 +167,23 @@ ALLOWED = [
     Op("raw_link_temp_to_lrc", 'os.link(temp, root / "t.lrc")'),
     Op("raw_link_temp_to_txt", 'os.link(temp, root / "t.txt")'),
     Op("raw_unlink_temp", "os.unlink(temp)"),
+    Op(
+        "raw_fchmod_temp",
+        """
+fd = os.open(temp, os.O_RDWR)
+os.fchmod(fd, 0o640)
+os.close(fd)
+""",
+    ),
+    Op(
+        "raw_fchown_temp",
+        """
+fd = os.open(temp, os.O_RDWR)
+os.fchown(fd, os.getuid(), os.getgid())
+os.close(fd)
+""",
+        changes=False,
+    ),
     Op("raw_replace_temp_onto_lrc", "os.replace(temp, owned)"),
     Op("raw_rename_temp_onto_txt", 'os.rename(temp, root / "t.txt")'),
     Op("raw_remove_lrc", "os.remove(owned)"),
@@ -843,6 +862,8 @@ READ_ONLY_REFUSES = [
     Op("rename", 'os.rename(temp, root / "new.lrc")'),
     Op("remove_sidecar", "os.remove(owned)"),
     Op("remove_temp", "os.remove(temp)"),
+    # The descriptor is opened before the guard goes on, so only the fchmod can trip.
+    Op("temp_fchmod", "os.fchmod(fd, 0o640)", setup="fd = os.open(temp, os.O_RDWR)"),
 ]
 
 

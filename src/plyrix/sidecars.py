@@ -83,11 +83,12 @@ def publish(
     there.
     """
     dest = _destination(track, kind)
+    attributes = _audio_attributes(track)
     temp = _new_temp_path(track.dir)
     log.temp_chosen(temp)
     leftover: bytes | None = temp
     try:
-        _write_temp(temp, data)
+        _write_temp(temp, data, attributes)
         result = None if method is Method.PLAIN else _link(temp, dest)
         if result is None:
             result = _claim_then_replace(temp, dest, log)
@@ -125,11 +126,12 @@ def replace_owned(
     """
     if not _holds(track, kind, expected_sha256):
         return Result.EXISTS
+    attributes = _audio_attributes(track)
     temp = _new_temp_path(track.dir)
     log.temp_chosen(temp)
     leftover: bytes | None = temp
     try:
-        _write_temp(temp, data)
+        _write_temp(temp, data, attributes)
         if not _holds(track, kind, expected_sha256):
             return Result.EXISTS
         try:
@@ -285,10 +287,30 @@ def _new_temp_path(directory: bytes) -> bytes:
     return os.path.join(directory, b".plyrix-" + secrets.token_hex(4).encode() + b".part")
 
 
-def _write_temp(temp: bytes, data: bytes) -> None:
-    """Write complete, flushed contents to a new hidden file. The caller removes it on failure."""
+def _audio_attributes(track: Track) -> os.stat_result | None:
+    """Return the track's audio file's attributes, or None when it can't be looked at now.
+
+    lstat, not stat: the walker never follows a symlinked audio file, so a link's target is never
+    what a sidecar copies.
+    """
+    try:
+        return os.lstat(os.path.join(track.dir, track.name))
+    except OSError:
+        return None
+
+
+def _write_temp(temp: bytes, data: bytes, attributes: os.stat_result | None = None) -> None:
+    """Write complete, flushed contents to a new hidden file. The caller removes it on failure.
+
+    With attributes, the file gets that audio file's permission bits before a byte is written. A
+    track whose audio is gone (attributes None) keeps the umask mode.
+    """
     descriptor = os.open(temp, _NEW_FILE, 0o666)
     try:
+        if attributes is not None:
+            # The descriptor is the temp's own inode, which becomes the sidecar, so the sidecar is
+            # never seen with another mode. Masking with 0o777 drops setuid, setgid and sticky.
+            os.fchmod(descriptor, stat.S_IMODE(attributes.st_mode) & 0o777)
         remaining = memoryview(data)
         while remaining:
             remaining = remaining[os.write(descriptor, remaining) :]

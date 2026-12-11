@@ -145,6 +145,59 @@ def test_publish_mode_links_and_temps(tmp_path: Path, link_path: str, umask_022:
     assert temps_in(tmp_path) == []
 
 
+def audio_with_mode(directory: Path, mode: int) -> Path:
+    audio = directory / "t.flac"
+    audio.write_bytes(FOREIGN)
+    audio.chmod(mode)
+    return audio
+
+
+@pytest.mark.parametrize("mode", [0o640, 0o600, 0o604])
+def test_publish_copies_the_audio_mode(
+    tmp_path: Path, link_path: str, umask_022: None, mode: int
+) -> None:
+    audio_with_mode(tmp_path, mode)
+
+    assert sidecars.publish(track_in(tmp_path), Kind.LRC, PAYLOAD) is Result.WRITTEN
+
+    assert stat.S_IMODE((tmp_path / "t.lrc").stat().st_mode) == mode
+
+
+def test_publish_plain_copies_the_audio_mode(tmp_path: Path, umask_022: None) -> None:
+    audio_with_mode(tmp_path, 0o640)
+
+    result = sidecars.publish(track_in(tmp_path), Kind.TXT, PAYLOAD, method=sidecars.Method.PLAIN)
+
+    assert result is Result.WRITTEN
+    assert stat.S_IMODE((tmp_path / "t.txt").stat().st_mode) == 0o640
+
+
+def test_replace_owned_copies_the_audio_mode(tmp_path: Path, umask_022: None) -> None:
+    audio_with_mode(tmp_path, 0o600)
+    (tmp_path / "t.lrc").write_bytes(PAYLOAD)
+
+    result = sidecars.replace_owned(track_in(tmp_path), Kind.LRC, NEW_PAYLOAD, sha256(PAYLOAD))
+
+    assert result is Result.WRITTEN
+    assert stat.S_IMODE((tmp_path / "t.lrc").stat().st_mode) == 0o600
+
+
+def test_publish_never_copies_setuid(tmp_path: Path, umask_022: None) -> None:
+    audio_with_mode(tmp_path, 0o4755)
+
+    assert sidecars.publish(track_in(tmp_path), Kind.LRC, PAYLOAD) is Result.WRITTEN
+
+    assert (tmp_path / "t.lrc").stat().st_mode & 0o7777 == 0o755
+
+
+def test_publish_with_no_audio_file_keeps_the_umask_mode(
+    tmp_path: Path, link_path: str, umask_022: None
+) -> None:
+    assert sidecars.publish(track_in(tmp_path), Kind.LRC, PAYLOAD) is Result.WRITTEN
+
+    assert stat.S_IMODE((tmp_path / "t.lrc").stat().st_mode) == 0o644
+
+
 @pytest.mark.parametrize("suffix", [b".flac", b".opus"])
 def test_publish_long_stem(tmp_path: Path, link_path: str, suffix: bytes) -> None:
     stem = b"s" * 250

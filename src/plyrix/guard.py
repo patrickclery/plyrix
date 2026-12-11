@@ -4,6 +4,10 @@ It catches a mistake in plyrix's own Python code or in a Python dependency, at t
 happens. It is one layer of several. Native code and deliberately malicious code can bypass an
 audit hook, as Python's documentation says, so this does not contain anything.
 
+Allowed under a root: creating a temp or sidecar name, linking or renaming a temp to a sidecar
+name, removing a temp or sidecar name, and changing a temp's mode or owner (which is how a sidecar
+gets its audio's attributes). Nothing is allowed in read-only mode.
+
 Known gaps: os.mkfifo and os.mknod raise no audit event, a name can't show that it is a hard link
 to audio, and SQLite's ATTACH reaches a path the connect event doesn't name. tests/test_guard.py
 states all three.
@@ -124,6 +128,11 @@ def _hook(event: str, args: tuple[Any, ...]) -> None:
     elif event == "os.symlink":
         if any(_under(path) for path in _resolve(args[1], args[2])):
             _trip(event, "symlink inside the library")
+    elif event in ("os.chmod", "os.chown"):
+        # fchmod and fchown raise these too, with the descriptor in place of a path.
+        paths = _resolve(args[0], args[2 if event == "os.chmod" else 3])
+        if not _allowed_name(paths, sidecar=False):
+            _trip(event, "only a temp name may change owner or mode")
     elif event in _PATH_EVENTS:
         index = _PATH_EVENTS[event]
         paths = _resolve(args[0], -1 if index is None else args[index])
