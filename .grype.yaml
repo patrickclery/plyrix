@@ -1,3 +1,4 @@
-# grype reads this from the repo root in CI's image job. Each ignore names the exact package
-# version it covers, so a base-image bump past that version ends the exception by itself.
+# grype reads this from the repo root in CI's image job and in release.yml's image-check and
+# image-publish, so an ignore here loosens the release gate too. Each ignore names the exact
+# package version it covers, so a base-image bump past that version ends the exception by itself.
 ignore: []
