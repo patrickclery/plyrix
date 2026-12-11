@@ -25,6 +25,7 @@ from conftest import (
     RunCli,
     StubLrclib,
     audited_run,
+    cli_env,
     copy_track,
     leaks,
     ledger_rows,
@@ -468,16 +469,9 @@ def test_no_other_host_is_contacted(tmp_path: Path, stub_lrclib: StubLrclib) -> 
     copy_track(lib)
     stub_lrclib.status, stub_lrclib.body = NOT_FOUND
     log = tmp_path / "connects.json"
-    inherited = {k: v for k, v in os.environ.items() if not k.startswith("PLYRIX_")}
-
     proc = subprocess.run(
         [sys.executable, "-c", WATCHED_RUN, log, "run", lib],
-        env={
-            **inherited,
-            "XDG_STATE_HOME": str(tmp_path / "state"),
-            "XDG_CONFIG_HOME": str(tmp_path / "config"),
-            "PLYRIX_LRCLIB_URL": stub_lrclib.base_url,
-        },
+        env=cli_env(tmp_path, {"PLYRIX_LRCLIB_URL": stub_lrclib.base_url}),
         capture_output=True,
         check=False,
         timeout=120,

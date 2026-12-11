@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from conftest import cli_env
 from plyrix import sidecars
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -112,12 +113,12 @@ def test_name_check_refuses_empty_list() -> None:
         find_old_name([])
 
 
-def test_name_help() -> None:
+def test_name_help(tmp_path: Path) -> None:
     result = subprocess.run(
         [str(Path(sys.executable).parent / "plyrix"), "--help"],
         capture_output=True,
         text=True,
-        env={**os.environ, "COLUMNS": "200"},
+        env=cli_env(tmp_path, {"COLUMNS": "200"}),
         check=False,
     )
     assert result.returncode == 0, result.stderr

@@ -20,6 +20,7 @@ from conftest import (
     RECORD,
     RunCli,
     StubLrclib,
+    cli_env,
     copy_track,
     leaks,
     non_notice_lines,
@@ -713,16 +714,9 @@ def test_exit_code_a_filesystem_that_cant_publish_is_a_failed_run(
 ) -> None:
     lib = tmp_path / "lib"
     track = copy_track(lib)
-    inherited = {k: v for k, v in os.environ.items() if not k.startswith("PLYRIX_")}
-
     proc = subprocess.run(
         [sys.executable, "-c", CROSSES_A_DEVICE, str(lib)],
-        env={
-            **inherited,
-            "XDG_STATE_HOME": str(tmp_path / "state"),
-            "XDG_CONFIG_HOME": str(tmp_path / "config"),
-            "PLYRIX_LRCLIB_URL": stub_lrclib.base_url,
-        },
+        env=cli_env(tmp_path, {"PLYRIX_LRCLIB_URL": stub_lrclib.base_url}),
         capture_output=True,
         check=False,
         timeout=120,

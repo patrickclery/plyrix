@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import FIXTURES, RunCli, StubLrclib, parse_counts, snap
+from conftest import FIXTURES, RunCli, StubLrclib, cli_env, parse_counts, snap
 
 TRIPPED = 42
 EXIT_GUARD_TRIPPED = 70
@@ -271,12 +271,13 @@ def child_script(op: Op, prelude: str = "") -> str:
 def run_child(
     script: str, mode: str, root: Path, outside: Path, env: dict[str, str] | None = None
 ) -> "subprocess.CompletedProcess[bytes]":
+    # State and config go beside the library, never inside root, which the guard tests compare.
     return subprocess.run(
         [sys.executable, "-c", script, mode, root, outside],
         capture_output=True,
         check=False,
         timeout=60,
-        env={**os.environ, **(env or {})},
+        env=cli_env(root.parent, env or {}),
     )
 
 
@@ -604,15 +605,9 @@ cli.app(["run", library])
 def run_cli_child(
     mode: str, lib: Path, tmp_path: Path, stub: StubLrclib
 ) -> "subprocess.CompletedProcess[bytes]":
-    inherited = {k: v for k, v in os.environ.items() if not k.startswith("PLYRIX_")}
     return subprocess.run(
         [sys.executable, "-c", CLI_CHILD, mode, lib],
-        env={
-            **inherited,
-            "XDG_STATE_HOME": str(tmp_path / "state"),
-            "XDG_CONFIG_HOME": str(tmp_path / "config"),
-            "PLYRIX_LRCLIB_URL": stub.base_url,
-        },
+        env=cli_env(tmp_path, {"PLYRIX_LRCLIB_URL": stub.base_url}),
         capture_output=True,
         check=False,
         timeout=60,
@@ -664,16 +659,10 @@ def no_hard_links(*_args, **_kwargs):
 os.link = no_hard_links
 cli.app(["run", sys.argv[1]])
 """
-    inherited = {k: v for k, v in os.environ.items() if not k.startswith("PLYRIX_")}
     audio_before = snap(lib / "t.flac")
     proc = subprocess.run(
         [sys.executable, "-c", script, lib],
-        env={
-            **inherited,
-            "XDG_STATE_HOME": str(tmp_path / "state"),
-            "XDG_CONFIG_HOME": str(tmp_path / "config"),
-            "PLYRIX_LRCLIB_URL": stub_lrclib.base_url,
-        },
+        env=cli_env(tmp_path, {"PLYRIX_LRCLIB_URL": stub_lrclib.base_url}),
         capture_output=True,
         check=False,
         timeout=60,

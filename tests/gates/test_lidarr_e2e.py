@@ -35,6 +35,7 @@ from typing import Any
 
 import pytest
 
+from conftest import cli_env
 from plyrix import lidarr, spool, tags
 from plyrix.domain import AUDIO_SUFFIXES
 from plyrix.state import db
@@ -307,9 +308,7 @@ def manual_import(api: Lidarr, folder: str) -> None:
 
 
 def plyrix(run: Path, lrclib_url: str, *args: str, env: dict[str, str] | None = None) -> Any:
-    inherited = {
-        k: v for k, v in os.environ.items() if not k.lower().startswith(("plyrix_", "lidarr_"))
-    }
+    inherited = {k: v for k, v in cli_env(run, {}).items() if not k.lower().startswith("lidarr_")}
     return subprocess.run(
         [str(PLYRIX), *args],
         env={

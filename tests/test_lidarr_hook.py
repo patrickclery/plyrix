@@ -18,6 +18,7 @@ from conftest import (
     RunCli,
     StubLrclib,
     StubPlex,
+    cli_env,
     copy_track,
     leaks,
     lidarr_env,
@@ -510,17 +511,11 @@ def test_a_tripwire_stop_still_exits_zero(tmp_path: Path, stub_lrclib: StubLrcli
     lib = tmp_path / "lib"
     track = copy_track(lib, "A")
     before = sha(track)
-    inherited = {k: v for k, v in os.environ.items() if not k.startswith("PLYRIX_")}
-
     proc = subprocess.run(
         [sys.executable, "-c", HOOK_CHILD, track],
-        env={
-            **inherited,
-            "XDG_STATE_HOME": str(tmp_path / "state"),
-            "XDG_CONFIG_HOME": str(tmp_path / "config"),
-            **setup_env(lib, stub_lrclib),
-            **lidarr_env(added=[track], artist=lib),
-        },
+        env=cli_env(
+            tmp_path, {**setup_env(lib, stub_lrclib), **lidarr_env(added=[track], artist=lib)}
+        ),
         capture_output=True,
         check=False,
         timeout=60,
@@ -722,17 +717,9 @@ def test_a_state_error_queues_the_album(tmp_path: Path, stub_lrclib: StubLrclib)
     lib = tmp_path / "lib"
     track = copy_track(lib, "A")
     fields = lidarr_env(added=[track], artist=lib)
-    inherited = {k: v for k, v in os.environ.items() if not k.startswith("PLYRIX_")}
-
     proc = subprocess.run(
         [sys.executable, "-c", STATE_CHILD],
-        env={
-            **inherited,
-            "XDG_STATE_HOME": str(tmp_path / "state"),
-            "XDG_CONFIG_HOME": str(tmp_path / "config"),
-            **setup_env(lib, stub_lrclib),
-            **fields,
-        },
+        env=cli_env(tmp_path, {**setup_env(lib, stub_lrclib), **fields}),
         capture_output=True,
         check=False,
         timeout=60,

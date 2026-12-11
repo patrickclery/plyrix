@@ -23,6 +23,7 @@ from conftest import (
     RunCli,
     StubLrclib,
     StubPlex,
+    cli_env,
     leaks,
     parse_counts,
     per_format_lib,
@@ -315,12 +316,7 @@ def test_a_killed_runs_temp_does_not_outlive_the_next_run(
     lib = one_track(tmp_path)
     killed = subprocess.run(
         [sys.executable, "-c", KILLED_BEFORE_LINK_CHILD, lib],
-        env={
-            **{k: v for k, v in os.environ.items() if not k.startswith("PLYRIX_")},
-            "PLYRIX_LRCLIB_URL": stub_lrclib.base_url,
-            "XDG_STATE_HOME": str(tmp_path / "state"),
-            "XDG_CONFIG_HOME": str(tmp_path / "config"),
-        },
+        env=cli_env(tmp_path, {"PLYRIX_LRCLIB_URL": stub_lrclib.base_url}),
         capture_output=True,
         check=False,
         timeout=120,
@@ -346,13 +342,7 @@ def run_uncaught_child(
 ) -> "subprocess.CompletedProcess[bytes]":
     return subprocess.run(
         [sys.executable, "-c", UNCAUGHT_CHILD, lib, CANARY, mode],
-        env={
-            **{k: v for k, v in os.environ.items() if not k.startswith("PLYRIX_")},
-            "PLYRIX_LRCLIB_URL": stub.base_url,
-            "XDG_STATE_HOME": str(tmp_path / "state"),
-            "XDG_CONFIG_HOME": str(tmp_path / "config"),
-            "COLUMNS": "200",
-        },
+        env=cli_env(tmp_path, {"PLYRIX_LRCLIB_URL": stub.base_url, "COLUMNS": "200"}),
         capture_output=True,
         check=False,
         timeout=120,

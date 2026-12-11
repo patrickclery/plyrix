@@ -25,6 +25,7 @@ from conftest import (
     RECORD,
     RunCli,
     StubLrclib,
+    cli_env,
     non_notice_lines,
     parse_counts,
     sidecars_in,
@@ -1020,16 +1021,9 @@ def counted_run(
 ) -> tuple["subprocess.CompletedProcess[bytes]", int]:
     """Run the real command in a child, and return it with how many os.link events it raised."""
     log = tmp_path / "links.json"
-    inherited = {k: v for k, v in os.environ.items() if not k.startswith("PLYRIX_")}
     proc = subprocess.run(
         [sys.executable, "-c", COUNTED_RUN, log, "run", lib, *args],
-        env={
-            **inherited,
-            "XDG_STATE_HOME": str(tmp_path / "state"),
-            "XDG_CONFIG_HOME": str(tmp_path / "config"),
-            "PLYRIX_LRCLIB_URL": stub.base_url,
-            **env,
-        },
+        env=cli_env(tmp_path, {"PLYRIX_LRCLIB_URL": stub.base_url, **env}),
         capture_output=True,
         check=False,
         timeout=120,

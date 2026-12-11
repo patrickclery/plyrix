@@ -13,6 +13,7 @@ import pytest
 from conftest import (
     RunCli,
     StubLrclib,
+    cli_env,
     copy_track,
     lidarr_env,
     non_notice_lines,
@@ -407,16 +408,9 @@ def test_an_unexpected_error_in_a_drain_has_its_own_exit_code(
     lib = tmp_path / "lib"
     track = copy_track(lib, "A")
     file = queue(tmp_path, track)
-    inherited = {k: v for k, v in os.environ.items() if not k.startswith("PLYRIX_")}
-
     proc = subprocess.run(
         [sys.executable, "-c", DRAIN_CHILD],
-        env={
-            **inherited,
-            "XDG_STATE_HOME": str(tmp_path / "state"),
-            "XDG_CONFIG_HOME": str(tmp_path / "config"),
-            **env_for(lib, stub_lrclib),
-        },
+        env=cli_env(tmp_path, env_for(lib, stub_lrclib)),
         capture_output=True,
         check=False,
         timeout=60,
@@ -436,16 +430,11 @@ def run_crashing_hook(
 ) -> "subprocess.CompletedProcess[bytes]":
     """Run the hook in a child whose hook.<crashing> raises an error nothing expects."""
     lib = tmp_path / "lib"
-    inherited = {k: v for k, v in os.environ.items() if not k.startswith("PLYRIX_")}
     return subprocess.run(
         [sys.executable, "-c", HOOK_CHILD, crashing],
-        env={
-            **inherited,
-            "XDG_STATE_HOME": str(tmp_path / "state"),
-            "XDG_CONFIG_HOME": str(tmp_path / "config"),
-            **env_for(lib, stub, **extra),
-            **lidarr_env(added=[track], artist=lib),
-        },
+        env=cli_env(
+            tmp_path, {**env_for(lib, stub, **extra), **lidarr_env(added=[track], artist=lib)}
+        ),
         capture_output=True,
         check=False,
         timeout=60,

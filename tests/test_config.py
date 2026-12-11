@@ -22,6 +22,7 @@ from conftest import (
     RunCli,
     StubLrclib,
     StubPlex,
+    cli_env,
     parse_counts,
     snap,
     state_db_path,
@@ -104,15 +105,9 @@ def child_process(
     tmp_path: Path, *args: str, env: dict[str, str] | None = None
 ) -> "subprocess.CompletedProcess[bytes]":
     """Run the real CLI with the pipeline replaced, so nothing can reach a server."""
-    inherited = {k: v for k, v in os.environ.items() if not k.startswith("PLYRIX_")}
     return subprocess.run(
         [sys.executable, "-c", CHILD, *args],
-        env={
-            **inherited,
-            "XDG_STATE_HOME": str(tmp_path / "state"),
-            "XDG_CONFIG_HOME": str(tmp_path / "config"),
-            **(env or {}),
-        },
+        env=cli_env(tmp_path, env or {}),
         capture_output=True,
         check=False,
         timeout=120,

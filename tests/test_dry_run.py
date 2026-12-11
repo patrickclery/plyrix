@@ -18,6 +18,7 @@ from conftest import (
     RECORD,
     RunCli,
     StubLrclib,
+    cli_env,
     copy_track,
     leaks,
     leave_hot_journal,
@@ -315,16 +316,9 @@ def test_dry_run_a_write_trips_the_guard(
     lib = tmp_path / "lib"
     track = copy_track(lib)
     before = everything(lib)
-    inherited = {k: v for k, v in os.environ.items() if not k.startswith("PLYRIX_")}
-
     proc = subprocess.run(
         [sys.executable, "-c", WRITES_ANYWAY, lib, *flags],
-        env={
-            **inherited,
-            "XDG_STATE_HOME": str(tmp_path / "state"),
-            "XDG_CONFIG_HOME": str(tmp_path / "config"),
-            "PLYRIX_LRCLIB_URL": stub_lrclib.base_url,
-        },
+        env=cli_env(tmp_path, {"PLYRIX_LRCLIB_URL": stub_lrclib.base_url}),
         capture_output=True,
         check=False,
         timeout=60,
