@@ -571,6 +571,17 @@ WATCH_DRY_RUN = (
 )
 
 
+WATCH_SETTLE_FLOOR = 1.0
+WATCH_SETTLE_TOO_SHORT = (
+    "plyrix: watch needs watch_settle (PLYRIX_WATCH_SETTLE) of at least 1 second, as it is the "
+    "quiet time a folder must have before it is queued; 0 would queue every batch of a copy"
+)
+WATCH_MAX_WAIT_TOO_SHORT = (
+    "plyrix: watch_max_wait (PLYRIX_WATCH_MAX_WAIT) must not be shorter than watch_settle "
+    "(PLYRIX_WATCH_SETTLE), or every folder is queued before it can go quiet"
+)
+
+
 @app.command("watch")
 def watch_command(
     config_file: Annotated[
@@ -587,6 +598,10 @@ def watch_command(
         _stop(WATCH_DRY_RUN, 2)
     if not os.path.isdir(settings.music_root):
         _stop(hook.ROOT_NOT_A_FOLDER, 2)
+    if settings.watch_settle < WATCH_SETTLE_FLOOR:
+        _stop(WATCH_SETTLE_TOO_SHORT, 2)
+    if settings.watch_max_wait < settings.watch_settle:
+        _stop(WATCH_MAX_WAIT_TOO_SHORT, 2)
     guard.install([settings.music_root], read_only=True, allow_spawn=True)
     typer.echo(NOTICE, err=True)
     options = watch.Options(

@@ -271,7 +271,7 @@ Plex answers many requests without checking the token, so a token can only be pr
 ### What it does
 
 - It watches `music_root` for audio files and folders arriving by any route: a copy, a move, a hard link, or another program or container writing them.
-- It waits until a folder has had no change for `watch_settle` seconds (`PLYRIX_WATCH_SETTLE`, default `10`). A folder that never goes quiet is queued after `watch_max_wait` seconds (`PLYRIX_WATCH_MAX_WAIT`, default `600`).
+- It waits until a folder has had no change for `watch_settle` seconds (`PLYRIX_WATCH_SETTLE`, default `10`). A folder that never goes quiet is queued after `watch_max_wait` seconds (`PLYRIX_WATCH_MAX_WAIT`, default `600`). `plyrix watch` refuses, with exit code 2, a `watch_settle` below 1 second (a `plyrix run` still takes 0 to turn the young-file check off) and a `watch_max_wait` shorter than `watch_settle`.
 - It queues the folder in the spool the Lidarr hook uses, then runs `plyrix drain` itself, one at a time. Lyric files appear within about a minute of an album settling.
 - It never writes in the library itself. The drain it starts does the writing, as it does for Lidarr.
 

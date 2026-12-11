@@ -813,3 +813,42 @@ def test_watch_refuses_a_music_root_that_is_not_a_folder(tmp_path: Path, run_cli
 
     assert proc.returncode == 2
     assert "plyrix: music_root (PLYRIX_MUSIC_ROOT) is not a folder" in proc.stderr.decode()
+
+
+def test_watch_refuses_a_settle_time_below_the_floor_with_exit_2(
+    tmp_path: Path, run_cli: RunCli
+) -> None:
+    lib = lib_of(tmp_path)
+
+    proc = run_cli(
+        ["watch"],
+        {
+            "PLYRIX_MUSIC_ROOT": str(lib),
+            "PLYRIX_LRCLIB_URL": DEAD_LRCLIB,
+            "PLYRIX_WATCH_SETTLE": "0",
+        },
+    )
+
+    assert proc.returncode == 2
+    assert cli.WATCH_SETTLE_TOO_SHORT in proc.stderr.decode()
+    assert "watch_settle (PLYRIX_WATCH_SETTLE)" in cli.WATCH_SETTLE_TOO_SHORT
+    assert not (tmp_path / "spool").exists()
+
+
+def test_watch_refuses_a_max_wait_below_the_settle_time_with_exit_2(
+    tmp_path: Path, run_cli: RunCli
+) -> None:
+    lib = lib_of(tmp_path)
+
+    proc = run_cli(
+        ["watch"],
+        {
+            "PLYRIX_MUSIC_ROOT": str(lib),
+            "PLYRIX_LRCLIB_URL": DEAD_LRCLIB,
+            "PLYRIX_WATCH_SETTLE": "30",
+            "PLYRIX_WATCH_MAX_WAIT": "5",
+        },
+    )
+
+    assert proc.returncode == 2
+    assert cli.WATCH_MAX_WAIT_TOO_SHORT in proc.stderr.decode()
