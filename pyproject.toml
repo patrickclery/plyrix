@@ -195,6 +195,10 @@ source_modules = [
   "plyrix.dumps",
   "plyrix.state.lrclib_db",
   "plyrix.dbupdate",
+  "plyrix.watch",
+  "plyrix.settle",
+  "plyrix.arrivals",
+  "plyrix.__main__",
 ]
 forbidden_modules = ["tinytag"]
 allow_indirect_imports = true
@@ -203,7 +207,13 @@ allow_indirect_imports = true
 id = "pure-core"
 name = "domain does no I/O"
 type = "forbidden"
-source_modules = ["plyrix.domain", "plyrix.matching", "plyrix.lrc", "plyrix._lay_folds"]
+source_modules = [
+  "plyrix.domain",
+  "plyrix.matching",
+  "plyrix.lrc",
+  "plyrix._lay_folds",
+  "plyrix.settle",
+]
 forbidden_modules = ["os", "pathlib", "sqlite3", "requests", "tinytag", "plyrix.sidecars"]
 allow_indirect_imports = true
 
@@ -233,6 +243,10 @@ source_modules = [
   "plyrix.dumps",
   "plyrix.state.lrclib_db",
   "plyrix.dbupdate",
+  "plyrix.watch",
+  "plyrix.settle",
+  "plyrix.arrivals",
+  "plyrix.__main__",
 ]
 forbidden_modules = ["plyrix.sidecars"]
 allow_indirect_imports = true
@@ -261,6 +275,64 @@ type = "forbidden"
 source_modules = ["plyrix.plex"]
 forbidden_modules = ["plyrix.state", "sqlite3"]
 allow_indirect_imports = false
+
+# The watcher only queues (CONTEXT [Process model], [Boundary]): it hears changes, waits for a
+# folder to go quiet and puts an event in the spool. The drain it starts as a child process does
+# the lookups and the writing, so nothing here may reach the writer, the ledger, Plex or the hook.
+[[tool.importlinter.contracts]]
+id = "watch-only-queues"
+name = "the watcher only queues; it never reaches the writer, the ledger, Plex or the hook"
+type = "forbidden"
+source_modules = ["plyrix.watch", "plyrix.settle", "plyrix.arrivals"]
+forbidden_modules = [
+  "plyrix.pipeline",
+  "plyrix.sidecars",
+  "plyrix.state",
+  "plyrix.plex",
+  "plyrix.refresh",
+  "plyrix.hook",
+  "plyrix.tags",
+  "plyrix.doctor",
+  "plyrix.lrclib",
+  "plyrix.dbupdate",
+  "plyrix.dumps",
+]
+allow_indirect_imports = false
+
+[[tool.importlinter.contracts]]
+id = "watchfiles-only-in-watch"
+name = "watchfiles only in watch"
+type = "forbidden"
+source_modules = [
+  "plyrix.cli",
+  "plyrix.pipeline",
+  "plyrix.sidecars",
+  "plyrix.walker",
+  "plyrix.domain",
+  "plyrix.state.db",
+  "plyrix.lrclib",
+  "plyrix.config",
+  "plyrix.guard",
+  "plyrix.matching",
+  "plyrix.lrc",
+  "plyrix._lay_folds",
+  "plyrix.report",
+  "plyrix.plex",
+  "plyrix.refresh",
+  "plyrix.doctor",
+  "plyrix.lidarr",
+  "plyrix.hook",
+  "plyrix.spool",
+  "plyrix.dumps",
+  "plyrix.state.lrclib_db",
+  "plyrix.dbupdate",
+  "plyrix.tags",
+  "plyrix.settle",
+  "plyrix.arrivals",
+  "plyrix.__main__",
+]
+forbidden_modules = ["watchfiles"]
+allow_indirect_imports = true
 
 [tool.mypy]
 strict = true

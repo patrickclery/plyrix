@@ -15,6 +15,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
@@ -22,6 +23,7 @@ import watchfiles
 
 from conftest import (
     CANARY,
+    FIXTURES,
     RunCli,
     StubLrclib,
     cli_env,
@@ -75,15 +77,18 @@ def watch_spool(
     settle: float = 0.5,
     max_wait: float = 5.0,
     excludes: tuple[str, ...] = (),
+    problems: list[str] | None = None,
+    tolerate: str = "",
 ) -> Iterator[Collect]:
     """Run the watcher over root in a thread, and yield a function giving what it has queued.
 
     The function waits until the queue has stayed unchanged for twice the settle time plus a
-    second, and returns the queued events, oldest first.
+    second, and returns the queued events, oldest first. Every warning goes in problems, which a
+    test may pass in to read, and any warning that does not hold tolerate fails the test.
     """
     stop = threading.Event()
     ready = threading.Event()
-    problems: list[str] = []
+    problems = [] if problems is None else problems
 
     def say(message: str) -> None:
         if "watching" in message:
@@ -134,7 +139,7 @@ def watch_spool(
         stop.set()
         thread.join(timeout=10)
         assert not thread.is_alive()
-        assert problems == []
+        assert [line for line in problems if not tolerate or tolerate not in line] == []
 
 
 def test_a_copied_album_is_queued_once_and_drains_to_lyrics(
@@ -295,3 +300,239 @@ def test_sigint_stops_the_watcher_with_exit_0(
             proc.wait()
     stderr = proc.stderr.read().decode() if proc.stderr else ""
     assert stderr.splitlines() == [NOTICE]
+
+
+TRACKS = 5
+
+
+def make_album(folder: Path) -> list[Path]:
+    """Copy the fixture track five times into folder, and return the copies."""
+    return [copy_track(folder.parent, folder.name, f"{n:02d} - Track.flac") for n in range(1, 6)]
+
+
+@dataclass(frozen=True)
+class Route:
+    """One way music arrives: prepare runs before the watch starts, and act returns the album."""
+
+    name: str
+    act: Callable[[Path, Path], Path]
+    prepare: Callable[[Path, Path], None] = lambda lib, stage: None
+    queues: int = 1
+
+
+def slow_copy(lib: Path, stage: Path) -> Path:
+    # About 3 s in all, with a gap between writes shorter than the settle time, so a file that is
+    # still growing has to hold the queue back for the whole copy.
+    folder = lib / "Slow Artist" / "2001 - Slow Copy"
+    folder.mkdir(parents=True)
+    for n in range(1, TRACKS + 1):
+        with (folder / f"{n:02d} - Track.flac").open("wb") as handle:
+            for _ in range(4):
+                handle.write(os.urandom(64 * 1024))
+                handle.flush()
+                time.sleep(0.15)
+    return folder
+
+
+def move_in_album(lib: Path, stage: Path) -> Path:
+    """A finished album folder renamed into an existing artist folder: one rename."""
+    (lib / "Move Artist").mkdir()
+    time.sleep(1)
+    make_album(stage / "moved-album")
+    target = lib / "Move Artist" / "2002 - Moved In"
+    os.rename(stage / "moved-album", target)
+    return target
+
+
+def move_in_artist(lib: Path, stage: Path) -> Path:
+    """A whole new artist folder, album inside, renamed into the library in one step."""
+    make_album(stage / "New Artist" / "2003 - Whole Artist")
+    os.rename(stage / "New Artist", lib / "New Artist")
+    return lib / "New Artist" / "2003 - Whole Artist"
+
+
+def hardlinks(lib: Path, stage: Path) -> Path:
+    """How Lidarr imports with hard links on: a new folder, then one link per track."""
+    sources = make_album(stage / "linksrc")
+    folder = lib / "Link Artist" / "2004 - Hardlinked"
+    folder.mkdir(parents=True)
+    for source in sources:
+        os.link(source, folder / source.name)
+    return folder
+
+
+def fast_mkdir_race(lib: Path, stage: Path) -> Path:
+    """A new artist, album and files created back to back, before a watch can be added below."""
+    folder = lib / "Race Artist" / "2005 - Fast"
+    make_album(folder)
+    return folder
+
+
+CONTAINER_SCRIPT = (
+    "import os, pathlib, shutil, sys\n"
+    "folder = pathlib.Path(sys.argv[1])\n"
+    "folder.mkdir(parents=True)\n"
+    "for n in range(1, 6):\n"
+    "    shutil.copyfile(sys.argv[2], folder / f'{n:02d} - Track.flac')\n"
+)
+
+
+def container_write(lib: Path, stage: Path) -> Path:
+    """Files written by another process, as a container writes through a bind mount.
+
+    ROADMAP criterion 1, as amended, reads "having another process or container write it (an
+    inotify event from a container's write is the same as any other process's)". A second
+    process therefore proves the container route, with no container.
+    """
+    folder = lib / "Docker Artist" / "2006 - From Container"
+    subprocess.run(
+        [sys.executable, "-I", "-c", CONTAINER_SCRIPT, str(folder), str(FIXTURES / "t.flac")],
+        check=True,
+        capture_output=True,
+        timeout=60,
+    )
+    return folder
+
+
+def an_album_in_place(lib: Path, stage: Path) -> None:
+    make_album(lib / "Settled Artist" / "2007 - Settled")
+
+
+def retag_in_place(lib: Path, stage: Path) -> Path:
+    """A tagger rewriting bytes inside each track, with the file name and size unchanged."""
+    folder = lib / "Settled Artist" / "2007 - Settled"
+    for track in sorted(folder.glob("*.flac")):
+        fd = os.open(track, os.O_WRONLY)
+        try:
+            os.lseek(fd, 100, os.SEEK_SET)
+            os.write(fd, b"retagged")
+        finally:
+            os.close(fd)
+    return folder
+
+
+def rename_tracks(lib: Path, stage: Path) -> Path:
+    """Lidarr's Rename: every track gets a new name in the same folder."""
+    folder = lib / "Settled Artist" / "2007 - Settled"
+    for path in sorted(folder.glob("*.flac")):
+        os.rename(path, folder / path.name.replace("Track", "Renamed"))
+    return folder
+
+
+def sidecar_only(lib: Path, stage: Path) -> Path:
+    """plyrix writing its own lyric files must not trigger anything."""
+    folder = lib / "Settled Artist" / "2007 - Settled"
+    for n in range(1, TRACKS + 1):
+        (folder / f"{n:02d} - Track.lrc").write_text("[00:01.00] x\n")
+        (folder / f"{n:02d} - Track.txt").write_text("x\n")
+    return folder
+
+
+ROUTES = [
+    Route("slow_copy", slow_copy),
+    Route("move_in_album", move_in_album),
+    Route("move_in_artist", move_in_artist),
+    Route("hardlinks", hardlinks),
+    Route("fast_mkdir_race", fast_mkdir_race),
+    Route("container_write", container_write),
+    Route("retag_in_place", retag_in_place, an_album_in_place),
+    Route("rename_tracks", rename_tracks, an_album_in_place),
+    Route("sidecar_only", sidecar_only, an_album_in_place, queues=0),
+]
+
+
+@pytest.mark.parametrize("route", ROUTES, ids=lambda route: route.name)
+def test_an_arrival_route_queues_one_entry(
+    tmp_path: Path, inotify_works: None, route: Route
+) -> None:
+    lib = tmp_path / "lib"
+    stage = tmp_path / "stage"
+    lib.mkdir()
+    stage.mkdir()
+    spool_dir = tmp_path / "spool"
+    route.prepare(lib, stage)
+    with watch_spool(lib, spool_dir) as collect:
+        folder = route.act(lib, stage)
+        assert spool.entries(spool_dir) == [], "queued before the route had finished"
+        queued = collect()
+    assert len(queued) == route.queues, [event.artist_path for event in queued]
+    if route.queues:
+        tracks = sorted(str(path.resolve()) for path in folder.glob("*.flac"))
+        assert len(tracks) == TRACKS
+        assert sorted(queued[0].added) == tracks
+        assert queued[0].artist_path == str(folder.resolve())
+
+
+def test_a_non_utf8_name_does_not_stop_later_albums(tmp_path: Path, inotify_works: None) -> None:
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    spool_dir = tmp_path / "spool"
+    problems: list[str] = []
+    with watch_spool(lib, spool_dir, problems=problems, tolerate="not UTF-8") as collect:
+        try:
+            with open(os.path.join(os.fsencode(lib), b"bad\xff.flac"), "wb") as handle:
+                handle.write(b"x")
+        except OSError as error:
+            message = f"this filesystem refuses a name that is not UTF-8: {error.strerror}"
+            if os.environ.get("GITHUB_ACTIONS") == "true":
+                pytest.fail(message)
+            pytest.skip(message)
+        deadline = time.monotonic() + 10
+        while not problems and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert problems, "the watch did not report the name it could not decode"
+        time.sleep(1)
+        tracks = [copy_track(lib, "Later/Album", name) for name in ("01.flac", "02.flac")]
+        queued = collect()
+    folders = [event.artist_path for event in queued]
+    assert str(tracks[0].resolve().parent) in folders
+
+
+def test_chmod_r_of_a_finished_album_queues_it_once(tmp_path: Path, inotify_works: None) -> None:
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    spool_dir = tmp_path / "spool"
+    folder = lib / "Artist" / "Album"
+    tracks = make_album(folder)
+    with watch_spool(lib, spool_dir) as collect:
+        for base, _dirs, files in os.walk(folder):
+            os.chmod(base, 0o750)
+            for name in files:
+                os.chmod(os.path.join(base, name), 0o640)
+        queued = collect()
+    assert len(queued) == 1
+    assert sorted(queued[0].added) == sorted(str(track.resolve()) for track in tracks)
+
+
+def test_a_folder_that_never_goes_quiet_is_queued_after_max_wait(
+    tmp_path: Path, inotify_works: None
+) -> None:
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    spool_dir = tmp_path / "spool"
+    track = copy_track(lib, "Artist/Album", "01.flac")
+    writing = threading.Event()
+    finished = threading.Event()
+
+    def keep_writing() -> None:
+        writing.set()
+        end = time.monotonic() + 7
+        with track.open("ab") as handle:
+            while time.monotonic() < end:
+                handle.write(b"x")
+                handle.flush()
+                time.sleep(0.2)
+        finished.set()
+
+    with watch_spool(lib, spool_dir, settle=1.0, max_wait=5.0):
+        writer = threading.Thread(target=keep_writing, daemon=True)
+        started = time.monotonic()
+        writer.start()
+        assert writing.wait(5)
+        while not spool.entries(spool_dir) and not finished.is_set():
+            time.sleep(0.1)
+        waited = time.monotonic() - started
+        assert not finished.is_set(), "no entry was queued while the file was still changing"
+        assert len(spool.entries(spool_dir)) == 1
+        assert 4.0 <= waited < 7.0, waited
+        writer.join(timeout=10)

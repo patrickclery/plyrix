@@ -42,6 +42,8 @@ if mode == "guarded":
     guard.install([root])
 elif mode == "read_only":
     guard.install([root], read_only=True)
+elif mode == "watch":
+    guard.install([root], read_only=True, allow_spawn=True)
 try:
 {action}
 except guard.GuardViolation:
@@ -910,3 +912,59 @@ def test_read_only_allows_a_read_and_a_write_outside(lib: Path, outside: Path, o
 
     assert proc.returncode == 0, proc.stderr
     assert tree(lib) == before
+
+
+# `plyrix watch` is read-only on the library and may start one child. allow_spawn lets a
+# subprocess.Popen through and nothing else (RESEARCH A3), so the drain it starts is the only spawn.
+POPEN = 'subprocess.Popen([sys.executable, "-c", "pass"]).wait()'
+WATCH_ALLOWS = [
+    Op("popen", POPEN, changes=False),
+    Op("read_audio", 'assert open(audio, "rb").read(4) == b"fLaC"', changes=False),
+]
+WATCH_REFUSES = [
+    Op("os_system", 'os.system("true")', changes=False),
+    Op(
+        "os_fork",
+        """
+pid = os.fork()
+if pid == 0:
+    os._exit(0)
+""",
+        changes=False,
+    ),
+    Op("new_lrc", 'open(root / "new.lrc", "xb")'),
+    Op("temp_name", 'open(root / ".plyrix-89abcdef.part", "xb")'),
+    Op("fchmod_audio", "os.fchmod(fd, 0o600)", setup=READ_WRITE_FD),
+]
+
+
+@pytest.mark.parametrize("op", named(WATCH_ALLOWS))
+def test_watch_mode_lets_one_popen_and_a_read_through(lib: Path, outside: Path, op: Op) -> None:
+    before = tree(lib)
+
+    proc = run_child(child_script(op), "watch", lib, outside)
+
+    assert proc.returncode == 0, proc.stderr
+    assert tree(lib) == before
+
+
+@pytest.mark.parametrize("op", named(WATCH_REFUSES))
+def test_watch_mode_still_refuses_every_other_spawn_and_every_write(
+    lib: Path, outside: Path, op: Op
+) -> None:
+    before = tree(lib)
+    audio_before = snap(lib / "t.flac")
+
+    proc = run_child(child_script(op), "watch", lib, outside)
+
+    assert proc.returncode == TRIPPED, proc.stderr
+    assert snap(lib / "t.flac") == audio_before
+    assert tree(lib) == before
+
+
+@pytest.mark.parametrize("mode", ["guarded", "read_only"])
+def test_a_popen_trips_unless_the_mode_is_watch(lib: Path, outside: Path, mode: str) -> None:
+    # allow_spawn is off by default, so only `plyrix watch` may start its child.
+    proc = run_child(child_script(Op("popen", POPEN, changes=False)), mode, lib, outside)
+
+    assert proc.returncode == TRIPPED, proc.stderr

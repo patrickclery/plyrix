@@ -704,6 +704,22 @@ def test_tags_cannot_reach_a_field_holding_embedded_lyrics(source: str) -> None:
     assert find_violations(source, "plyrix.walker") == []
 
 
+def test_watch_imports_watchfiles_and_nothing_else_does() -> None:
+    importers = sorted(
+        name
+        for name, source in _src_modules().items()
+        if any(
+            (isinstance(node, ast.ImportFrom) and (node.module or "").startswith("watchfiles"))
+            or (
+                isinstance(node, ast.Import)
+                and any(alias.name.startswith("watchfiles") for alias in node.names)
+            )
+            for node in ast.walk(ast.parse(source))
+        )
+    )
+    assert importers == ["plyrix.watch"]
+
+
 def test_tags_imports_tinytag_and_nothing_else_does() -> None:
     importers = sorted(
         name
@@ -858,7 +874,7 @@ def _lint_imports(cwd: Path, env: dict[str, str] | None = None) -> subprocess.Co
 def test_import_contracts() -> None:
     result = _lint_imports(ROOT)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "8 kept, 0 broken" in result.stdout, result.stdout
+    assert "10 kept, 0 broken" in result.stdout, result.stdout
 
 
 @pytest.mark.parametrize(
@@ -885,6 +901,43 @@ def test_import_contracts() -> None:
         ("dbupdate", "import plyrix.tags", "lrclib update side never reaches the library"),
         ("dumps", "import tinytag", "tinytag only in tags"),
         ("dbupdate", "import plyrix.sidecars", "only pipeline may import sidecars"),
+        (
+            "watch",
+            "import plyrix.pipeline",
+            "the watcher only queues; it never reaches the writer, the ledger, Plex or the hook",
+        ),
+        (
+            "watch",
+            "import plyrix.sidecars",
+            "the watcher only queues; it never reaches the writer, the ledger, Plex or the hook",
+        ),
+        (
+            "watch",
+            "import plyrix.state.db",
+            "the watcher only queues; it never reaches the writer, the ledger, Plex or the hook",
+        ),
+        (
+            "watch",
+            "import plyrix.plex",
+            "the watcher only queues; it never reaches the writer, the ledger, Plex or the hook",
+        ),
+        (
+            "watch",
+            "import plyrix.refresh",
+            "the watcher only queues; it never reaches the writer, the ledger, Plex or the hook",
+        ),
+        (
+            "watch",
+            "import plyrix.hook",
+            "the watcher only queues; it never reaches the writer, the ledger, Plex or the hook",
+        ),
+        (
+            "arrivals",
+            "import plyrix.tags",
+            "the watcher only queues; it never reaches the writer, the ledger, Plex or the hook",
+        ),
+        ("settle", "import os", "domain does no I/O"),
+        ("walker", "import watchfiles", "watchfiles only in watch"),
     ],
 )
 def test_import_contracts_catch_a_planted_import(
@@ -897,7 +950,8 @@ def test_import_contracts_catch_a_planted_import(
     # lint-imports puts its working directory first on the path, so it reads this copy.
     result = _lint_imports(tmp_path, {"PYTHONPATH": str(tmp_path)})
     assert result.returncode != 0, result.stdout
-    assert f"{contract} BROKEN" in result.stdout, result.stdout
+    # lint-imports wraps a long contract name over two lines.
+    assert f"{contract} BROKEN" in " ".join(result.stdout.split()), result.stdout
 
 
 def tag_writers_in_lock(text: str) -> list[str]:
