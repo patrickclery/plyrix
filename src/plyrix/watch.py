@@ -66,8 +66,12 @@ class Options:
 
 
 def drain_command(options: Options) -> list[str]:
-    """Return the child's argv: this interpreter, so no PATH lookup, and no shell."""
-    command = [sys.executable, "-m", "plyrix", "drain", "--quiet"]
+    """Return the child's argv: this interpreter, so no PATH lookup, and no shell.
+
+    -P keeps the working directory off sys.path, which -m puts first, so a plyrix.py or plyrix/
+    folder beside where the watcher was started is never run in place of the installed package.
+    """
+    command = [sys.executable, "-P", "-m", "plyrix", "drain", "--quiet"]
     if options.config_file is not None:
         command += ["--config", os.fspath(options.config_file)]
     return command

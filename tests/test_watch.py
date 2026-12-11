@@ -3,6 +3,7 @@
 import os
 import shutil
 import subprocess
+import sys
 import threading
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
@@ -30,6 +31,22 @@ def options(tmp_path: Path, settle: float = 10, max_wait: float = 600) -> watch.
         max_wait=max_wait,
         verbose=False,
     )
+
+
+def test_the_drain_child_does_not_import_a_plyrix_from_the_working_directory(
+    tmp_path: Path,
+) -> None:
+    shadow = tmp_path / "shadow" / "plyrix"
+    shadow.mkdir(parents=True)
+    (shadow / "__init__.py").write_text("raise SystemExit(99)\n")
+    command = watch.drain_command(options(tmp_path))
+    assert command[:3] == [sys.executable, "-P", "-m"]
+    # Only the verb changes, so the interpreter flags and module are the ones the watcher uses.
+    command = command[: command.index("drain")] + ["--help"]
+
+    proc = subprocess.run(command, cwd=shadow.parent, capture_output=True, check=False, timeout=60)
+
+    assert proc.returncode == 0, proc.stderr.decode()
 
 
 class Recorder:
