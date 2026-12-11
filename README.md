@@ -264,6 +264,40 @@ Plex answers many requests without checking the token, so a token can only be pr
 | 1 | LRCLIB is down, still building its search index or empty, or `--lrclib-data` found too little free space. |
 | 2 | A setting is wrong, `music_root` is missing or can't be written, `plex_section` isn't a music library, or the `--lrclib-data` folder is missing. This wins over 1. |
 
+## Watching for new music
+
+`plyrix watch` runs until you stop it, and gets lyrics for music as it lands in `music_root`, with no manual run. From a checkout it is `uv run plyrix watch`. With the compose file it is `docker compose run --rm plyrix watch` for now; a later release adds a service. Ctrl-C or SIGTERM stops it cleanly. It reads the same settings as `plyrix run`, and exits with code 2 under `dry_run`, or when `music_root` is not a folder.
+
+### What it does
+
+- It watches `music_root` for audio files and folders arriving by any route: a copy, a move, a hard link, or another program or container writing them.
+- It waits until a folder has had no change for `watch_settle` seconds (`PLYRIX_WATCH_SETTLE`, default `10`). A folder that never goes quiet is queued after `watch_max_wait` seconds (`PLYRIX_WATCH_MAX_WAIT`, default `600`).
+- It queues the folder in the spool the Lidarr hook uses, then runs `plyrix drain` itself, one at a time. Lyric files appear within about a minute of an album settling.
+- It never writes in the library itself. The drain it starts does the writing, as it does for Lidarr.
+
+### What counts as an arrival
+
+- Audio files with the suffixes plyrix reads, and folders. Each folder that directly holds audio is its own album, so `Disc 1` and `Disc 2` are queued apart.
+- Hidden folders (any name that starts with a dot), `@eaDir`, `#recycle` and anything the `excludes` setting matches are ignored.
+- Lyric files and plyrix's own temp files never trigger it.
+- A tree with more than 200 audio folders moved in at once is queued as one whole-folder run.
+
+### Output
+
+It is quiet. One line per drain says how many albums were drained and how many lyric files were written. Problems go to stderr. `verbose` (`PLYRIX_VERBOSE`) adds a watching line and one `queued` line per folder.
+
+With Plex configured, each drain refreshes Plex once, as described under [Plex and the hook](#plex-and-the-hook).
+
+### Limits
+
+- A file name that is not valid UTF-8 briefly stops the watch, so music landing in that moment waits for the next scheduled run.
+- Audio directly in `music_root` makes the drain walk the whole library.
+- While another plyrix run holds the state database, queued albums wait, with retries backing off to 5 minutes. An album queued in that time waits at most 30 seconds more.
+- A download that pauses for longer than `watch_settle` can be read while it is still partial. It is never left as a miss: when the file changes, the watcher queues its folder again, and a record of a partial file is replaced when the file changes and is read again.
+- An album whose files keep changing is retried `watch_settle` seconds after each drain at first. After three tries in a row that find it still changing, retries back off from 30 seconds to every 5 minutes. Its queue entry is kept until the files settle, a drain finishes an album, or a new album arrives.
+- Network filesystems (NFS, SMB, FUSE) may deliver no change events, so use the weekly run there.
+- A `lidarr_path_map` entry whose FROM folder contains `music_root` would remap the watcher's paths too.
+
 ## Keeping LRCLIB current
 
 LRCLIB publishes whole dumps at irregular times, each about 49 GB (the dump of 2026-10-30, measured 2026-11-11, was 49.3 GB), and no diff between them. `scripts/lrclib-update.sh` keeps a local LRCLIB on the newest one. Each run checks the listing LRCLIB's own db-dumps page reads, which is one small request. Only when that names a dump newer than the one LRCLIB serves does it read the first 64 KB of that dump, to check its SQLite version and its exact decompressed size. Only then does it:
@@ -513,6 +547,8 @@ When another plyrix run holds the state database, the state database can't be us
 - the next hook, after its own album, within what is left of its budget;
 - `plyrix drain`, which removes a file only once its album's run has finished;
 - a whole-library `plyrix run` that finishes, which removes the files queued before it started, as it covered them.
+
+`plyrix watch` uses the same queue, as [Watching for new music](#watching-for-new-music) describes.
 
 A file that can't be run, because it is corrupt or unreadable, isn't an import, or names nothing inside `music_root`, is moved to `failed/` in the spool, so it can't block the queue. Fix the cause, such as `lidarr_path_map`, then move the files back into the spool as plyrix's user, and the next drain runs them:
 
