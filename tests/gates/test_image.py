@@ -1,9 +1,11 @@
 """Image gate: the locally built plyrix:local image, checked from outside.
 
-Skipped unless PLYRIX_DOCKER_GATE=1, and never run in hosted CI. Building writes to Docker's own
-storage, so the build is a step a person approves (plan 03-07), and this gate then runs against the
-result: plyrix runs, as uid 1000, with its tools on PATH, cron mode refuses a schedule of more than
-one line, and the image holds no dump, no lyrics and none of the working tree's private files.
+Skipped unless PLYRIX_DOCKER_GATE=1. It runs in ci.yml's image job and in release.yml's
+image-check, and by hand after a local build. PLYRIX_GATE_IMAGE picks the image (default
+plyrix:local), and DOCKER_DEFAULT_PLATFORM selects the platform for a foreign-architecture image.
+The gate checks the result: plyrix runs, as uid 1000, with its tools on PATH, cron mode refuses a
+schedule of more than one line, and the image holds no dump, no lyrics and none of the working
+tree's private files.
 """
 
 import os
@@ -12,7 +14,7 @@ import subprocess
 
 import pytest
 
-IMAGE = "plyrix:local"
+IMAGE = os.environ.get("PLYRIX_GATE_IMAGE", "plyrix:local")
 
 pytestmark = [
     pytest.mark.docker_image,

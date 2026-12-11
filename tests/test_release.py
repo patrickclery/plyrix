@@ -23,7 +23,9 @@ ROOT = Path(__file__).resolve().parents[1]
 RELEASE = ROOT / ".github" / "workflows" / "release.yml"
 RELEASING = ROOT / "RELEASING.md"
 OVERRIDE = ROOT / "examples" / "compose.release.yaml"
-ORDER = ["verify", "dist", "pypi", "image", "github-release"]
+ORDER = ["verify", "dist", "image-check", "pypi", "image-publish", "github-release"]
+CHECKS = ("verify", "dist", "image-check")
+PUBLISH = ("pypi", "image-publish", "github-release")
 # The clone holds this repo's tests, which hold test_repo_scan's planted term, so its deny-list
 # plants a term built here, which appears in no file as one word.
 CLONE_TERM = "zz" + "releasegate" + "term"
@@ -61,6 +63,16 @@ def runs(job: dict[str, Any]) -> list[str]:
     return [" ".join(str(s["run"]).split()) for s in job["steps"] if "run" in s]
 
 
+def ancestors(found: dict[str, dict[str, Any]], name: str) -> set[str]:
+    """Every job that must finish before `name` can start, following `needs` transitively."""
+    needs = found[name].get("needs", [])
+    direct = [needs] if isinstance(needs, str) else list(needs)
+    result = set(direct)
+    for parent in direct:
+        result |= ancestors(found, parent)
+    return result
+
+
 def pyproject_version() -> str:
     data = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     version = data["project"]["version"]
@@ -68,20 +80,52 @@ def pyproject_version() -> str:
     return version
 
 
-def test_release_runs_only_on_a_version_tag_push() -> None:
+def test_release_runs_only_on_a_version_tag_push_or_by_hand() -> None:
     data = release()
     on = data.get("on", data.get(True))
-    assert on == {"push": {"tags": ["v*.*.*"]}}
+    assert on == {"push": {"tags": ["v*.*.*"]}, "workflow_dispatch": None}
     assert data["permissions"] == {}
     assert data["concurrency"]["cancel-in-progress"] is False
 
 
-def test_the_jobs_run_in_order() -> None:
+def test_no_publish_job_can_start_before_the_checks() -> None:
     found = jobs()
     assert list(found) == ORDER
     assert "needs" not in found["verify"]
-    for before, after in zip(ORDER, ORDER[1:], strict=False):
-        assert found[after]["needs"] in (before, [before]), after
+    for name in PUBLISH:
+        assert set(CHECKS) <= ancestors(found, name), name
+    for name in CHECKS:
+        job = found[name]
+        assert name not in PUBLISH
+        assert "packages" not in (job.get("permissions") or {}), name
+        assert job.get("environment") is None, name
+        assert not step_uses(job, "docker/login-action"), name
+        for build in step_uses(job, "docker/build-push-action"):
+            assert build["with"]["push"] is False, name
+    assert "github.event_name == 'push'" in found["pypi"]["if"]
+    assert found["image-publish"]["needs"] in ("pypi", ["pypi"])
+    for name in PUBLISH:
+        condition = str(found[name].get("if", ""))
+        for override in ("always()", "failure()", "cancelled()"):
+            assert override not in condition, name
+
+
+def test_image_check_smoke_tests_and_scans_both_architectures() -> None:
+    job = jobs()["image-check"]
+    builds = step_uses(job, "docker/build-push-action")
+    assert [b["with"]["platforms"] for b in builds] == ["linux/amd64", "linux/arm64"]
+    assert [b["with"]["tags"] for b in builds] == ["plyrix:local", "plyrix:arm64"]
+    scans = step_uses(job, "anchore/scan-action")
+    assert [s["with"]["image"] for s in scans] == ["plyrix:local", "plyrix:arm64"]
+    for scan in scans:
+        assert scan["with"]["fail-build"] is True
+        assert scan["with"]["severity-cutoff"] == "high"
+        assert scan["with"]["only-fixed"] is True
+    smoke = [s for s in job["steps"] if "PLYRIX_GATE_IMAGE" in (s.get("env") or {})]
+    assert len(smoke) == 1
+    assert smoke[0]["env"]["PLYRIX_GATE_IMAGE"] == "plyrix:arm64"
+    assert smoke[0]["env"]["DOCKER_DEFAULT_PLATFORM"] == "linux/arm64"
+    assert "tests/gates/test_image.py" in smoke[0]["run"]
 
 
 def test_each_job_holds_only_the_permission_it_needs() -> None:
@@ -93,8 +137,9 @@ def test_each_job_holds_only_the_permission_it_needs() -> None:
     assert granted == {
         "verify": set(),
         "dist": set(),
+        "image-check": set(),
         "pypi": {"id-token"},
-        "image": {"packages"},
+        "image-publish": {"packages"},
         "github-release": {"contents"},
     }
     assert found["pypi"]["environment"]["name"] == "pypi"
@@ -115,6 +160,8 @@ def test_verify_checks_the_tag_and_runs_the_suite_on_3_14() -> None:
     text = " ".join(runs(job))
     assert "git cat-file -t" in text
     assert "uv version --short" in text
+    check = next(s for s in job["steps"] if s.get("name") == "Check the tag")
+    assert check["if"] == "github.ref_type == 'tag'"
     commands = runs(job)
     for command in ["uv lock --check", "uv sync --locked", "uv run pytest"]:
         assert command in commands
@@ -136,7 +183,7 @@ def test_dist_builds_and_checks_and_pypi_publishes_by_trusted_publishing() -> No
 
 
 def test_the_image_is_multi_arch_attested_and_never_latest() -> None:
-    job = jobs()["image"]
+    job = jobs()["image-publish"]
     assert step_uses(job, "docker/setup-qemu-action")
     assert step_uses(job, "docker/setup-buildx-action")
     login = step_uses(job, "docker/login-action")

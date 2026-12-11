@@ -104,6 +104,65 @@ def expression_in_run(workflow: dict[Any, Any]) -> list[str]:
     ]
 
 
+def run_texts(job: dict[str, Any]) -> list[str]:
+    return [str(step["run"]) for step in job.get("steps") or [] if "run" in step]
+
+
+def is_publishing(job: dict[str, Any]) -> bool:
+    for step in job.get("steps") or []:
+        if str(step.get("uses", "")).startswith("pypa/gh-action-pypi-publish@"):
+            return True
+        if (
+            str(step.get("uses", "")).startswith("docker/build-push-action@")
+            and (step.get("with") or {}).get("push") is True
+        ):
+            return True
+    return any("gh release create" in text for text in run_texts(job))
+
+
+def is_check(job: dict[str, Any]) -> bool:
+    """A job that runs the image gate and a grype scan and cannot push anything itself."""
+    uses = [str(step.get("uses", "")) for step in job.get("steps") or []]
+    gate = any("tests/gates/test_image.py" in text for text in run_texts(job))
+    scan = any(u.startswith("anchore/scan-action@") for u in uses)
+    return gate and scan and not is_publishing(job)
+
+
+def needs_of(job: dict[str, Any]) -> list[str]:
+    needs = job.get("needs", [])
+    return [needs] if isinstance(needs, str) else list(needs)
+
+
+def ancestors(found: dict[str, dict[str, Any]], name: str) -> set[str]:
+    result: set[str] = set()
+    for parent in needs_of(found[name]):
+        result |= {parent} | ancestors(found, parent)
+    return result
+
+
+def publish_problems(workflow: dict[Any, Any]) -> list[str]:
+    """No publishing job may run unless an image check is among its needs, whatever the trigger."""
+    found = workflow.get("jobs") or {}
+    manual = trigger_names(workflow) - {"push"}
+    problems = []
+    for name, job in found.items():
+        if not is_publishing(job):
+            continue
+        before = ancestors(found, name)
+        if not any(is_check(found[parent]) for parent in before):
+            problems.append(f"job {name}: no image check among its needs")
+        condition = str(job.get("if", ""))
+        if any(word in condition for word in ("always()", "failure()", "cancelled()")):
+            problems.append(f"job {name}: its if overrides a failed need")
+        if manual:
+            guarded = [name, *before]
+            if not any(
+                "github.event_name == 'push'" in str(found[j].get("if", "")) for j in guarded
+            ):
+                problems.append(f"job {name}: a {sorted(manual)} run can reach it")
+    return problems
+
+
 def test_there_is_a_ci_workflow() -> None:
     assert CI.is_file()
     assert CI in workflow_files()
@@ -127,6 +186,11 @@ def test_checkouts_drop_credentials(path: Path) -> None:
 @pytest.mark.parametrize("path", workflow_files(), ids=lambda p: p.name)
 def test_no_expression_inside_a_run_script(path: Path) -> None:
     assert expression_in_run(load(path.read_text(encoding="utf-8"))) == []
+
+
+@pytest.mark.parametrize("path", workflow_files(), ids=lambda p: p.name)
+def test_no_publish_job_runs_without_the_image_check(path: Path) -> None:
+    assert publish_problems(load(path.read_text(encoding="utf-8"))) == []
 
 
 def test_ci_runs_the_one_test_command_on_every_python() -> None:
@@ -207,6 +271,66 @@ def test_expression_rule_control() -> None:
         "on: push\npermissions: {}\njobs:\n  a:\n    steps:\n      - run: echo ${{ github.ref }}\n"
     )
     assert expression_in_run(load(text)) != []
+
+
+CHECK_JOB = """\
+  check:
+    steps:
+      - run: uv run pytest tests/gates/test_image.py -m docker_image
+      - uses: anchore/scan-action@27805bf3b4e84b4a5c980df22ed233c00390a439 # v7.4.2
+"""
+PUSH_IMAGE = """\
+    steps:
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          push: true
+"""
+
+
+def planted(on: str, jobs: str) -> dict[Any, Any]:
+    return load(f"on:\n{on}\npermissions: {{}}\njobs:\n{jobs}")
+
+
+def test_publish_rule_control_refuses_an_image_publish_that_skips_the_check() -> None:
+    jobs = CHECK_JOB + "  dist:\n    steps: []\n  publish:\n    needs: dist\n" + PUSH_IMAGE
+    assert publish_problems(planted("  push:", jobs)) != []
+
+
+def test_publish_rule_control_refuses_a_publish_that_runs_after_a_failure() -> None:
+    jobs = CHECK_JOB + "  publish:\n    needs: check\n    if: always()\n" + PUSH_IMAGE
+    assert any("overrides" in p for p in publish_problems(planted("  push:", jobs)))
+
+
+def test_publish_rule_control_refuses_a_manual_run_that_can_publish() -> None:
+    jobs = CHECK_JOB + "  publish:\n    needs: check\n" + PUSH_IMAGE
+    assert any(
+        "can reach" in p for p in publish_problems(planted("  push:\n  workflow_dispatch:", jobs))
+    )
+
+
+def test_publish_rule_control_refuses_a_check_that_also_pushes() -> None:
+    both = CHECK_JOB + PUSH_IMAGE.split("steps:\n", 1)[1]
+    jobs = both + "  publish:\n    needs: check\n" + PUSH_IMAGE
+    assert any("no image check" in p for p in publish_problems(planted("  push:", jobs)))
+
+
+def test_publish_rule_control_passes_a_good_graph() -> None:
+    jobs = (
+        CHECK_JOB
+        + "  publish:\n    needs: check\n    if: github.event_name == 'push'\n"
+        + PUSH_IMAGE
+    )
+    assert publish_problems(planted("  push:\n  workflow_dispatch:", jobs)) == []
+
+
+def test_publish_rule_control_sees_the_condition_on_an_ancestor() -> None:
+    jobs = (
+        CHECK_JOB
+        + "  first:\n    needs: check\n    if: github.event_name == 'push'\n    steps: []\n"
+        + "  publish:\n    needs: first\n"
+        + PUSH_IMAGE
+    )
+    assert publish_problems(planted("  push:\n  workflow_dispatch:", jobs)) == []
 
 
 # CI's other jobs, the scheduled audit and Dependabot (05-03)

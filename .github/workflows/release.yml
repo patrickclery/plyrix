@@ -1,11 +1,14 @@
 name: release
 
-# A release is an annotated vX.Y.Z tag pushed by hand (RELEASING.md). Nothing reaches a registry
-# before the `pypi` environment's reviewer approves the pypi job; image and github-release follow it.
+# A release is an annotated vX.Y.Z tag pushed by hand (RELEASING.md). A run started by hand is a
+# dry run: it builds, smoke-tests and scans, and every publish job is skipped. Nothing reaches a
+# registry before verify, dist and image-check pass and the `pypi` environment's reviewer approves
+# the pypi job; image-publish and github-release follow it.
 
 on:
   push:
     tags: ["v*.*.*"]
+  workflow_dispatch:
 
 permissions: {}
 
@@ -47,6 +50,7 @@ jobs:
           python-version: "3.14"
           enable-cache: false
       - name: Check the tag
+        if: github.ref_type == 'tag'
         run: |
           set -euo pipefail
           test "$(git cat-file -t "refs/tags/$GITHUB_REF_NAME")" = tag
@@ -78,8 +82,73 @@ jobs:
           path: dist/
           if-no-files-found: error
 
+  image-check:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: plyrix:local
+          provenance: false
+          sbom: false
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/arm64
+          load: true
+          push: false
+          tags: plyrix:arm64
+          provenance: false
+          sbom: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "0.13.7"
+          python-version: "3.14"
+          enable-cache: false
+      - run: uv sync --locked
+      - name: Image gate on amd64
+        env:
+          PLYRIX_DOCKER_GATE: "1"
+        run: uv run pytest tests/gates/test_image.py -m docker_image
+      - name: Smoke test on arm64 under QEMU
+        env:
+          PLYRIX_DOCKER_GATE: "1"
+          PLYRIX_GATE_IMAGE: plyrix:arm64
+          DOCKER_DEFAULT_PLATFORM: linux/arm64
+        run: |
+          set -euo pipefail
+          test "$(docker image inspect --format '{{.Architecture}}' plyrix:arm64)" = arm64
+          uv run pytest tests/gates/test_image.py -m docker_image
+      - uses: anchore/scan-action@27805bf3b4e84b4a5c980df22ed233c00390a439 # v7.4.2
+        with:
+          image: plyrix:local
+          fail-build: true
+          severity-cutoff: high
+          only-fixed: true
+          output-format: table
+      - uses: anchore/scan-action@27805bf3b4e84b4a5c980df22ed233c00390a439 # v7.4.2
+        with:
+          image: plyrix:arm64
+          fail-build: true
+          severity-cutoff: high
+          only-fixed: true
+          output-format: table
+
   pypi:
-    needs: dist
+    needs: [dist, image-check]
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment:
@@ -99,7 +168,7 @@ jobs:
           attestations: true
           verify-metadata: true
 
-  image:
+  image-publish:
     needs: pypi
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -148,7 +217,7 @@ jobs:
           output-format: table
 
   github-release:
-    needs: image
+    needs: image-publish
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
