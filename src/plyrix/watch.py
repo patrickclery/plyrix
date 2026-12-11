@@ -21,6 +21,7 @@ from typing import Protocol
 import watchfiles
 
 from plyrix import arrivals, lidarr, settle, spool
+from plyrix.domain import show
 
 # A tick at least this often, in milliseconds, so the settle rule is checked on a quiet tree.
 _TICK_MS = 500
@@ -233,7 +234,7 @@ def _put(options: Options, folder: bytes, say: Callable[[str], None]) -> None:
     """
     spool.put(options.spool_dir, lidarr.arrival_event(os.fsdecode(folder)))
     if options.verbose:
-        say(f"queued {os.fsdecode(os.path.relpath(folder, options.root))}")
+        say(f"queued {show(os.path.relpath(folder, options.root))}")
 
 
 class Child(Protocol):

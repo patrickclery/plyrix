@@ -282,6 +282,19 @@ def test_verbose_says_it_is_watching_once_and_what_it_queued(tmp_path: Path) -> 
     assert said == ["plyrix: watching music_root (PLYRIX_MUSIC_ROOT)", "queued A/B"]
 
 
+def test_the_verbose_queued_line_cannot_drive_the_terminal(tmp_path: Path) -> None:
+    lib = lib_of(tmp_path)
+    track = copy_track(lib, "A\x1b[2JB", "1.flac")
+    opts = watch.Options(
+        root=b(lib), spool_dir=tmp_path / "spool", settle=10, max_wait=600, verbose=True
+    )
+    said, _ = drive(opts, [[b(track)], *quiet()])
+    assert len(said) == 2
+    assert said[1].isascii()
+    assert "\x1b" not in said[1]
+    assert said[1] == "queued A\\x1b[2JB"
+
+
 class WaitingStop(threading.Event):
     """An event whose wait never sleeps, and which brings a folder back on its second wait."""
 
