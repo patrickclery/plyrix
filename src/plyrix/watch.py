@@ -97,6 +97,9 @@ def inotify_batches(
             for changes in watch_fn(
                 os.fsdecode(root),
                 watch_filter=None,
+                # A folder this uid can't read is one the walker skips too, so it must not stop
+                # the watch from starting.
+                ignore_permission_denied=True,
                 debounce=_DEBOUNCE_MS,
                 step=_STEP_MS,
                 rust_timeout=_TICK_MS,
@@ -119,6 +122,17 @@ def inotify_batches(
                 )
         except FileNotFoundError:
             _wait_for_root(root, stop, warn)
+        except OSError:
+            # The inotify watch limit, or a folder that can't be watched: say so once per window
+            # and back off, as a restart walks the whole library again.
+            now = clock()
+            if last_notice is None or now - last_notice >= _RESTART_NOTICE_SECONDS:
+                last_notice = now
+                warn(
+                    "plyrix: the watch could not be started (the inotify watch limit or a "
+                    "folder's permissions); retrying"
+                )
+            stop.wait(_RESTART_NOTICE_SECONDS)
 
 
 def _root_deleted(root: bytes, kind: object, path: bytes) -> bool:

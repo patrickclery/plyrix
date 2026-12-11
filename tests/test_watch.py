@@ -311,17 +311,63 @@ def test_a_non_utf8_name_restarts_the_watch_with_one_warning(tmp_path: Path) -> 
     assert all(os.fsdecode(root) not in line and "a.flac" not in line for line in warned)
 
 
+def test_a_folder_the_user_cannot_read_does_not_stop_the_watch(tmp_path: Path) -> None:
+    if os.geteuid() == 0:
+        pytest.skip("root reads every folder")
+    lib = lib_of(tmp_path)
+    locked = lib / "lost+found"
+    locked.mkdir(mode=0o000)
+    stop = threading.Event()
+    try:
+        batches = watch.inotify_batches(b(lib), stop, lambda line: None)
+        assert next(batches) == []
+        stop.set()
+        assert list(batches) == []
+    finally:
+        locked.chmod(0o700)
+
+
+def test_the_watch_asks_watchfiles_to_skip_folders_it_cannot_read(tmp_path: Path) -> None:
+    stop = threading.Event()
+    seen: dict[str, object] = {}
+
+    def fake(root: str, **kwargs: object) -> Iterator[set[tuple[object, str]]]:
+        seen.update(kwargs)
+        stop.set()
+        return iter(())
+
+    list(watch.inotify_batches(b(lib_of(tmp_path)), stop, lambda line: None, watch_fn=fake))
+    assert seen["ignore_permission_denied"] is True
+
+
+def test_the_inotify_limit_warns_and_retries_instead_of_crashing(tmp_path: Path) -> None:
+    stop = WaitingStop(None)
+    warned: list[str] = []
+
+    def full() -> Iterator[set[tuple[object, str]]]:
+        raise OSError("OS file watch limit reached")
+        yield set()
+
+    fake = Fake(stop, full, full)
+    batches = list(watch.inotify_batches(b(lib_of(tmp_path)), stop, warned.append, watch_fn=fake))
+    assert batches == []
+    assert fake.calls == 3
+    assert len(warned) == 1
+    assert "retrying" in warned[0]
+    assert str(tmp_path) not in warned[0]
+
+
 class WaitingStop(threading.Event):
     """An event whose wait never sleeps, and which brings a folder back on its second wait."""
 
-    def __init__(self, bring_back: Path) -> None:
+    def __init__(self, bring_back: Path | None) -> None:
         super().__init__()
         self.bring_back = bring_back
         self.timeouts: list[float | None] = []
 
     def wait(self, timeout: float | None = None) -> bool:
         self.timeouts.append(timeout)
-        if len(self.timeouts) == 2:
+        if self.bring_back is not None and len(self.timeouts) == 2:
             self.bring_back.mkdir()
         return self.is_set()
 
