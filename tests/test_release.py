@@ -313,10 +313,31 @@ def test_image_tags_need_an_argument() -> None:
     assert "usage" in result.stderr
 
 
-def test_nothing_publishes_latest_lrclib_npm_or_cargo() -> None:
-    # The runner label is the only `latest` allowed.
-    text = RELEASE.read_text(encoding="utf-8").lower().replace("runs-on: ubuntu-latest", "")
-    assert "latest" not in text
+def test_latest_comes_only_from_the_tag_script_and_only_on_a_stable_tag() -> None:
+    # `latest` is published, on stable vX.Y.Z releases only. The workflow never spells a moving
+    # tag itself: the one build that pushes takes its tags from the tag script's output.
+    found = jobs()
+    assert ":latest" not in RELEASE.read_text(encoding="utf-8")
+    for name, job in found.items():
+        assert not step_uses(job, "docker/metadata-action"), name
+    pushing = [
+        (name, step)
+        for name, job in found.items()
+        for step in step_uses(job, "docker/build-push-action")
+        if step["with"]["push"] is not False
+    ]
+    assert [name for name, _ in pushing] == ["image-publish"]
+    assert pushing[0][1]["with"]["tags"] == "${{ steps.tags.outputs.tags }}"
+    script = TAG_SCRIPT.read_text(encoding="utf-8")
+    assert script.count("latest") == 1
+    for tag in ["v0.1.0", "v2.10.3"]:
+        assert image_tags(tag).stdout.splitlines()[-1] == f"{IMAGE}:latest"
+    for tag in NOT_RELEASE_TAGS:
+        assert "latest" not in image_tags(tag).stdout, tag
+
+
+def test_nothing_publishes_lrclib_npm_or_cargo() -> None:
+    text = RELEASE.read_text(encoding="utf-8").lower()
     assert "lrclib" not in text
     assert "npm publish" not in text
     assert "cargo publish" not in text
