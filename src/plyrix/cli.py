@@ -596,6 +596,7 @@ def watch_command(
         max_wait=settings.watch_max_wait,
         verbose=settings.verbose,
         config_file=config_file,
+        excludes=tuple(settings.excludes),
     )
     try:
         watch.serve(options, typer.echo, lambda line: typer.echo(line, err=True))

@@ -70,7 +70,11 @@ def inotify_works(tmp_path_factory: pytest.TempPathFactory) -> None:
 
 @contextmanager
 def watch_spool(
-    root: Path, spool_dir: Path, settle: float = 0.5, max_wait: float = 5.0
+    root: Path,
+    spool_dir: Path,
+    settle: float = 0.5,
+    max_wait: float = 5.0,
+    excludes: tuple[str, ...] = (),
 ) -> Iterator[Collect]:
     """Run the watcher over root in a thread, and yield a function giving what it has queued.
 
@@ -91,6 +95,7 @@ def watch_spool(
         settle=settle,
         max_wait=max_wait,
         verbose=True,
+        excludes=excludes,
     )
     events = watch.inotify_batches(options.root, stop, problems.append)
     thread = threading.Thread(
@@ -155,6 +160,33 @@ def test_a_copied_album_is_queued_once_and_drains_to_lyrics(
         assert spool.entries(spool_dir) == []
 
         assert collect() == []
+
+
+def test_layouts_queue_each_audio_folder_once(tmp_path: Path, inotify_works: None) -> None:
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    spool_dir = tmp_path / "spool"
+    with watch_spool(lib, spool_dir) as collect:
+        discs = [
+            copy_track(lib, f"Artist/Album/{disc}", name)
+            for disc in ("Disc 1", "Disc 2")
+            for name in ("01.flac", "02.flac")
+        ]
+        flat = [copy_track(lib, "Flat/Album", name) for name in ("01.flac", "02.flac", "03.flac")]
+        thumbnail = copy_track(lib, "@eaDir/01.flac", "SYNOFILE_THUMB_M.jpg")
+        trash = copy_track(lib, ".Trash", "x.flac")
+        queued = collect()
+
+    by_folder = {event.artist_path: sorted(event.added) for event in queued}
+    assert len(queued) == 3, by_folder
+    for disc in ("Disc 1", "Disc 2"):
+        folder = (lib / "Artist" / "Album" / disc).resolve()
+        assert by_folder[str(folder)] == sorted(
+            str(track.resolve()) for track in discs if track.parent.name == disc
+        )
+    assert by_folder[str(flat[0].resolve().parent)] == sorted(str(t.resolve()) for t in flat)
+    assert not any("@eaDir" in folder or ".Trash" in folder for folder in by_folder)
+    assert thumbnail.exists() and trash.exists()
 
 
 WATCHING = "plyrix: watching music_root (PLYRIX_MUSIC_ROOT)"

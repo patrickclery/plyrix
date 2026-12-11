@@ -129,6 +129,33 @@ def test_a_folder_event_queues_each_subfolder_holding_audio(tmp_path: Path) -> N
     ]
 
 
+def test_a_tree_arrival_queues_an_event_with_no_tracks(tmp_path: Path) -> None:
+    lib = lib_of(tmp_path)
+    for n in range(201):
+        copy_track(lib, f"Big/{n:03d}", "1.flac")
+    opts = options(tmp_path)
+    drive(opts, [[b(lib / "Big")], *quiet()])
+    events = queued(opts)
+    assert len(events) == 1
+    assert list(events[0].added) == []
+    assert events[0].artist_path == str(lib / "Big")
+
+
+def test_an_excluded_folder_is_never_queued(tmp_path: Path) -> None:
+    lib = lib_of(tmp_path)
+    track = copy_track(lib, "Podcasts/Show", "1.flac")
+    opts = watch.Options(
+        root=b(lib),
+        spool_dir=tmp_path / "spool",
+        settle=10,
+        max_wait=600,
+        verbose=False,
+        excludes=("Podcasts",),
+    )
+    drive(opts, [[b(track), b(lib / "Podcasts")], *quiet()])
+    assert queued(opts) == []
+
+
 def test_a_changed_track_queues_its_folder_again(tmp_path: Path) -> None:
     track = copy_track(lib_of(tmp_path), "A/B", "1.flac")
     opts = options(tmp_path)

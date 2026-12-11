@@ -57,6 +57,7 @@ class Options:
     max_wait: float
     verbose: bool
     config_file: Path | None = None
+    excludes: tuple[str, ...] = ()
 
 
 def drain_command(options: Options) -> list[str]:
@@ -142,6 +143,8 @@ def run(
 ) -> None:
     """Queue each folder that has had no change for the settle time, until stop is set."""
     settler = settle.Settler(options.settle, options.max_wait)
+    # Folders to run whole, with no track list: a tree past the arrivals cap.
+    trees: set[bytes] = set()
     announced = False
     try:
         for batch in events:
@@ -150,11 +153,17 @@ def run(
                 announced = True
                 say("plyrix: watching music_root (PLYRIX_MUSIC_ROOT)")
             for path in batch:
-                for folder in arrivals.classify(options.root, path):
-                    settler.changed(folder, now)
+                for arrival in arrivals.classify(options.root, path, options.excludes):
+                    settler.changed(arrival.folder, now)
+                    if arrival.tree:
+                        trees.add(arrival.folder)
             for folder in settler.due(now):
                 try:
-                    _queue(options, folder, say)
+                    if folder in trees:
+                        trees.discard(folder)
+                        _queue_tree(options, folder, say)
+                    else:
+                        _queue(options, folder, say)
                 except (spool.SpoolError, OSError):
                     warn(
                         "plyrix: lidarr_spool (PLYRIX_LIDARR_SPOOL) can't be written, so an "
@@ -175,6 +184,14 @@ def _queue(options: Options, folder: bytes, say: Callable[[str], None]) -> None:
         return
     event = lidarr.arrival_event(os.fsdecode(folder), [os.fsdecode(track) for track in tracks])
     spool.put(options.spool_dir, event)
+    if options.verbose:
+        say(f"queued {os.fsdecode(os.path.relpath(folder, options.root))}")
+
+
+def _queue_tree(options: Options, folder: bytes, say: Callable[[str], None]) -> None:
+    # A tree past the cap is the one folder queued without looking for audio first (CONTEXT
+    # [Grouping]): a whole-folder run of one with no audio finds nothing and writes nothing.
+    spool.put(options.spool_dir, lidarr.arrival_event(os.fsdecode(folder)))
     if options.verbose:
         say(f"queued {os.fsdecode(os.path.relpath(folder, options.root))}")
 

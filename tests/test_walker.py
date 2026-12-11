@@ -78,6 +78,40 @@ def test_excludes_match_the_path_from_the_root(
     assert walk(tmp_path, [pattern]) == (kept, [])
 
 
+@pytest.mark.parametrize(
+    ("path", "excludes"),
+    [
+        ("skipme", ["skipme"]),
+        ("skipme/deep/t.flac", ["skipme"]),
+        ("keep/skipme/t.flac", ["keep/skipme"]),
+        ("keep/t.flac", ["skipme"]),
+        ("keep/skipme", ["skipme"]),
+        ("keep/t.flac", []),
+    ],
+)
+def test_is_excluded_agrees_with_the_walker(tmp_path: Path, path: str, excludes: list[str]) -> None:
+    touch(tmp_path, "keep/t.flac", "keep/skipme/t.flac", "skipme/t.flac", "skipme/deep/t.flac")
+    root = os.fsencode(tmp_path)
+    target = os.path.join(root, os.fsencode(path))
+    everything, _ = walk(tmp_path)
+    kept, _ = walk(tmp_path, excludes)
+    below = [
+        t for t in everything if t == os.fsencode(path) or t.startswith(os.fsencode(path) + b"/")
+    ]
+    expected = all(t not in kept for t in below)
+
+    assert walker.is_excluded(root, target, excludes) is expected
+
+
+def test_is_excluded_matches_a_direct_an_ancestor_and_no_pattern(tmp_path: Path) -> None:
+    root = os.fsencode(tmp_path)
+
+    assert walker.is_excluded(root, root + b"/Podcasts", ["Podcasts"])
+    assert walker.is_excluded(root, root + b"/Podcasts/Show/01.mp3", ["Podcasts/"])
+    assert not walker.is_excluded(root, root + b"/Music/01.mp3", ["Podcasts"])
+    assert not walker.is_excluded(root, root + b"/Podcasts", [])
+
+
 @NOT_ROOT
 def test_an_excluded_folder_is_never_opened(tmp_path: Path) -> None:
     touch(tmp_path, "keep/t.flac", "skipme/t.flac")

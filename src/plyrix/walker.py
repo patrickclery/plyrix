@@ -110,6 +110,15 @@ def _folder_problem(error: OSError) -> Problem:
     return Problem.TOO_LONG if error.errno == errno.ENAMETOOLONG else Problem.FOLDER_UNREADABLE
 
 
+def is_excluded(root: bytes, path: bytes, excludes: Sequence[str]) -> bool:
+    """Say whether path, or a folder between it and root, matches an exclude pattern.
+
+    The watcher uses this so it and a run agree on what is skipped.
+    """
+    patterns = [os.fsencode(exclude).rstrip(b"/") for exclude in excludes]
+    return _inside_an_excluded_folder(root, path, patterns)
+
+
 def _excluded(root: bytes, path: bytes, patterns: Sequence[bytes]) -> bool:
     if not patterns:
         return False
