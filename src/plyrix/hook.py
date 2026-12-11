@@ -51,6 +51,8 @@ class Outcome(enum.Enum):
     RETRY = "retry"
     # The folders hold no audio, so there is nothing to run.
     EMPTY = "empty"
+    # The run left tracks still being written; the queued file stays for a later drain.
+    WAITING = "waiting"
 
 
 # The outcomes after which a queued file is finished with: removed, or set aside.
@@ -105,7 +107,13 @@ def handle(settings: Settings, event: lidarr.Event, *, deadline: float | None = 
         return Result(Outcome.FAILED, None, ran, skipped, error.message)
     reply, refreshed, left = _refresh_plex(settings, ran, deadline)
     return Result(
-        Outcome.DONE, counts, ran, skipped, plex_reply=reply, refreshed=refreshed, plex_left=left
+        Outcome.WAITING if counts.settling else Outcome.DONE,
+        counts,
+        ran,
+        skipped,
+        plex_reply=reply,
+        refreshed=refreshed,
+        plex_left=left,
     )
 
 
@@ -143,6 +151,7 @@ class DrainCounts:
 
     queued: int = 0
     drained: int = 0
+    waiting: int = 0
     left: int = 0
     quarantined: int = 0
     failed_tracks: int = 0
@@ -195,6 +204,12 @@ def drain_spool(
             # Unreadable, such as written by another uid: set aside, so it can't block the queue.
             event = None
         result = None if event is None else handle(settings, event, deadline=deadline)
+        if result is not None and result.outcome is Outcome.WAITING:
+            # Not a stop: the album keeps its file, and the entries after it still run.
+            counts.waiting += 1
+            counts.failed_tracks += result.counts.failed() if result.counts else 0
+            _add_refresh(counts, result)
+            continue
         if result is not None and result.outcome not in _FINISHED:
             counts.stopped = result.reason if result.outcome is Outcome.RETRY else STATE
             counts.message = result.message

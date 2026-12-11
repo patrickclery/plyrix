@@ -523,9 +523,12 @@ The folder is `lidarr_spool`, which is `lidarr-spool` beside the state database 
 |---|---|
 | `queued` | Albums in the spool when the drain started. |
 | `drained` | Albums run and removed from the spool. |
-| `left` | Albums still queued for the next drain. |
+| `waiting` | Albums with a track changed in the last `watch_settle` seconds. Their file stays queued for a later drain, and the exit code is unchanged. |
+| `left` | Albums still queued for the next drain, including those waiting. |
 | `quarantined` | Files moved to `failed/`. |
 | `failed_tracks` | Tracks in drained albums whose write, file read or LRCLIB lookup failed. The next run tries them again. |
+
+The hook runs its own album whatever its files' times, as Lidarr fires it after its import has finished. A drain keeps the `watch_settle` window, so an album queued while its files were still arriving is kept and run by a later drain, and the albums after it still run. A whole-library `plyrix run` that left any file settling keeps the queue, because it has not covered those albums.
 
 ### Lidarr hook exit codes
 

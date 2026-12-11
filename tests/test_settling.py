@@ -12,10 +12,12 @@ from conftest import (
     RunCli,
     StubLrclib,
     copy_track,
+    lidarr_env,
     parse_counts,
     run_lib,
     state_db_path,
 )
+from plyrix import spool
 from plyrix.domain import TrackResult
 from plyrix.state import db
 
@@ -203,3 +205,88 @@ def test_a_window_of_zero_reads_a_fresh_file(
     assert proc.returncode == 0, proc.stderr
     assert parse_counts(proc.stdout)["settling"] == 0
     assert track.with_suffix(".lrc").exists()
+
+
+def spool_dir(tmp_path: Path) -> Path:
+    return state_db_path(tmp_path).parent / "lidarr-spool"
+
+
+def queue(tmp_path: Path, album: Path, lib: Path) -> Path:
+    return spool.put(spool_dir(tmp_path), lidarr_env(added=[album], artist=lib))
+
+
+def library_env(lib: Path, stub: StubLrclib, **extra: str) -> dict[str, str]:
+    return {"PLYRIX_MUSIC_ROOT": str(lib), "PLYRIX_LRCLIB_URL": stub.base_url, **extra}
+
+
+def test_a_drain_keeps_an_album_still_being_written_queued(
+    tmp_path: Path, run_cli: RunCli, stub_lrclib: StubLrclib
+) -> None:
+    lib = tmp_path / "lib"
+    fresh = copy_track(lib, "A")
+    ready = copy_track(lib, "B")
+    age(ready)
+    waiting_file = queue(tmp_path, fresh, lib)
+    queue(tmp_path, ready, lib)
+    env = library_env(lib, stub_lrclib, PLYRIX_WATCH_SETTLE="600")
+
+    first = run_cli(["drain"], env=env)
+
+    assert first.returncode == 0, first.stderr
+    counts = parse_counts(first.stdout)
+    assert (counts["queued"], counts["drained"], counts["waiting"], counts["left"]) == (2, 1, 1, 1)
+    assert ready.with_suffix(".lrc").exists()
+    assert not fresh.with_suffix(".lrc").exists()
+    assert spool.entries(spool_dir(tmp_path)) == [waiting_file]
+    assert ledger_row(tmp_path, fresh) is None
+
+    age(fresh)
+    second = run_cli(["drain"], env=env)
+
+    assert second.returncode == 0, second.stderr
+    counts = parse_counts(second.stdout)
+    assert (counts["drained"], counts["waiting"]) == (1, 0)
+    assert spool.entries(spool_dir(tmp_path)) == []
+    assert fresh.with_suffix(".lrc").exists()
+
+
+def test_the_lidarr_hook_runs_a_fresh_import_at_once(
+    tmp_path: Path, run_cli: RunCli, stub_lrclib: StubLrclib
+) -> None:
+    lib = tmp_path / "lib"
+    fresh = copy_track(lib, "A")
+    env = {
+        **library_env(lib, stub_lrclib, PLYRIX_WATCH_SETTLE="600"),
+        **lidarr_env(added=[fresh], artist=lib),
+    }
+
+    proc = run_cli(["lidarr-hook"], env=env)
+
+    assert proc.returncode == 0, proc.stderr
+    assert fresh.with_suffix(".lrc").exists()
+    assert spool.entries(spool_dir(tmp_path)) == []
+
+
+def test_a_whole_library_run_that_left_a_file_settling_keeps_the_queue(
+    tmp_path: Path, run_cli: RunCli, stub_lrclib: StubLrclib
+) -> None:
+    lib = tmp_path / "lib"
+    fresh = copy_track(lib, "A")
+    queued = queue(tmp_path, fresh, lib)
+    then = time.time() - HOUR
+    os.utime(queued, (then, then))
+    env = library_env(lib, stub_lrclib, PLYRIX_WATCH_SETTLE="600")
+
+    first = run_cli(["run"], env=env)
+
+    assert first.returncode == 0, first.stderr
+    assert parse_counts(first.stdout)["settling"] == 1
+    assert queued.exists()
+    assert b"this run covered" not in first.stdout
+
+    age(fresh)
+    second = run_cli(["run"], env=env)
+
+    assert second.returncode == 0, second.stderr
+    assert not queued.exists()
+    assert b"this run covered 1 queued Lidarr albums" in second.stdout

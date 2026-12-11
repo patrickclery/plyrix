@@ -219,7 +219,8 @@ def run(
         _stop(error.message, error.exit_code)
     _print_counts(counts)
     _stop_if_tripped()
-    if covers_all:
+    # A run that left a track settling has not covered the album a queued entry names.
+    if covers_all and not counts.settling:
         _clear_covered(settings, cutoff)
     reported = _report(settings, started_at, pipeline.END_FINISHED, counts)
     # A timer or cron job only sees the exit code, so work that failed has to show there. A corrupt
@@ -335,7 +336,10 @@ def _lidarr_hook(config_file: Path | None, progress: _HookProgress) -> None:
     typer.echo(_hook_heading(event))
     typer.echo(NOTICE)
     try:
-        result = hook.handle(settings, event, deadline=budget_end)
+        # Lidarr runs the hook after its import has finished, so its own album has no window.
+        result = hook.handle(
+            settings.model_copy(update={"watch_settle": 0}), event, deadline=budget_end
+        )
     except guard.GuardViolation as violation:
         _hook_exit(f"{TRIPPED}{violation}")
     # From here an unexpected error re-runs the album at worst, or, on a queue, may lose it.
@@ -412,7 +416,7 @@ def _drain_backlog(settings: config.Settings, budget_end: float) -> None:
 
 
 def _print_drain(counts: hook.DrainCounts) -> None:
-    for name in ("queued", "drained", "left", "quarantined", "failed_tracks"):
+    for name in ("queued", "drained", "waiting", "left", "quarantined", "failed_tracks"):
         typer.echo(f"{name}={getattr(counts, name)}")
 
 
