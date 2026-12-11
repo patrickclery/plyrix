@@ -343,9 +343,9 @@ class Supervisor:
             if line.strip():
                 self._warn(line)
         counts = _counts(out)
-        if counts.get("drained", 0) >= 1:
+        if counts.get("drained", 0) >= 1 or counts.get("written", 0) >= 1:
             self._say(
-                f"plyrix: albums drained: {counts['drained']}, "
+                f"plyrix: albums drained: {counts.get('drained', 0)}, "
                 f"lyric files written: {counts.get('written', 0)}"
             )
         names = self._names()

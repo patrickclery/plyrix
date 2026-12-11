@@ -804,6 +804,18 @@ def test_child_stderr_lines_are_forwarded_and_stdout_counts_make_one_summary(
     assert rig.said == ["plyrix: albums drained: 2, lyric files written: 5"]
 
 
+def test_a_drain_that_wrote_files_but_finished_no_album_still_prints_its_count(
+    tmp_path: Path,
+) -> None:
+    rig = Rig(tmp_path)
+    rig.put()
+    rig.out = b"drained=0\nwaiting=1\nwritten=3\n"
+    rig.tick(0)
+    rig.finish(1)
+
+    assert rig.said == ["plyrix: albums drained: 0, lyric files written: 3"]
+
+
 def test_a_drain_that_ran_no_album_and_a_lock_wait_line_print_nothing(tmp_path: Path) -> None:
     rig = Rig(tmp_path)
     rig.put()

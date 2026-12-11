@@ -284,7 +284,7 @@ Plex answers many requests without checking the token, so a token can only be pr
 
 ### Output
 
-It is quiet. One line per drain says how many albums were drained and how many lyric files were written. Problems go to stderr. `verbose` (`PLYRIX_VERBOSE`) adds a watching line and one `queued` line per folder.
+It is quiet. One line per drain that finished an album or wrote a lyric file says how many albums were drained and how many lyric files were written. Problems go to stderr. `verbose` (`PLYRIX_VERBOSE`) adds a watching line and one `queued` line per folder.
 
 With Plex configured, each drain refreshes Plex once, as described under [Plex and the hook](#plex-and-the-hook).
 
