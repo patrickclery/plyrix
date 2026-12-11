@@ -77,18 +77,15 @@ def parse(environ: Mapping[str, str]) -> Event | None:
     )
 
 
-def arrival_event(folder: str, tracks: Sequence[str] = ()) -> dict[str, str]:
+def arrival_event(folder: str) -> dict[str, str]:
     """Return the fields of the AlbumDownload event the watcher queues for a settled folder.
 
-    The watcher queues an album the way Lidarr's hook would. The artist path is the folder
-    itself, so a name the track list can't carry, such as one holding the separator, still runs
-    the whole folder, and with no tracks it is a whole-folder run.
+    The watcher queues an album the way Lidarr's hook would, but with no track list: the artist
+    path is the folder itself, so the drain runs the whole folder, which is what a track list of
+    that folder would have named. A list would add nothing, and for a folder of thousands of
+    tracks it would pass the spool's size limit.
     """
-    return {
-        EVENT_TYPE: ALBUM_DOWNLOAD,
-        ADDED_TRACK_PATHS: _SEPARATOR.join(tracks),
-        ARTIST_PATH: folder,
-    }
+    return {EVENT_TYPE: ALBUM_DOWNLOAD, ARTIST_PATH: folder}
 
 
 def parse_path_map(entries: Sequence[str]) -> list[tuple[str, str]]:

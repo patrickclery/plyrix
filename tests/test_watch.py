@@ -81,7 +81,7 @@ def quiet(n: int = 12) -> list[Batch]:
     return [[] for _ in range(n)]
 
 
-def test_an_audio_change_then_quiet_queues_one_entry_with_its_tracks(tmp_path: Path) -> None:
+def test_an_audio_change_then_quiet_queues_one_whole_folder_entry(tmp_path: Path) -> None:
     lib = lib_of(tmp_path)
     tracks = [copy_track(lib, "A/B", name) for name in ("1.flac", "2.flac")]
     opts = options(tmp_path)
@@ -89,8 +89,35 @@ def test_an_audio_change_then_quiet_queues_one_entry_with_its_tracks(tmp_path: P
     events = queued(opts)
     assert len(events) == 1
     assert events[0].type == lidarr.ALBUM_DOWNLOAD
-    assert list(events[0].added) == [str(track) for track in tracks]
+    assert events[0].added == ()
     assert events[0].artist_path == str(lib / "A" / "B")
+
+
+def test_the_drain_runs_the_queued_folder_with_or_without_a_path_map(tmp_path: Path) -> None:
+    lib = lib_of(tmp_path)
+    track = copy_track(lib, "A/B", "1.flac")
+    opts = options(tmp_path)
+    drive(opts, [[b(track)], *quiet()])
+    (event,) = queued(opts)
+    assert lidarr.album_folders(event) == [str(lib / "A" / "B")]
+    mapped = lidarr.parse_path_map([f"/music={lib}"])
+    moved = lidarr.Event(event.type, (), (), "/music/A/B", event.album_id)
+    assert lidarr.album_folders(moved, mapped) == [str(lib / "A" / "B")]
+
+
+def test_a_folder_of_thousands_of_tracks_queues_an_entry_the_drain_can_read(
+    tmp_path: Path,
+) -> None:
+    lib = lib_of(tmp_path)
+    folder = lib / "Singles"
+    folder.mkdir()
+    for n in range(5000):
+        (folder / f"{n:05d}-{'x' * 200}.flac").write_bytes(b"")
+    opts = options(tmp_path)
+    drive(opts, [[b(folder / f"{0:05d}-{'x' * 200}.flac")], *quiet()])
+    (entry,) = spool.entries(opts.spool_dir)
+    assert entry.stat().st_size < spool.MAX_BYTES // 100
+    assert [event.artist_path for event in queued(opts)] == [str(folder)]
 
 
 def test_nothing_is_queued_before_the_quiet_time(tmp_path: Path) -> None:
@@ -541,7 +568,7 @@ class Rig:
         return child
 
     def put(self) -> Path:
-        return spool.put(self.spool_dir, lidarr.arrival_event("/lib/a", ["/lib/a/t.flac"]))
+        return spool.put(self.spool_dir, lidarr.arrival_event("/lib/a"))
 
     def tick(self, now: float) -> None:
         self.now = now

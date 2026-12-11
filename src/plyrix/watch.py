@@ -214,18 +214,23 @@ def run(
 
 
 def _queue(options: Options, folder: bytes, say: Callable[[str], None]) -> None:
-    tracks = arrivals.audio_in(folder)
-    if not tracks:
+    if not arrivals.holds_audio(folder):
         return
-    event = lidarr.arrival_event(os.fsdecode(folder), [os.fsdecode(track) for track in tracks])
-    spool.put(options.spool_dir, event)
-    if options.verbose:
-        say(f"queued {os.fsdecode(os.path.relpath(folder, options.root))}")
+    _put(options, folder, say)
 
 
 def _queue_tree(options: Options, folder: bytes, say: Callable[[str], None]) -> None:
     # A tree past the cap is the one folder queued without looking for audio first (CONTEXT
     # [Grouping]): a whole-folder run of one with no audio finds nothing and writes nothing.
+    _put(options, folder, say)
+
+
+def _put(options: Options, folder: bytes, say: Callable[[str], None]) -> None:
+    """Queue the folder with no track list: the drain runs the folder whatever the list holds.
+
+    A list would only repeat the folder, and one for thousands of tracks would pass the spool's
+    size limit and be quarantined unread.
+    """
     spool.put(options.spool_dir, lidarr.arrival_event(os.fsdecode(folder)))
     if options.verbose:
         say(f"queued {os.fsdecode(os.path.relpath(folder, options.root))}")

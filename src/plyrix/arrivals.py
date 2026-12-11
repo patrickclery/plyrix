@@ -72,15 +72,13 @@ def classify(root: bytes, path: bytes, excludes: Sequence[str] = ()) -> list[Arr
     return [Arrival(folder, False) for folder in sorted(found)]
 
 
-def audio_in(folder: bytes) -> list[bytes]:
-    """Return the sorted full paths of the audio files directly in folder."""
+def holds_audio(folder: bytes) -> bool:
+    """Say whether folder directly holds a plain audio file."""
     try:
         with os.scandir(folder) as listing:
-            return sorted(
-                entry.path for entry in listing if is_audio(entry.name) and _is_plain_file(entry)
-            )
+            return any(is_audio(entry.name) and _is_plain_file(entry) for entry in listing)
     except OSError:
-        return []
+        return False
 
 
 def _is_plain_file(entry: "os.DirEntry[bytes]") -> bool:
