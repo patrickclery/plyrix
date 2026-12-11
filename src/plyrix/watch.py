@@ -31,8 +31,15 @@ _STEP_MS = 50
 _RESTART_NOTICE_SECONDS = 60.0
 # How long to wait between looks for a music_root that has gone.
 _ROOT_POLL_SECONDS = 2.0
-# The wait after a drain that made no progress; Task 2's rules double it.
+# CONTEXT [Backoff]: a drain that can't progress (LRCLIB down, the weekly run holding the lock)
+# must not be restarted in a tight loop, so each stalled drain doubles the wait, up to the longest.
+# A new album must never wait behind a backoff for more than the first wait, so a new entry name
+# resets it; comparing queue sizes would mistake an arrival for a stall. An album whose file keeps
+# changing must not be relaunched every watch_settle seconds for ever, so after this many
+# waiting-only drains in a row the relaunch steps up the same schedule.
 _FIRST_WAIT = 30.0
+_LONGEST_WAIT = 300.0
+_WAITING_RUNS_BEFORE_STEP = 3
 # How long a stopping child gets to end before it is killed. Safe, as intents are recorded before
 # writes and recover() finishes or rolls back on the next run.
 _STOP_WAIT_SECONDS = 10.0
@@ -208,14 +215,24 @@ class Supervisor:
         self._warn = warn
         self._child: Child | None = None
         self._launched: frozenset[str] = frozenset()
+        self._known: frozenset[str] = frozenset()
         self._next_launch = 0.0
+        # The wait to apply after the next stalled drain.
+        self._wait = _FIRST_WAIT
+        # Waiting-only drains since the last drain that removed an entry or the last new entry,
+        # and the gap the next one steps up to.
+        self._waiting_streak = 0
+        self._waiting_step = _FIRST_WAIT
 
     def tick(self, now: float) -> None:
         if self._child is not None:
             self._collect(self._child, now)
-        if self._child is None and now >= self._next_launch:
+        if self._child is None:
             names = self._names()
-            if names:
+            if names - self._known:
+                self._arrival(now)
+                self._known |= names
+            if names and now >= self._next_launch:
                 self._start(now, names)
 
     def shutdown(self) -> None:
@@ -228,6 +245,16 @@ class Supervisor:
         except subprocess.TimeoutExpired:
             child.kill()
             child.wait()
+
+    def _arrival(self, now: float) -> None:
+        """A new entry is drained within the first wait, whatever backoff was running."""
+        self._next_launch = min(self._next_launch, now + _FIRST_WAIT)
+        self._reset()
+
+    def _reset(self) -> None:
+        self._wait = _FIRST_WAIT
+        self._waiting_streak = 0
+        self._waiting_step = _FIRST_WAIT
 
     def _names(self) -> frozenset[str]:
         try:
@@ -259,8 +286,39 @@ class Supervisor:
                 f"plyrix: albums drained: {counts['drained']}, "
                 f"lyric files written: {counts.get('written', 0)}"
             )
-        gone = self._launched - self._names()
-        self._next_launch = now if gone else now + _FIRST_WAIT
+        names = self._names()
+        gone = self._launched - names
+        arrived = names - self._launched
+        self._known = names
+        if gone:
+            self._reset()
+            self._next_launch = now
+        elif counts.get("waiting", 0) >= 1:
+            self._after_waiting(now, arrived)
+        elif arrived:
+            self._reset()
+            self._next_launch = now + _FIRST_WAIT
+        else:
+            self._next_launch = now + self._wait
+            self._wait = min(self._wait * 2, _LONGEST_WAIT)
+
+    def _after_waiting(self, now: float, arrived: frozenset[str]) -> None:
+        """Pace a drain that only left albums waiting for young files.
+
+        It counts as progress for the stall wait. The entry stays queued, and the next launch
+        comes once a young file has had time to age.
+        """
+        if arrived:
+            self._reset()
+            self._next_launch = now + min(self._settle, _FIRST_WAIT)
+            return
+        self._wait = _FIRST_WAIT
+        self._waiting_streak += 1
+        gap = self._settle
+        if self._waiting_streak >= _WAITING_RUNS_BEFORE_STEP:
+            gap = max(self._settle, self._waiting_step)
+            self._waiting_step = min(self._waiting_step * 2, _LONGEST_WAIT)
+        self._next_launch = now + gap
 
 
 def _counts(stdout: bytes) -> dict[str, int]:

@@ -2,6 +2,7 @@
 
 import os
 import shutil
+import subprocess
 import threading
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
@@ -9,8 +10,8 @@ from pathlib import Path
 import pytest
 import watchfiles
 
-from conftest import copy_track
-from plyrix import lidarr, spool, watch
+from conftest import RunCli, copy_track
+from plyrix import cli, lidarr, spool, watch
 
 Batch = list[bytes]
 
@@ -341,3 +342,338 @@ def test_a_missing_root_at_start_waits_too(tmp_path: Path) -> None:
     assert len(warned) == 1
     assert "music_root (PLYRIX_MUSIC_ROOT)" in warned[0]
     assert str(root) not in warned[0]
+
+
+IDLE = b"drained=0\nwaiting=0\nwritten=0\n"
+WAITING = b"drained=0\nwaiting=1\nwritten=0\n"
+
+
+class FakeChild:
+    """A drain child that runs until the test finishes it."""
+
+    def __init__(self, out: bytes = IDLE, err: bytes = b"", stubborn: bool = False) -> None:
+        self.out = out
+        self.err = err
+        self.stubborn = stubborn
+        self.done = False
+        self.terminated = False
+        self.killed = False
+        self.waits: list[float | None] = []
+
+    def poll(self) -> int | None:
+        return 0 if self.done else None
+
+    def communicate(self, *, timeout: float | None = None) -> tuple[bytes, bytes]:
+        if not self.done:
+            raise subprocess.TimeoutExpired("drain", timeout or 0)
+        return self.out, self.err
+
+    def terminate(self) -> None:
+        self.terminated = True
+
+    def kill(self) -> None:
+        self.killed = True
+        self.done = True
+
+    def wait(self, timeout: float | None = None) -> int:
+        self.waits.append(timeout)
+        if self.stubborn and not self.killed:
+            raise subprocess.TimeoutExpired("drain", timeout or 0)
+        self.done = True
+        return 0
+
+
+class Rig:
+    """A Supervisor over a real spool folder, a fake clock and fake children."""
+
+    def __init__(self, tmp_path: Path, settle: float = 10) -> None:
+        self.spool_dir = tmp_path / "spool"
+        self.children: list[FakeChild] = []
+        self.launched_at: list[float] = []
+        self.out = IDLE
+        self.said: list[str] = []
+        self.warned: list[str] = []
+        self.now = 0.0
+        self.supervisor = watch.Supervisor(
+            self.launch, self.spool_dir, settle, self.said.append, self.warned.append
+        )
+
+    def launch(self) -> FakeChild:
+        child = FakeChild(self.out)
+        self.children.append(child)
+        self.launched_at.append(self.now)
+        return child
+
+    def put(self) -> Path:
+        return spool.put(self.spool_dir, lidarr.arrival_event("/lib/a", ["/lib/a/t.flac"]))
+
+    def tick(self, now: float) -> None:
+        self.now = now
+        self.supervisor.tick(now)
+
+    def finish(self, now: float, *, remove: Iterable[Path] = ()) -> None:
+        """End the running child at now, after it removed the given entries."""
+        for path in remove:
+            path.unlink()
+        self.children[-1].done = True
+        self.tick(now)
+
+    def next_launch_after(self, now: float, horizon: int = 2000) -> float:
+        """Tick once a second from now until a child starts, and return when."""
+        count = len(self.children)
+        for step in range(horizon):
+            self.tick(now + step)
+            if len(self.children) > count:
+                return now + step
+        raise AssertionError("no launch")
+
+    def gaps(self, runs: int) -> list[float]:
+        """End the running child at once, run times, and return the wait before each relaunch."""
+        found = []
+        for _ in range(runs):
+            exited = self.now
+            count = len(self.children)
+            self.finish(exited)
+            launched = exited
+            while len(self.children) == count:
+                launched += 1
+                assert launched - exited < 2000, "no launch"
+                self.tick(launched)
+            found.append(launched - exited)
+        return found
+
+
+def test_the_supervisor_runs_one_drain_child_at_a_time(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    rig.put()
+    rig.tick(0)
+    rig.put()
+    for now in (1, 2, 40, 400):
+        rig.tick(now)
+
+    assert len(rig.children) == 1
+
+
+def test_nothing_is_launched_while_the_spool_is_empty(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    for now in (0, 100, 1000):
+        rig.tick(now)
+
+    assert rig.children == []
+
+
+def test_a_launch_failure_warns_and_tries_again_in_30_seconds(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    rig.put()
+    attempts = []
+
+    def failing() -> FakeChild:
+        attempts.append(rig.now)
+        raise OSError("no process")
+
+    rig.supervisor = watch.Supervisor(
+        failing, rig.spool_dir, 10, rig.said.append, rig.warned.append
+    )
+    rig.tick(0)
+    rig.tick(29)
+    rig.tick(30)
+
+    assert attempts == [0, 30]
+    assert len(rig.warned) == 2
+
+
+def test_progress_relaunches_at_once_while_entries_remain(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    first = rig.put()
+    rig.put()
+    rig.tick(0)
+
+    rig.finish(5, remove=[first])
+
+    assert rig.launched_at == [0, 5]
+
+
+def test_a_stalled_drain_backs_off_from_30_to_300_seconds_and_progress_resets_it(
+    tmp_path: Path,
+) -> None:
+    rig = Rig(tmp_path)
+    gone = rig.put()
+    rig.put()
+    rig.tick(0)
+
+    assert rig.gaps(6) == [30, 60, 120, 240, 300, 300]
+
+    rig.finish(rig.now, remove=[gone])
+    assert rig.launched_at[-1] == rig.now
+    assert rig.gaps(2) == [30, 60]
+
+
+def test_an_entry_queued_during_a_stalled_drain_brings_the_next_launch_in_30_seconds(
+    tmp_path: Path,
+) -> None:
+    rig = Rig(tmp_path)
+    rig.put()
+    rig.tick(0)
+    assert rig.gaps(2) == [30, 60]
+
+    rig.put()
+    rig.finish(rig.now)
+    exit_time = rig.now
+
+    assert rig.next_launch_after(exit_time) == exit_time + 30
+    assert rig.gaps(2) == [30, 60]
+
+
+def test_an_arrival_during_a_backoff_is_drained_within_30_seconds(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    rig.put()
+    rig.tick(0)
+    assert rig.gaps(2) == [30, 60]
+    rig.finish(rig.now)
+    exit_time = rig.now
+    rig.tick(exit_time + 5)
+    assert len(rig.children) == 3
+
+    rig.put()
+
+    assert rig.next_launch_after(exit_time + 5) == exit_time + 35
+    assert rig.gaps(2) == [30, 60]
+
+
+def test_a_waiting_only_drain_relaunches_after_watch_settle(tmp_path: Path) -> None:
+    rig = Rig(tmp_path, settle=10)
+    rig.put()
+    rig.tick(0)
+    assert rig.gaps(2) == [30, 60]
+    rig.children[-1].out = WAITING
+    rig.finish(rig.now)
+    exit_time = rig.now
+
+    assert len(rig.children) == 3
+    assert rig.next_launch_after(exit_time) == exit_time + 10
+    assert rig.gaps(1) == [30]
+
+
+def test_three_waiting_only_drains_in_a_row_step_the_relaunch_up_to_300_seconds(
+    tmp_path: Path,
+) -> None:
+    rig = Rig(tmp_path, settle=10)
+    stuck = rig.put()
+    other = rig.put()
+    rig.out = WAITING
+    rig.tick(0)
+
+    assert rig.gaps(8) == [10, 10, 30, 60, 120, 240, 300, 300]
+    assert stuck.exists()
+
+    rig.finish(rig.now, remove=[other])
+    assert rig.launched_at[-1] == rig.now
+    assert rig.gaps(1) == [10]
+
+    assert rig.gaps(4) == [10, 30, 60, 120]
+    rig.finish(rig.now)
+    exit_time = rig.now
+    rig.tick(exit_time + 5)
+    rig.put()
+    assert rig.next_launch_after(exit_time + 5) == exit_time + 35
+    assert rig.gaps(1) == [10]
+    assert stuck.exists()
+
+
+def test_an_entry_queued_during_a_waiting_only_drain_launches_within_30_seconds(
+    tmp_path: Path,
+) -> None:
+    rig = Rig(tmp_path, settle=10)
+    rig.put()
+    rig.out = WAITING
+    rig.tick(0)
+    assert rig.gaps(3) == [10, 10, 30]
+
+    rig.put()
+    rig.finish(rig.now)
+    exit_time = rig.now
+
+    assert rig.next_launch_after(exit_time) <= exit_time + 30
+    assert rig.gaps(1) == [10]
+
+
+def test_child_stderr_lines_are_forwarded_and_stdout_counts_make_one_summary(
+    tmp_path: Path,
+) -> None:
+    rig = Rig(tmp_path)
+    rig.put()
+    rig.out = b"queued=2\ndrained=2\nwaiting=0\nleft=0\nwritten=5\n"
+    rig.tick(0)
+    rig.children[0].err = b"plyrix: first problem\n\nplyrix: second problem\n"
+    rig.finish(1)
+
+    assert rig.warned == ["plyrix: first problem", "plyrix: second problem"]
+    assert rig.said == ["plyrix: albums drained: 2, lyric files written: 5"]
+
+
+def test_a_drain_that_ran_no_album_and_a_lock_wait_line_print_nothing(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    rig.put()
+    rig.out = (
+        IDLE + b"plyrix: another plyrix run is using the state database, so 1 queued albums wait\n"
+    )
+    rig.tick(0)
+    rig.finish(1)
+
+    assert rig.said == []
+    assert rig.warned == []
+
+
+def test_shutdown_terminates_a_running_child_and_waits_10_seconds(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    rig.put()
+    rig.tick(0)
+
+    rig.supervisor.shutdown()
+
+    child = rig.children[0]
+    assert (child.terminated, child.killed, child.waits) == (True, False, [10.0])
+
+
+def test_shutdown_kills_a_child_that_ignores_terminate(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    rig.put()
+    rig.tick(0)
+    rig.children[0].stubborn = True
+
+    rig.supervisor.shutdown()
+
+    assert rig.children[0].killed
+
+
+def test_shutdown_with_no_child_does_nothing(tmp_path: Path) -> None:
+    Rig(tmp_path).supervisor.shutdown()
+
+
+DEAD_LRCLIB = "http://127.0.0.1:9/api"
+
+
+def test_watch_refuses_dry_run_with_exit_2(tmp_path: Path, run_cli: RunCli) -> None:
+    lib = lib_of(tmp_path)
+
+    proc = run_cli(
+        ["watch"],
+        {"PLYRIX_MUSIC_ROOT": str(lib), "PLYRIX_LRCLIB_URL": DEAD_LRCLIB, "PLYRIX_DRY_RUN": "1"},
+    )
+
+    assert proc.returncode == 2
+    assert cli.WATCH_DRY_RUN in proc.stderr.decode()
+    assert list(lib.iterdir()) == []
+    assert not (tmp_path / "state").exists()
+
+
+def test_watch_refuses_a_music_root_that_is_not_a_folder(tmp_path: Path, run_cli: RunCli) -> None:
+    not_a_folder = tmp_path / "file"
+    not_a_folder.write_bytes(b"x")
+
+    proc = run_cli(
+        ["watch"], {"PLYRIX_MUSIC_ROOT": str(not_a_folder), "PLYRIX_LRCLIB_URL": DEAD_LRCLIB}
+    )
+
+    assert proc.returncode == 2
+    assert "plyrix: music_root (PLYRIX_MUSIC_ROOT) is not a folder" in proc.stderr.decode()

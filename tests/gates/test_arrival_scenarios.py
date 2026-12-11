@@ -10,6 +10,7 @@ import os
 import signal
 import stat
 import subprocess
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -23,6 +24,7 @@ from conftest import (
     CANARY,
     RunCli,
     StubLrclib,
+    cli_env,
     copy_track,
     parse_counts,
     sidecars_in,
@@ -226,3 +228,38 @@ def test_a_copied_album_gets_lyrics_with_no_manual_run_and_the_watcher_goes_idle
     assert stderr.splitlines() == [NOTICE]
     assert CANARY not in stderr
     assert not any(CANARY in line for line in lines)
+
+
+def test_sigint_stops_the_watcher_with_exit_0(
+    tmp_path: Path, stub_lrclib: StubLrclib, inotify_works: None
+) -> None:
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    env = {
+        "PLYRIX_MUSIC_ROOT": str(lib),
+        "PLYRIX_LRCLIB_URL": stub_lrclib.base_url,
+        "PLYRIX_WATCH_SETTLE": "1",
+        "PLYRIX_VERBOSE": "1",
+    }
+    # Its own session, so a signal to its group reaches the watcher and not pytest.
+    proc = subprocess.Popen(
+        [Path(sys.executable).parent / "plyrix", "watch"],
+        env=cli_env(tmp_path, env),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+    )
+    try:
+        lines = read_lines(proc)
+        assert wait_for(lines, lambda: WATCHING in lines, 20), lines
+        copy_track(lib, "Artist/Album", "01.flac")
+        assert wait_for(lines, lambda: "queued Artist/Album" in lines, 30), lines
+
+        os.killpg(proc.pid, signal.SIGINT)
+        assert proc.wait(timeout=30) == 0
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+    stderr = proc.stderr.read().decode() if proc.stderr else ""
+    assert stderr.splitlines() == [NOTICE]
