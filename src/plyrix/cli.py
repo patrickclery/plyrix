@@ -545,7 +545,7 @@ def drain(
     _report_plex(counts.refreshed, counts.plex_reply, counts.plex_left)
     _stop_if_tripped()
     if counts.stopped == hook.LOCKED:
-        # A drain is a frequent scheduled job, and the weekly run holding the lock is normal.
+        # A drain is a frequent scheduled job, and the daily run holding the lock is normal.
         typer.echo(
             "plyrix: another plyrix run is using the state database, so "
             f"{counts.left} queued albums wait for the next drain"

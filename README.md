@@ -92,7 +92,7 @@ systemctl --user daemon-reload
 systemctl --user enable --now plyrix.timer
 ```
 
-The service runs `plyrix run` at idle IO priority, then `plyrix plex-refresh` after every run, successful or not. The timer runs it weekly, Mondays at 03:00, and catches up at the next boot after a missed run. Settings come from plyrix's config file or `PLYRIX_` variables. For the Plex token, a system unit can pass a file with `LoadCredential=plyrix_plex_token:PATH`, which plyrix reads from systemd's credentials directory. Otherwise the token comes from `PLYRIX_PLEX_TOKEN` or the config file, kept private with `chmod 600`.
+The service runs `plyrix run` at idle IO priority, then `plyrix plex-refresh` after every run, successful or not. The timer runs it daily at 03:00, and catches up at the next boot after a missed run. Settings come from plyrix's config file or `PLYRIX_` variables. For the Plex token, a system unit can pass a file with `LoadCredential=plyrix_plex_token:PATH`, which plyrix reads from systemd's credentials directory. Otherwise the token comes from `PLYRIX_PLEX_TOKEN` or the config file, kept private with `chmod 600`.
 
 ### Container
 
@@ -106,7 +106,7 @@ The released plyrix image is `ghcr.io/patrickclery/plyrix:0.1.0`, for `linux/amd
 | `STATE_DIR` | plyrix's state folder. Make it first, owned by the container's user. | required |
 | `LRCLIB_DATA` | LRCLIB's data folder, as above. plyrix sees it read-only, so `doctor` can check its disk. | required |
 | `CONTAINER_USER` | `uid:gid` plyrix runs as. Use a `STATE_DIR` that uid owns. | `1000:1000` |
-| `CRON_SCHEDULE` | When cron mode runs, as a cron expression | `@weekly` |
+| `CRON_SCHEDULE` | When cron mode runs, as a cron expression | `@daily` |
 | `PLEX_TOKEN_FILE` | The file holding the Plex token | `./secrets/plyrix_plex_token` |
 
 The library must already exist at `MUSIC_ROOT`, writable by uid 1000, or by the uid in `CONTAINER_USER`, as plyrix writes sidecars beside the tracks; the commands below make the state, config and secrets folders, not the library. Put plyrix's settings, such as the Plex URL and section, in `config/plyrix/config.toml` in the checkout. Put the Plex token in `secrets/plyrix_plex_token`, or point `PLEX_TOKEN_FILE` at another file. Leave the file empty when not using Plex, as an empty token counts as unset. Compose mounts that file as it is on the host, so it must be readable by uid 1000, or by the uid in `CONTAINER_USER`, for example owned by that uid with mode `0400`. The library is mounted writable, because sidecars sit beside the tracks. The code that reads audio cannot write, and the only writer creates `.lrc` and `.txt` files; the write tripwire guards the mount.
@@ -274,6 +274,7 @@ Plex answers many requests without checking the token, so a token can only be pr
 - It waits until a folder has had no change for `watch_settle` seconds (`PLYRIX_WATCH_SETTLE`, default `10`). A folder that never goes quiet is queued after `watch_max_wait` seconds (`PLYRIX_WATCH_MAX_WAIT`, default `600`). `plyrix watch` refuses, with exit code 2, a `watch_settle` below 1 second (a `plyrix run` still takes 0 to turn the young-file check off) and a `watch_max_wait` shorter than `watch_settle`.
 - It queues the folder in the spool the Lidarr hook uses, then runs `plyrix drain` itself, one at a time. Lyric files appear within about a minute of an album settling.
 - It never writes in the library itself. The drain it starts does the writing, as it does for Lidarr.
+- The daily full run (`CRON_SCHEDULE`, default `@daily`, or the systemd timer) is the safety net, and it picks up anything the watcher missed.
 
 ### What counts as an arrival
 
@@ -295,7 +296,7 @@ With Plex configured, each drain refreshes Plex once, as described under [Plex a
 - While another plyrix run holds the state database, queued albums wait, with retries backing off to 5 minutes. An album queued in that time waits at most 30 seconds more.
 - A download that pauses for longer than `watch_settle` can be read while it is still partial. It is never left as a miss: when the file changes, the watcher queues its folder again, and a record of a partial file is replaced when the file changes and is read again.
 - An album whose files keep changing is retried `watch_settle` seconds after each drain at first. After three tries in a row that find it still changing, retries back off from 30 seconds to every 5 minutes. Its queue entry is kept until the files settle, a drain finishes an album, or a new album arrives.
-- Network filesystems (NFS, SMB, FUSE) may deliver no change events, so use the weekly run there.
+- Network filesystems (NFS, SMB, FUSE) may deliver no change events, so use the daily run there.
 - A `lidarr_path_map` entry whose FROM folder contains `music_root` would remap the watcher's paths too.
 
 ## Keeping LRCLIB current
@@ -528,7 +529,7 @@ Mount the same folder into Lidarr's container at `/plyrix-spool`, copy `lidarr-s
 
 If plyrix can't run at all, because it isn't on Lidarr's `PATH`, Docker is stopped, `COMPOSE_FILE` is unset or the image isn't built, either shim queues the import in `PLYRIX_LIDARR_SPOOL`, as `lidarr-spool.sh` does, and still exits 0. So set `PLYRIX_LIDARR_SPOOL` in Lidarr's environment to plyrix's spool folder, as the host sees it, which is `lidarr-spool` in `STATE_DIR` for the compose service, and let Lidarr's user write it. The compose shim doesn't pass it into the container. Without it, the shim says so on stderr, and the album waits for the next scheduled run. A Test still exits 1, so Lidarr shows the broken setup.
 
-Where Lidarr sees the library at another path than plyrix does, map it, for example `PLYRIX_LIDARR_PATH_MAP='["/music=/srv/music"]'`. Schedule `plyrix drain` as well, so an album the hook queued doesn't wait for the weekly run. With plyrix on the host, add it to cron:
+Where Lidarr sees the library at another path than plyrix does, map it, for example `PLYRIX_LIDARR_PATH_MAP='["/music=/srv/music"]'`. Schedule `plyrix drain` as well, so an album the hook queued doesn't wait for the daily run. With plyrix on the host, add it to cron:
 
 ```sh
 */5 * * * * plyrix drain

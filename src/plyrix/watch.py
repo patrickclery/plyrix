@@ -36,7 +36,7 @@ _RESTART_FIRST_SECONDS = 1.0
 _RESTART_LONGEST_SECONDS = 60.0
 # How long to wait between looks for a music_root that has gone.
 _ROOT_POLL_SECONDS = 2.0
-# CONTEXT [Backoff]: a drain that can't progress (LRCLIB down, the weekly run holding the lock)
+# CONTEXT [Backoff]: a drain that can't progress (LRCLIB down, the daily run holding the lock)
 # must not be restarted in a tight loop, so each stalled drain doubles the wait, up to the longest.
 # A new album must never wait behind a backoff for more than the first wait, so a new entry name
 # resets it; comparing queue sizes would mistake an arrival for a stall. An album whose file keeps
@@ -138,7 +138,7 @@ def inotify_batches(
             if "Unable to decode path" in str(error):
                 notice(
                     "plyrix: a file name that is not UTF-8 stopped the watch for a moment; "
-                    "restarting, and the next weekly run will cover anything missed"
+                    "restarting, and the next daily run will cover anything missed"
                 )
             else:
                 notice("plyrix: the watch stopped on an error; restarting")
@@ -207,7 +207,7 @@ def run(
                 except (spool.SpoolError, OSError):
                     warn(
                         "plyrix: lidarr_spool (PLYRIX_LIDARR_SPOOL) can't be written, so an "
-                        "album was not queued; the next weekly run will cover it"
+                        "album was not queued; the next daily run will cover it"
                     )
             if ticker is not None:
                 ticker.tick(now)

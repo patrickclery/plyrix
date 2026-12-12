@@ -11,7 +11,7 @@ from plyrix.domain import AUDIO_SUFFIXES
 # NAS thumbnail folders and recycle bins hold files with audio suffixes (RESEARCH Pattern 3).
 _IGNORED_NAMES = frozenset({b"@eaDir", b"#recycle"})
 # Hidden system folders, by name: a blanket dot rule would also drop real albums such as
-# "...And Justice for All" and ".5: The Gray Chapter", which only the weekly run would then cover.
+# "...And Justice for All" and ".5: The Gray Chapter", which only the daily run would then cover.
 # A hidden file is still skipped whatever its suffix, which covers plyrix's own temp names.
 _HIDDEN_FOLDERS = frozenset(
     {b".stfolder", b".stversions", b".AppleDouble", b".git", b".svn", b".thumbnails", b".sync"}
