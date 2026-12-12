@@ -38,7 +38,7 @@ RUN set -eu; \
     chmod 0755 /supercronic
 
 FROM python:3.14-slim-trixie@sha256:38252129834048ebaf378a26f982717f92dc6328708291e8638eb3d9c5940e58
-# tini is PID 1: plyrix installs no SIGTERM handler, and supercronic reaps only as PID 1.
+# tini is PID 1: it forwards signals to plyrix and reaps zombies, and supercronic reaps only as PID 1.
 RUN apt-get update \
  && apt-get -y upgrade \
  && apt-get install -y --no-install-recommends tini \
@@ -50,7 +50,7 @@ RUN mkdir -p /config /state \
 ENV PATH=/opt/plyrix/bin:$PATH \
     XDG_CONFIG_HOME=/config \
     XDG_STATE_HOME=/state \
-    CRON_SCHEDULE=@weekly
+    CRON_SCHEDULE=@daily
 COPY --chmod=0755 docker/entrypoint.sh /usr/local/bin/plyrix-entrypoint
 # No user-switching logic; compose's user: runs it as another uid.
 USER 1000:1000

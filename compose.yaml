@@ -15,7 +15,7 @@
 #   MUSIC_ROOT       the library's real absolute path, with no symlink in it (required)
 #   STATE_DIR        plyrix's state folder on the host, owned by CONTAINER_USER (required)
 #   CONTAINER_USER   uid:gid plyrix runs as (default 1000:1000)
-#   CRON_SCHEDULE    when cron mode runs (default @weekly)
+#   CRON_SCHEDULE    when cron mode runs (default @daily)
 #   DRAIN_SCHEDULE   when cron mode also runs `plyrix drain`, for albums the Lidarr hook queued
 #                    (default unset, so no drain)
 #   PLEX_TOKEN_FILE  the file holding the Plex token (default ./secrets/plyrix_plex_token)
@@ -65,7 +65,7 @@ services:
     environment:
       PLYRIX_LRCLIB_URL: http://lrclib:3300/api
       PLYRIX_MUSIC_ROOT: "${MUSIC_ROOT:?set MUSIC_ROOT to the library's real absolute path}"
-      CRON_SCHEDULE: "${CRON_SCHEDULE:-@weekly}"
+      CRON_SCHEDULE: "${CRON_SCHEDULE:-@daily}"
       DRAIN_SCHEDULE: "${DRAIN_SCHEDULE:-}"
     volumes:
       # The library at the same absolute path as on the host, so the paths plyrix records stay

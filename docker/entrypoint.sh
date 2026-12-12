@@ -3,12 +3,12 @@
 #
 # With arguments, it runs plyrix with them, so `docker compose run --rm plyrix doctor` works. With
 # none, it is cron mode: one crontab line runs `plyrix run`, then `plyrix plex-refresh`, on
-# CRON_SCHEDULE (default @weekly), under supercronic. The state database's lock keeps the two
+# CRON_SCHEDULE (default @daily), under supercronic. The state database's lock keeps the two
 # steps apart, and plex-refresh exits 0 when Plex isn't configured. ionice is best effort, as some
 # filesystems ignore IO priority and some sandboxes refuse it.
 #
 # With DRAIN_SCHEDULE set, cron mode also runs `plyrix drain` on that schedule, to empty the queue
-# the Lidarr shim fills. drain exits 0 with nothing queued, and while the weekly run holds the
+# the Lidarr shim fills. drain exits 0 with nothing queued, and while the daily run holds the
 # state database.
 set -eu
 
@@ -16,7 +16,7 @@ if [ "$#" -gt 0 ]; then
   exec plyrix "$@"
 fi
 
-schedule=${CRON_SCHEDULE:-@weekly}
+schedule=${CRON_SCHEDULE:-@daily}
 drain=${DRAIN_SCHEDULE:-}
 crontab=${CRONTAB_FILE:-/tmp/plyrix.crontab}
 

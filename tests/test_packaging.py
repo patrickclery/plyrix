@@ -578,6 +578,15 @@ def test_systemd_examples_chain_the_refresh() -> None:
     assert "Persistent=true" in timer
 
 
+def test_the_timer_example_runs_daily() -> None:
+    timer = unit_lines("plyrix.timer")
+
+    assert [line for line in timer if line.startswith("OnCalendar=")] == [
+        "OnCalendar=*-*-* 03:00:00"
+    ]
+    assert "Persistent=true" in timer
+
+
 def test_the_update_service_runs_the_host_script() -> None:
     service = unit_lines("plyrix-lrclib-update.service")
 
@@ -747,7 +756,7 @@ def test_the_venv_lives_where_it_runs() -> None:
     assert env["PATH"].split(":")[0] == "/opt/plyrix/bin"
     assert env["XDG_CONFIG_HOME"] == "/config"
     assert env["XDG_STATE_HOME"] == "/state"
-    assert env["CRON_SCHEDULE"] == "@weekly"
+    assert env["CRON_SCHEDULE"] == "@daily"
     assert ("COPY", "--from=build /opt/plyrix /opt/plyrix") in runtime
 
 
@@ -807,7 +816,7 @@ def test_entrypoint_with_none_starts_cron_mode(tmp_path: Path) -> None:
     crontab = tmp_path / "crontab"
 
     assert proc.returncode == 0, proc.stderr
-    assert crontab.read_text(encoding="utf-8") == f"@weekly {CRON_LINE}\n"
+    assert crontab.read_text(encoding="utf-8") == f"@daily {CRON_LINE}\n"
     assert logged(tmp_path, "supercronic") == [f"-test {crontab}", str(crontab)]
     assert logged(tmp_path, "plyrix") == []
 
@@ -910,7 +919,7 @@ def test_plyrix_reaches_lrclib_and_takes_the_token_as_a_secret() -> None:
 
     assert env["PLYRIX_LRCLIB_URL"] == "http://lrclib:3300/api"
     assert env["PLYRIX_MUSIC_ROOT"].startswith("${MUSIC_ROOT:?")
-    assert env["CRON_SCHEDULE"] == "${CRON_SCHEDULE:-@weekly}"
+    assert env["CRON_SCHEDULE"] == "${CRON_SCHEDULE:-@daily}"
     # So the compose route of the Lidarr hook can drain its queue in cron mode.
     assert env["DRAIN_SCHEDULE"] == "${DRAIN_SCHEDULE:-}"
     assert not [name for name in env if "TOKEN" in name.upper()]
@@ -971,19 +980,19 @@ def test_entrypoint_adds_a_drain_line_on_drain_schedule(tmp_path: Path) -> None:
 
     assert proc.returncode == 0, proc.stderr
     assert (tmp_path / "crontab").read_text(encoding="utf-8").splitlines() == [
-        f"@weekly {CRON_LINE}",
+        f"@daily {CRON_LINE}",
         f"*/5 * * * * {DRAIN_LINE}",
     ]
 
 
 @pytest.mark.parametrize("env", [{}, {"DRAIN_SCHEDULE": ""}])
-def test_entrypoint_without_a_drain_schedule_has_only_the_weekly_line(
+def test_entrypoint_without_a_drain_schedule_has_only_the_daily_line(
     tmp_path: Path, env: dict[str, str]
 ) -> None:
     proc = run_entrypoint(tmp_path, env=env)
 
     assert proc.returncode == 0, proc.stderr
-    assert (tmp_path / "crontab").read_text(encoding="utf-8") == f"@weekly {CRON_LINE}\n"
+    assert (tmp_path / "crontab").read_text(encoding="utf-8") == f"@daily {CRON_LINE}\n"
 
 
 @pytest.mark.parametrize("schedule", ["*/5 * * * *\n* * * * * id", "*/5 * * * *\r* * * * * id"])
