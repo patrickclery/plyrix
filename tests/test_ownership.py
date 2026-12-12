@@ -126,6 +126,31 @@ def test_a_refused_chown_still_writes_and_is_counted(
     assert temps_in(lib / "Album") == []
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root may chown, and the as-root test covers it")
+def test_a_name_taken_during_publish_counts_no_owner_mismatch(
+    tmp_path: Path, stub_lrclib: StubLrclib, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lib = tmp_path / "lib"
+    audio = copy_track(lib)
+    foreign = audio.with_suffix(".lrc")
+    unmatchable(monkeypatch)
+    real = sidecars._match_attributes
+
+    def take_the_name(descriptor: int, found: os.stat_result, log: sidecars.PublishLog) -> None:
+        real(descriptor, found, log)
+        foreign.write_bytes(b"another writer's lyrics\n")
+
+    monkeypatch.setattr(sidecars, "_match_attributes", take_the_name)
+
+    counts = pipeline.run(settings_for(tmp_path, stub_lrclib, monkeypatch), os.fsencode(lib))
+
+    assert counts.owner_not_matched == 0
+    assert counts.blocked_foreign == 1
+    assert counts.written_lrc == 0
+    assert foreign.read_bytes() == b"another writer's lyrics\n"
+    assert temps_in(lib / "Album") == []
+
+
 @pytest.mark.parametrize("code", [errno.EPERM, errno.ENOSYS, errno.EOPNOTSUPP])
 def test_a_refused_chmod_still_writes_and_is_counted_once(
     code: int, tmp_path: Path, stub_lrclib: StubLrclib, monkeypatch: pytest.MonkeyPatch

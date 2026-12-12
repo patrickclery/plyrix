@@ -1250,10 +1250,10 @@ def _sidecar_state(job: _Job, track: Track, kind: Kind) -> SidecarState:
 class _LedgerLog(sidecars.PublishLog):
     """Keep one sidecar's ledger row true as its publish goes on."""
 
-    def __init__(self, conn: db.Connection, path: bytes, counts: Counts) -> None:
+    def __init__(self, conn: db.Connection, path: bytes) -> None:
         self._conn = conn
         self._path = path
-        self._counts = counts
+        self.owner_unmatched = False
 
     def temp_chosen(self, temp: bytes) -> None:
         db.add_temp(self._conn, temp)
@@ -1268,7 +1268,7 @@ class _LedgerLog(sidecars.PublishLog):
         db.clear_claiming(self._conn, self._path)
 
     def owner_not_matched(self) -> None:
-        self._counts.owner_not_matched += 1
+        self.owner_unmatched = True
 
 
 def _publish(job: _Job, track: Track, kind: Kind, data: bytes, lrclib_id: int | None) -> str:
@@ -1326,12 +1326,17 @@ def _write_sidecar(
     db.add_intent(
         conn, path, kind, digest, len(data), job.run_id, lrclib_id, job.dump_id, replacing
     )
+    log = _LedgerLog(conn, path)
     try:
-        result = write(_LedgerLog(conn, path, job.counts))
+        result = write(log)
     except OSError:
         # The sidecar may be complete by now, so the row stays for the next run's recover().
         return "write_failed"
     if result is sidecars.Result.WRITTEN:
+        # The temp's owner is matched before the link, and a name taken by another writer
+        # publishes nothing, so only a published file may count a mismatch (02-REVIEW IN-02).
+        if log.owner_unmatched:
+            job.counts.owner_not_matched += 1
         written = sidecars.file_stat(track, kind)
         # A different size means another writer got there, so its mtime says nothing about these.
         mtime_ns = written[1] if written is not None and written[0] == len(data) else None
