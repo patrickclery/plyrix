@@ -562,6 +562,39 @@ def test_an_attribute_change_over_20_albums_queues_nothing(
     assert [event.artist_path for event in queued] == [str(track.resolve().parent)]
 
 
+def test_a_chmod_over_more_than_200_album_folders_keeps_the_queue_bounded_and_the_watcher_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, inotify_works: None
+) -> None:
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    spool_dir = tmp_path / "spool"
+    for n in range(210):
+        album = lib / f"Artist {n:03d}" / "Album"
+        album.mkdir(parents=True)
+        (album / "01.flac").write_bytes(b"")
+    age(lib)
+    monkeypatch.setattr(watch, "_STORM_QUIET_SECONDS", 2.0)
+    problems: list[str] = []
+    with watch_spool(
+        lib,
+        spool_dir,
+        settle=0.5,
+        max_wait=5.0,
+        problems=problems,
+        tolerate="more than 200 folders",
+    ) as collect:
+        for base, folders, files in os.walk(lib):
+            for name in (*folders, *files):
+                os.chmod(os.path.join(base, name), 0o750 if name in folders else 0o640)
+        assert collect() == []
+        time.sleep(4)
+        assert collect() == []
+        assert len([line for line in problems if "more than 200 folders" in line]) == 1
+        track = copy_track(lib, "New/Album", "01.flac")
+        queued = collect()
+    assert [event.artist_path for event in queued] == [str(track.resolve().parent)]
+
+
 def test_a_folder_that_never_goes_quiet_is_queued_after_max_wait(
     tmp_path: Path, inotify_works: None
 ) -> None:

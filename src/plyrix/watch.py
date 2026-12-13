@@ -81,6 +81,9 @@ _CHANGE_SKEW_SECONDS = 5.0
 # then. A second keeps a 2-second mtime plus watchfiles' 250 ms of batching inside the 5-second
 # margin, and judging from the earlier time errs toward queuing (at worst a no-op drain).
 _BUSY_SECONDS = 1.0
+# CONTEXT [Storm]: the breaker closes after this many seconds with no events. RESEARCH A8 [ASSUMED]:
+# the 200 folders and 10 minutes are CONTEXT's, this quiet time is not.
+_STORM_QUIET_SECONDS = 60.0
 # The modes in which the folder scan runs beside inotify.
 _SCANNING_MODES = ("poll", "degraded")
 # CONTEXT [Mounts]: the one line said when the watch can't hold the library, at start or later.
@@ -88,6 +91,11 @@ _LIMIT_LINE = (
     "plyrix: the inotify watch limit (fs.inotify.max_user_watches) is too low for this library, "
     "so the watcher only scans its folders, every watch_poll_interval "
     "(PLYRIX_WATCH_POLL_INTERVAL) seconds; raise the limit and restart it to use file events"
+)
+_STORM_LINE = (
+    "plyrix: more than 200 folders changed within 10 minutes (a bulk chown or chmod?), so the "
+    "watcher stops queuing them one by one; once changes stop it scans folder times for what "
+    "really arrived"
 )
 _FIRST_START = (
     "plyrix: this is the first watch here, so nothing added before now is queued; "
@@ -162,6 +170,8 @@ class Status:
     # Everything that changed before this was seen by a watch or a completed scan.
     covered_until: float | None = None
     caught_up: bool = True
+    # "open" while the storm breaker is dropping folders instead of queuing them.
+    breaker: str = "closed"
     # Where the pending scan starts from, or None when none is pending.
     scan_from: float | None = None
     wall: Callable[[], float] = field(default=time.time, repr=False, compare=False)
@@ -255,6 +265,7 @@ class Heartbeat:
             watch_missed=status.watch_missed,
             covered_until=status.covered_until,
             caught_up=status.caught_up,
+            breaker=status.breaker,
         )
         try:
             report.write(self._path, health.payload(snapshot), parents=True)
@@ -428,6 +439,8 @@ def run(
     chmod, chown or touch -a over any number of albums queues none of them.
     """
     settler = settle.Settler(options.settle, options.max_wait)
+    breaker = settle.Breaker(quiet=_STORM_QUIET_SECONDS)
+    said = False
     # Folders to run whole, with no track list: a tree past the arrivals cap.
     trees: set[bytes] = set()
     poll = _Poll()
@@ -452,30 +465,49 @@ def run(
             if options.verbose and not announced:
                 announced = True
                 say("plyrix: watching music_root (PLYRIX_MUSIC_ROOT)")
-            for event in batch:
-                for arrival in arrivals.classify(options.root, event.path, options.excludes):
-                    settler.changed(arrival.folder, now)
-                    floors.setdefault(arrival.folder, floor)
-                    if event.kind in (_ADDED, _DELETED):
-                        really.add(arrival.folder)
-                    if arrival.tree:
-                        trees.add(arrival.folder)
-            if status is not None and status.scan_from is not None and not stop.is_set():
-                for arrival in _catch_up(options, status, stop, clock, tickers):
-                    settler.changed(arrival.folder, clock())
-                    floors.setdefault(arrival.folder, floor)
-                    really.add(arrival.folder)
-                    if arrival.tree:
-                        trees.add(arrival.folder)
             polling = status is not None and status.mode in _SCANNING_MODES
-            if status is not None and polling and poll.due(now, options.poll_interval):
-                for arrival in _poll_scan(options, status, poll, stop, clock, tickers, now):
-                    settler.changed(arrival.folder, now)
-                    floors.setdefault(arrival.folder, floor)
-                    really.add(arrival.folder)
-                    if arrival.tree:
-                        trees.add(arrival.folder)
-            for folder in settler.due(now):
+            if breaker.is_open:
+                # A storm: events are not walked, and only the quiet time matters.
+                if batch:
+                    breaker.activity(now)
+            else:
+                for event in batch:
+                    for arrival in arrivals.classify(options.root, event.path, options.excludes):
+                        settler.changed(arrival.folder, now)
+                        floors.setdefault(arrival.folder, floor)
+                        if event.kind in (_ADDED, _DELETED):
+                            really.add(arrival.folder)
+                        if arrival.tree:
+                            trees.add(arrival.folder)
+                if status is not None and status.scan_from is not None and not stop.is_set():
+                    for arrival in _catch_up(options, status, stop, clock, tickers):
+                        settler.changed(arrival.folder, clock())
+                        floors.setdefault(arrival.folder, floor)
+                        really.add(arrival.folder)
+                        if arrival.tree:
+                            trees.add(arrival.folder)
+                if status is not None and polling and poll.due(now, options.poll_interval):
+                    for arrival in _poll_scan(options, status, poll, stop, clock, tickers, now):
+                        settler.changed(arrival.folder, now)
+                        floors.setdefault(arrival.folder, floor)
+                        really.add(arrival.folder)
+                        if arrival.tree:
+                            trees.add(arrival.folder)
+            due = settler.due(now)
+            # The breaker counts every settled folder before the storm rule stats any of them.
+            if breaker.settled(len(due), now):
+                for folder in due:
+                    poll.settled(folder)
+                    floors.pop(folder, None)
+                    really.discard(folder)
+                    trees.discard(folder)
+                due = []
+                if not said:
+                    said = True
+                    warn(_STORM_LINE)
+                if status is not None:
+                    status.breaker = "open"
+            for folder in due:
                 poll.settled(folder)
                 first = floors.pop(folder, None)
                 counts = folder in really
@@ -498,6 +530,17 @@ def run(
                         "plyrix: lidarr_spool (PLYRIX_LIDARR_SPOOL) can't be written, so an "
                         "album was not queued; the next daily run will cover it"
                     )
+            began = breaker.recovered(now)
+            if began is not None:
+                said = False
+                if status is not None:
+                    status.breaker = "closed"
+                for arrival in _storm_scan(options, status, began, now, wall, stop, clock, tickers):
+                    settler.changed(arrival.folder, clock())
+                    floors.setdefault(arrival.folder, wall())
+                    really.add(arrival.folder)
+                    if arrival.tree:
+                        trees.add(arrival.folder)
             for ticker in tickers:
                 ticker.tick(now)
             asked = wall()
@@ -505,6 +548,39 @@ def run(
                 break
     finally:
         _shut_down(tickers)
+
+
+def _storm_scan(
+    options: Options,
+    status: Status | None,
+    began: float,
+    now: float,
+    wall: Callable[[], float],
+    stop: threading.Event,
+    clock: Callable[[], float],
+    tickers: Sequence[Ticker],
+) -> list[arrivals.Arrival]:
+    """Scan folder times from the storm's start, once the storm is over, and return what to settle.
+
+    chown and chmod move ctime, not folder mtime, so only folders that gained or lost entries are
+    found; more than 200 of them become one tree arrival. As with the catch-up scan, coverage moves
+    only when the scan walked the whole tree.
+    """
+    scan_start = wall()
+    since = scan_start - (now - began) - max(_SKEW_SECONDS, options.max_wait)
+
+    def progress() -> None:
+        for ticker in tickers:
+            ticker.tick(clock())
+
+    scan = arrivals.changed_dirs(
+        options.root, since, options.excludes, stop=stop.is_set, progress=progress
+    )
+    if not scan.complete:
+        return []
+    if status is not None:
+        status.cover(since, scan_start)
+    return arrivals.capped(options.root, scan.folders)
 
 
 def _catch_up(

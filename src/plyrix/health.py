@@ -16,6 +16,7 @@ MAX_BYTES = 64 * 1024
 # Under 2 minutes is healthy (CONTEXT [Health]): four missed 30-second heartbeats.
 STALE_SECONDS = 120.0
 MODES = ("inotify", "poll", "degraded")
+BREAKERS = ("closed", "open")
 
 NO_FILE = "unhealthy (no readable health file; is plyrix watch running?)"
 
@@ -46,6 +47,8 @@ class Snapshot:
     watch_missed: int = 0
     covered_until: float | None = None
     caught_up: bool = True
+    # "open" while a storm of changed folders has the watcher pausing per-folder queuing.
+    breaker: str = "closed"
 
 
 def payload(snapshot: Snapshot) -> dict[str, object]:
@@ -74,6 +77,7 @@ def payload(snapshot: Snapshot) -> dict[str, object]:
         "watch_missed": snapshot.watch_missed,
         "covered_until": snapshot.covered_until,
         "caught_up": snapshot.caught_up,
+        "breaker": snapshot.breaker,
     }
 
 
@@ -117,6 +121,11 @@ def _snapshot(loaded: object) -> Snapshot:
         caught_up = True
     if not isinstance(caught_up, bool):
         raise _Untrusted
+    breaker = loaded.get("breaker", "closed")
+    if breaker is None:
+        breaker = "closed"
+    if not isinstance(breaker, str) or breaker not in BREAKERS:
+        raise _Untrusted
     drain = loaded.get("last_drain")
     return Snapshot(
         heartbeat=_time(loaded, "heartbeat"),
@@ -130,6 +139,7 @@ def _snapshot(loaded: object) -> Snapshot:
         watch_missed=_count(loaded, "watch_missed"),
         covered_until=_optional_time(loaded, "covered_until"),
         caught_up=caught_up,
+        breaker=breaker,
     )
 
 
