@@ -925,8 +925,21 @@ WATCH_ALLOWS = [
     Op("popen_inside_spawning", SPAWNING_POPEN, changes=False),
     Op("read_audio", 'assert open(audio, "rb").read(4) == b"fLaC"', changes=False),
 ]
+OTHER_POPEN = 'subprocess.Popen(["/bin/true"]).wait()'
+OTHER_POSIX_SPAWN = 'os.posix_spawn("/bin/true", ["true"], {})'
 WATCH_REFUSES = [
     Op("popen_outside_spawning", POPEN, changes=False),
+    Op(
+        "popen_other_program_inside_spawning",
+        f"with guard.spawning():\n    {OTHER_POPEN}",
+        changes=False,
+    ),
+    Op("posix_spawn_outside_spawning", OTHER_POSIX_SPAWN, changes=False),
+    Op(
+        "posix_spawn_other_program_inside_spawning",
+        f"with guard.spawning():\n    {OTHER_POSIX_SPAWN}",
+        changes=False,
+    ),
     Op("os_system", 'os.system("true")', changes=False),
     Op(
         "os_fork",
@@ -970,6 +983,24 @@ def test_watch_mode_still_refuses_every_other_spawn_and_every_write(
 @pytest.mark.parametrize("mode", ["guarded", "read_only"])
 def test_a_popen_trips_unless_the_mode_is_watch(lib: Path, outside: Path, mode: str) -> None:
     # allow_spawn is off by default, so only `plyrix watch` may start its child.
-    proc = run_child(child_script(Op("popen", POPEN, changes=False)), mode, lib, outside)
+    for action in (POPEN, SPAWNING_POPEN):
+        proc = run_child(child_script(Op("popen", action, changes=False)), mode, lib, outside)
+
+        assert proc.returncode == TRIPPED, proc.stderr
+
+
+def test_spawning_resets_the_flag_after_an_error(lib: Path, outside: Path) -> None:
+    action = f"""
+try:
+    with guard.spawning():
+        raise ValueError("inside the block")
+except ValueError:
+    pass
+{POPEN}
+"""
+
+    proc = run_child(
+        child_script(Op("popen_after_error", action, changes=False)), "watch", lib, outside
+    )
 
     assert proc.returncode == TRIPPED, proc.stderr
