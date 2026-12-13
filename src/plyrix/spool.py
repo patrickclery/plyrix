@@ -84,12 +84,12 @@ def entries(directory: Path) -> list[Path]:
     return [directory / name for name in sorted(names)]
 
 
-def read(path: Path) -> dict[str, str]:
-    """Return a file's fields, strictly. Raises SpoolError, or FileNotFoundError when it's gone.
+def read_capped(path: Path, limit: int) -> bytes:
+    """Return a file's bytes, at most limit of them. Raises SpoolError, or OSError.
 
-    Lidarr's uid can write the spool, so the file can change after entries listed it. It is
-    opened without following a symlink, must be a regular file, and is read only up to the cap,
-    so a link to /dev/zero or a FIFO can't make the drain read without end or wait.
+    The file is opened without following a symlink, must be a regular file, and is read only up to
+    the limit, so a link to /dev/zero or a FIFO can't make a reader read without end or wait.
+    Raises SpoolError past the limit.
     """
     try:
         # Read-only flags; tests/test_boundaries.py allows this call with _READ_FLAGS and no other.
@@ -101,11 +101,20 @@ def read(path: Path) -> dict[str, str]:
     try:
         if not stat.S_ISREG(os.fstat(descriptor).st_mode):
             raise SpoolError("a spool file isn't a regular file")
-        data = _read_at_most(descriptor, MAX_BYTES + 1)
+        data = _read_at_most(descriptor, limit + 1)
     finally:
         os.close(descriptor)
-    if len(data) > MAX_BYTES:
+    if len(data) > limit:
         raise SpoolError("a spool file is larger than any event")
+    return data
+
+
+def read(path: Path) -> dict[str, str]:
+    """Return a file's fields, strictly. Raises SpoolError, or FileNotFoundError when it's gone.
+
+    Lidarr's uid can write the spool, so the file can change after entries listed it.
+    """
+    data = read_capped(path, MAX_BYTES)
     records = data.split(_RECORD_END)
     if records[-1] != b"":
         raise SpoolError("a spool file doesn't end with a complete record")

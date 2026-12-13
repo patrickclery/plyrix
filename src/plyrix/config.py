@@ -373,6 +373,14 @@ class Settings(BaseSettings):
         return cls(**overrides, music_root=Path(path)), True  # type: ignore[arg-type]
 
 
+def watch_health_file(settings: Settings) -> Path:
+    """Return the watcher's health file, beside the state database.
+
+    The watcher writes it, and plyrix health and doctor read it.
+    """
+    return settings.state_db.parent / "watch-health.json"
+
+
 def contain(settings: Settings, paths: Sequence[str | bytes]) -> tuple[list[bytes], list[bytes]]:
     """Split paths into those inside music_root and those refused, raising nothing.
 

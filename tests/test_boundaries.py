@@ -295,12 +295,13 @@ _TAGS_MODULE = "plyrix.tags"
 # and listed here. That covers the many back doors a list of banned names can't keep up with,
 # such as posix, _io, importlib, multiprocessing and logging. A module not listed may import none.
 STDLIB_ALLOWED = {
-    "plyrix.cli": {"dataclasses", "os", "pathlib", "typing"},
+    "plyrix.cli": {"dataclasses", "os", "pathlib", "time", "typing"},
     "plyrix.config": {"collections", "os", "pathlib", "re", "sys", "tomllib", "typing"},
     "plyrix.dbupdate": {"dataclasses", "datetime", "os", "urllib"},
     "plyrix.doctor": {"dataclasses", "enum", "os", "pathlib", "re"},
     "plyrix.domain": {"collections", "dataclasses", "enum", "hashlib", "json"},
     "plyrix.dumps": {"dataclasses", "datetime", "json", "zlib"},
+    "plyrix.health": {"collections", "dataclasses", "json", "math"},
     "plyrix.guard": {"collections", "os", "re", "sys", "typing", "urllib"},
     "plyrix.hook": {"collections", "dataclasses", "enum", "os", "pathlib", "time"},
     "plyrix.lidarr": {"collections", "dataclasses", "os"},
@@ -937,6 +938,7 @@ def test_import_contracts() -> None:
             "the watcher only queues; it never reaches the writer, the ledger, Plex or the hook",
         ),
         ("settle", "import os", "domain does no I/O"),
+        ("health", "import os", "domain does no I/O"),
         ("walker", "import watchfiles", "watchfiles only in watch"),
     ],
 )

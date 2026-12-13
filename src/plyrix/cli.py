@@ -2,6 +2,7 @@
 
 import dataclasses
 import os
+import time
 from pathlib import Path
 from typing import Annotated, NoReturn
 
@@ -13,6 +14,7 @@ from plyrix import (
     dbupdate,
     doctor,
     guard,
+    health,
     hook,
     lidarr,
     pipeline,
@@ -621,6 +623,33 @@ def watch_command(
     except guard.GuardViolation as violation:
         _stop(f"{TRIPPED}{violation}", EXIT_TRIPPED)
     _stop_if_tripped()
+
+
+@app.command("health")
+def health_command(
+    config_file: Annotated[
+        Path | None, typer.Option("--config", help="TOML config file to read.")
+    ] = None,
+) -> None:
+    """Say whether plyrix watch is running and hearing changes; exit 0 when it is, 1 when not."""
+    # Docker reserves exit 2 in a healthcheck, so every failure here is 1 and the output is one
+    # line, which is why unknown settings are not warned about.
+    try:
+        settings, _ = config.Settings.load(None, {}, config_file)
+    except config.ConfigError as error:
+        typer.echo(f"unhealthy ({error.message})")
+        raise typer.Exit(1) from None
+    guard.install([settings.music_root], read_only=True)
+    snapshot = None
+    try:
+        data = spool.read_capped(config.watch_health_file(settings), health.MAX_BYTES)
+    except (OSError, spool.SpoolError):
+        pass
+    else:
+        snapshot = health.parse(data)
+    healthy, line = health.judge(snapshot, time.time())
+    typer.echo(line)
+    raise typer.Exit(0 if healthy else 1)
 
 
 NO_LIVE_DUMP = (
