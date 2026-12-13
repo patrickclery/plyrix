@@ -343,3 +343,22 @@ def test_a_toml_switch_is_not_a_budget(tmp_path: Path, monkeypatch: pytest.Monke
         load(tmp_path, monkeypatch)
 
     assert "lidarr_budget (PLYRIX_LIDARR_BUDGET)" in caught.value.message
+
+
+def test_read_capped_refuses_a_symlink_a_fifo_and_a_file_past_the_limit(tmp_path: Path) -> None:
+    real = tmp_path / "real"
+    real.write_bytes(b"abcd")
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    fifo = tmp_path / "fifo"
+    os.mkfifo(fifo)
+
+    assert spool.read_capped(real, 4) == b"abcd"
+    with pytest.raises(spool.SpoolError, match="larger"):
+        spool.read_capped(real, 3)
+    with pytest.raises(spool.SpoolError, match="symlink"):
+        spool.read_capped(link, 4)
+    with pytest.raises(spool.SpoolError, match="regular"):
+        spool.read_capped(fifo, 4)
+    with pytest.raises(FileNotFoundError):
+        spool.read_capped(tmp_path / "missing", 4)

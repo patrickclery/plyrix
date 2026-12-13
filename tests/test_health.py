@@ -1,10 +1,19 @@
 """plyrix health: the one-line verdict on the watcher's health file, and its 0 or 1 exit."""
 
+import json
+import math
+import os
+import re
 import time
 from pathlib import Path
 
-from conftest import RunCli, state_db_path
+import pytest
+
+from conftest import CANARY, RunCli, state_db_path
 from plyrix import health, report
+
+README = Path(__file__).parent.parent / "README.md"
+NOW = 1_000_000.0
 
 
 def _env(tmp_path: Path) -> dict[str, str]:
@@ -45,3 +54,169 @@ def test_plyrix_health_judges_the_file_beside_the_state_database(
     assert len(lines) == 1
     assert lines[0].endswith("(heartbeat is stale)")
     assert result.stderr == b""
+
+
+def _snapshot(age: float, **fields: object) -> health.Snapshot:
+    return health.Snapshot(
+        heartbeat=NOW - age,
+        started_at=NOW - 1000,
+        mode=str(fields.pop("mode", "inotify")),
+        **fields,  # type: ignore[arg-type]
+    )
+
+
+def test_a_fresh_heartbeat_is_healthy_and_names_the_mode() -> None:
+    assert health.judge(_snapshot(12.7, mode="poll"), NOW) == (
+        True,
+        "ok mode=poll heartbeat=12s queue=0 watch_missed=0",
+    )
+
+
+def test_the_heartbeat_is_stale_at_exactly_120_seconds() -> None:
+    assert health.judge(_snapshot(119.9), NOW) == (
+        True,
+        "ok mode=inotify heartbeat=119s queue=0 watch_missed=0",
+    )
+    stale = (
+        False,
+        "unhealthy mode=inotify heartbeat=120s queue=0 watch_missed=0 (heartbeat is stale)",
+    )
+    assert health.judge(_snapshot(120.0), NOW) == stale
+    assert health.judge(_snapshot(120.1), NOW) == stale
+
+
+def test_a_heartbeat_from_the_future_counts_as_fresh() -> None:
+    assert health.judge(_snapshot(-50.0), NOW) == (
+        True,
+        "ok mode=inotify heartbeat=0s queue=0 watch_missed=0",
+    )
+
+
+def test_a_stopped_watcher_is_unhealthy() -> None:
+    healthy, line = health.judge(_snapshot(1.0, stopped=True, queue_depth=3), NOW)
+
+    assert not healthy
+    assert (
+        line == "unhealthy mode=inotify heartbeat=1s queue=3 watch_missed=0 (the watcher stopped)"
+    )
+
+
+def _valid() -> dict[str, object]:
+    return health.payload(_snapshot(5.0))
+
+
+def _with(**changes: object) -> bytes:
+    return json.dumps({**_valid(), **changes}).encode()
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        b"\xff\xfe not utf-8",
+        b"not json",
+        b"[]",
+        _with(health_version=2),
+        _with(health_version=True),
+        _with(mode="telepathy"),
+        _with(heartbeat="now"),
+        _with(heartbeat=True),
+        b'{"health_version": 1, "mode": "poll", "started_at": 1, "heartbeat": NaN}',
+        b'{"health_version": 1, "mode": "poll", "started_at": 1, "heartbeat": 1e999}',
+        _with(queue_depth=-1),
+        _with(queue_depth=True),
+        _with(watch_missed=1.5),
+        _with(stopped="yes"),
+        _with(last_drain={"at": 1.0, "exit": 0, "drained": 1, "written": 1}),
+        _with(last_drain=[]),
+    ],
+)
+def test_parse_refuses_what_it_cannot_trust(data: bytes) -> None:
+    assert health.parse(data) is None
+
+
+def test_parse_ignores_unknown_keys_and_defaults_absent_ones() -> None:
+    data = json.dumps(
+        {"health_version": 1, "heartbeat": 5, "started_at": 1.5, "mode": "degraded", "extra": [1]}
+    ).encode()
+
+    assert health.parse(data) == health.Snapshot(heartbeat=5.0, started_at=1.5, mode="degraded")
+
+
+def test_the_payload_round_trips_through_parse() -> None:
+    snapshot = health.Snapshot(
+        heartbeat=10.5,
+        started_at=2.0,
+        mode="poll",
+        stopped=True,
+        last_event=9.0,
+        queue_depth=4,
+        oldest_entry_age=7.5,
+        last_drain=health.Drain(at=8.0, exit=75, drained=2, written=3, waiting=1),
+        watch_missed=6,
+    )
+
+    assert health.parse(json.dumps(health.payload(snapshot)).encode()) == snapshot
+    assert not math.isnan(snapshot.heartbeat)
+
+
+def test_health_exits_1_with_one_line_when_no_watcher_has_run(
+    tmp_path: Path, run_cli: RunCli
+) -> None:
+    result = run_cli(["health"], _env(tmp_path))
+
+    assert result.returncode == 1
+    assert result.stdout.decode().splitlines() == [health.NO_FILE]
+
+
+def test_health_exits_1_not_2_when_settings_do_not_load(run_cli: RunCli) -> None:
+    result = run_cli(["health"])
+
+    assert result.returncode == 1
+    lines = result.stdout.decode().splitlines()
+    assert len(lines) == 1
+    assert lines[0].startswith("unhealthy (")
+
+
+@pytest.mark.parametrize("hostile", ["too_large", "symlink", "fifo"])
+def test_health_exits_1_for_a_file_too_large_a_symlink_or_a_fifo(
+    tmp_path: Path, run_cli: RunCli, hostile: str
+) -> None:
+    folder = state_db_path(tmp_path).parent
+    folder.mkdir(parents=True)
+    target = folder / "watch-health.json"
+    if hostile == "too_large":
+        valid = json.dumps(_valid()).encode()
+        target.write_bytes(valid + b" " * (health.MAX_BYTES + 1 - len(valid)))
+    elif hostile == "symlink":
+        real = tmp_path / "elsewhere.json"
+        real.write_text(json.dumps(health.payload(health.Snapshot(time.time(), 0.0, "poll"))))
+        target.symlink_to(real)
+    else:
+        os.mkfifo(target)
+
+    result = run_cli(["health"], _env(tmp_path))
+
+    assert result.returncode == 1
+    assert result.stdout.decode().splitlines() == [health.NO_FILE]
+
+
+def test_the_health_line_holds_no_path(tmp_path: Path, run_cli: RunCli) -> None:
+    library = tmp_path / CANARY
+    library.mkdir()
+    env = {**_env(tmp_path), "PLYRIX_MUSIC_ROOT": str(library)}
+    _plant(tmp_path, time.time())
+
+    result = run_cli(["health"], env)
+
+    assert result.returncode == 0
+    assert CANARY.encode() not in result.stdout + result.stderr
+    assert str(tmp_path).encode() not in result.stdout + result.stderr
+
+
+def test_readme_health_section_names_exactly_its_exit_codes() -> None:
+    readme = README.read_text(encoding="utf-8")
+    section = readme.split("### Health check\n", 1)[1].split("\n## ", 1)[0]
+    assert "plyrix health" in section
+    assert "watch-health.json" in section
+    codes = section.split("### Health exit codes", 1)[1].split("\n#", 1)[0]
+    assert set(re.findall(r"^\| (\d+) \|", codes, re.MULTILINE)) == {"0", "1"}

@@ -289,6 +289,25 @@ It is quiet. One line per drain that finished an album or wrote a lyric file say
 
 With Plex configured, each drain refreshes Plex once, as described under [Plex and the hook](#plex-and-the-hook).
 
+### Health check
+
+`plyrix health` reads the file the watcher rewrites about every 30 seconds, `watch-health.json` beside the state database, and prints one line such as `ok mode=inotify heartbeat=12s queue=0 watch_missed=0`.
+
+It is healthy when the heartbeat is under 2 minutes old and the watcher has not stopped. `mode` names how the watcher hears changes. An unhealthy line starts with `unhealthy` and ends with the reason in brackets. The file holds times and counts only, never a path, tag or lyric text, so the line is safe to keep in a log.
+
+```sh
+uv run plyrix health
+```
+
+### Health exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | The watcher wrote its heartbeat under 2 minutes ago and has not stopped. |
+| 1 | The watcher is not healthy, there is no health file, the file can't be read or isn't one plyrix wrote, or the settings do not load. |
+
+It never exits 2, which Docker reserves in a healthcheck.
+
 ### Limits
 
 - A file name that is not valid UTF-8 briefly stops the watch, so music landing in that moment waits for the next scheduled run.
