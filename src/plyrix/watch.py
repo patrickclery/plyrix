@@ -32,9 +32,12 @@ _STEP_MS = 50
 # A watch that died says so at most this often.
 _RESTART_NOTICE_SECONDS = 60.0
 # A restart walks the whole library to add its watches, so a watch that keeps dying waits this
-# long before the first restart, doubling up to the longest; a batch that arrives resets it.
+# long before the first restart, doubling up to the longest; a batch with changes in it resets it,
+# and so does a watch that has run this long since its first tick. A quiet tick right after a
+# restart proves nothing: the watch that keeps dying would never back off.
 _RESTART_FIRST_SECONDS = 1.0
 _RESTART_LONGEST_SECONDS = 60.0
+_RESTART_STABLE_SECONDS = 30.0
 # How long to wait between looks for a music_root that has gone.
 _ROOT_POLL_SECONDS = 2.0
 # CONTEXT [Backoff]: a drain that can't progress (LRCLIB down, the daily run holding the lock)
@@ -371,6 +374,7 @@ def inotify_batches(
             warn(message)
 
     while not stop.is_set():
+        up_since: float | None = None
         try:
             for changes in watch_fn(
                 os.fsdecode(root),
@@ -385,8 +389,12 @@ def inotify_batches(
                 stop_event=stop,
             ):
                 batch = sorted(Event(os.fsencode(path), _kind_of(kind)) for kind, path in changes)
-                delay = _RESTART_FIRST_SECONDS
-                failures = 0
+                now = clock()
+                if up_since is None:
+                    up_since = now
+                if batch or now - up_since >= _RESTART_STABLE_SECONDS:
+                    delay = _RESTART_FIRST_SECONDS
+                    failures = 0
                 yield batch
                 if any(_root_deleted(root, event) for event in batch):
                     # The watch of a deleted root stays silent for good, even once it is back.

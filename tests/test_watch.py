@@ -622,12 +622,52 @@ def test_a_dying_watch_restarts_after_a_doubling_wait_that_a_clean_batch_resets(
         yield set()
 
     def works_then_breaks() -> Iterator[set[tuple[object, str]]]:
-        yield set()
+        yield {(watchfiles.Change.added, os.fsdecode(root) + "/a.flac")}
         raise RuntimeError("error in underlying watcher")
 
     fake = Fake(stop, broken, broken, broken, works_then_breaks)
     list(watch.inotify_batches(root, stop, lambda line: None, watch_fn=fake))
     assert stop.timeouts == [1.0, 2.0, 4.0, 1.0]
+
+
+def test_a_quiet_tick_right_after_a_restart_does_not_reset_the_wait(tmp_path: Path) -> None:
+    stop = WaitingStop(None)
+    clock = Moving()
+
+    def ticks_then_breaks() -> Iterator[set[tuple[object, str]]]:
+        yield set()
+        raise RuntimeError("Unable to decode path")
+
+    fake = Fake(stop, *[ticks_then_breaks] * 4)
+    list(
+        watch.inotify_batches(
+            b(lib_of(tmp_path)), stop, lambda line: None, watch_fn=fake, clock=clock
+        )
+    )
+    assert stop.timeouts == [1.0, 2.0, 4.0, 8.0]
+
+
+def test_a_watch_that_has_run_for_a_while_resets_the_wait_on_a_quiet_tick(tmp_path: Path) -> None:
+    stop = WaitingStop(None)
+    clock = Moving()
+
+    def broken() -> Iterator[set[tuple[object, str]]]:
+        raise RuntimeError("error in underlying watcher")
+        yield set()
+
+    def long_quiet_then_breaks() -> Iterator[set[tuple[object, str]]]:
+        yield set()
+        clock.now += 31
+        yield set()
+        raise RuntimeError("error in underlying watcher")
+
+    fake = Fake(stop, broken, broken, long_quiet_then_breaks)
+    list(
+        watch.inotify_batches(
+            b(lib_of(tmp_path)), stop, lambda line: None, watch_fn=fake, clock=clock
+        )
+    )
+    assert stop.timeouts == [1.0, 2.0, 1.0]
 
 
 def test_the_wait_between_restarts_stops_doubling_at_a_minute(tmp_path: Path) -> None:
