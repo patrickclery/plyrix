@@ -1,6 +1,8 @@
 """Which folders a change queues, on temporary folders with no inotify."""
 
 import os
+import shutil
+import time
 from pathlib import Path
 
 import pytest
@@ -200,3 +202,208 @@ def test_a_path_outside_the_root_gives_nothing(tmp_path: Path) -> None:
     make(tmp_path, "lib2/01.flac", "lib/x.flac")
 
     assert arrivals.classify(os.fsencode(lib), os.fsencode(tmp_path / "lib2/01.flac")) == []
+
+
+def age(path: Path, seconds: float) -> None:
+    """Set the times of path and all it holds to a moment seconds ago, folders last."""
+    stamp = time.time() - seconds
+    for folder, _, names in os.walk(path, topdown=False):
+        for name in names:
+            os.utime(os.path.join(folder, name), (stamp, stamp), follow_symlinks=False)
+        os.utime(folder, (stamp, stamp))
+
+
+def scan(root: Path, since: float, excludes: tuple[str, ...] = ()) -> arrivals.Scan:
+    return arrivals.changed_dirs(os.fsencode(root), since, excludes)
+
+
+def after() -> float:
+    """Take the moment the scan counts from, then wait out the kernel's coarse clock."""
+    since = time.time()
+    time.sleep(0.1)
+    return since
+
+
+def test_changed_dirs_finds_a_folder_at_or_after_since_and_not_before(tmp_path: Path) -> None:
+    make(tmp_path, "Artist/At/01.flac", "Artist/Before/01.flac")
+    since = float(int(time.time()) - 1000)
+    os.utime(tmp_path / "Artist/At", (since, since))
+    os.utime(tmp_path / "Artist/Before", (since - 1, since - 1))
+    os.utime(tmp_path / "Artist", (since - 5000, since - 5000))
+    os.utime(tmp_path, (since - 5000, since - 5000))
+
+    found = scan(tmp_path, since)
+
+    assert found.complete
+    assert found.folders == (os.fsencode(tmp_path / "Artist/At"),)
+
+
+def test_changed_dirs_finds_an_album_moved_in_with_its_old_mtime(tmp_path: Path) -> None:
+    stage = tmp_path / "stage"
+    lib = tmp_path / "lib"
+    make(stage, "Album/Disc 1/01.flac", "Album/Disc 2/01.flac")
+    make(lib, "Artist/Other/01.flac")
+    age(stage, 1000)
+    age(lib, 1000)
+    since = after()
+
+    os.rename(stage / "Album", lib / "Artist" / "Album")
+
+    found = scan(lib, since)
+    assert found.complete
+    assert found.folders == (
+        os.fsencode(lib / "Artist/Album/Disc 1"),
+        os.fsencode(lib / "Artist/Album/Disc 2"),
+    )
+
+
+def test_a_bulk_chmod_finds_nothing(tmp_path: Path) -> None:
+    for number in range(3):
+        make(tmp_path, f"Artist/Album {number}/01.flac", f"Artist/Album {number}/02.flac")
+    age(tmp_path, 1000)
+    since = after()
+
+    for folder, names, files in os.walk(tmp_path):
+        for name in files:
+            os.chmod(os.path.join(folder, name), 0o640)
+        for name in names:
+            os.chmod(os.path.join(folder, name), 0o750)
+    os.chmod(tmp_path / "Artist", 0o750)
+
+    found = scan(tmp_path, since)
+    assert found.complete
+    assert found.folders == ()
+
+
+def test_changed_dirs_finds_an_album_copied_with_preserved_times_into_an_existing_artist(
+    tmp_path: Path,
+) -> None:
+    stage = tmp_path / "stage"
+    lib = tmp_path / "lib"
+    make(stage, "Album/01.flac", "Album/02.flac")
+    make(lib, "Artist/Existing/01.flac")
+    age(stage, 1000)
+    age(lib, 1000)
+    since = after()
+
+    shutil.copytree(stage / "Album", lib / "Artist" / "Album", copy_function=shutil.copy2)
+
+    found = scan(lib, since)
+    assert found.complete
+    assert found.folders == (os.fsencode(lib / "Artist/Album"),)
+
+
+def test_changed_dirs_misses_tracks_copied_with_preserved_times_into_an_existing_album(
+    tmp_path: Path,
+) -> None:
+    stage = tmp_path / "stage"
+    lib = tmp_path / "lib"
+    make(stage, "Album/02.flac", "Album/03.flac")
+    make(lib, "Artist/Album/01.flac")
+    age(stage, 1000)
+    age(lib, 1000)
+    since = after()
+
+    album = lib / "Artist" / "Album"
+    for track in sorted((stage / "Album").iterdir()):
+        shutil.copy2(track, album / track.name)
+    old = time.time() - 1000
+    os.utime(album, (old, old))
+
+    found = scan(lib, since)
+    assert found.complete
+    assert found.folders == ()
+
+
+def test_changed_dirs_skips_hidden_and_excluded_folders_and_excluded_audio(
+    tmp_path: Path,
+) -> None:
+    make(
+        tmp_path,
+        "Artist/Good/01.flac",
+        "@eaDir/Thumbs/01.flac",
+        ".Trash-1000/Gone/01.flac",
+        "Skipped/Album/01.flac",
+        "Artist/OnlyExcluded/01.skip.flac",
+    )
+    since = time.time() - 100
+
+    found = scan(tmp_path, since, ("Skipped", "*.skip.flac"))
+
+    assert found.complete
+    assert found.folders == (os.fsencode(tmp_path / "Artist/Good"),)
+
+
+def test_classify_and_holds_audio_skip_an_excluded_audio_file(tmp_path: Path) -> None:
+    make(tmp_path, "Artist/Album/01.skip.flac", "Artist/Other/01.flac")
+    root = os.fsencode(tmp_path)
+    album = os.fsencode(tmp_path / "Artist/Album")
+
+    assert folders(classify(tmp_path, "Artist/Album")) == [album]
+    assert arrivals.holds_audio(root, album)
+    assert classify(tmp_path, "Artist/Album", ("*.skip.flac",)) == []
+    assert not arrivals.holds_audio(root, album, ("*.skip.flac",))
+    assert folders(classify(tmp_path, "Artist", ("*.skip.flac",))) == [
+        os.fsencode(tmp_path / "Artist/Other")
+    ]
+
+
+def test_changed_dirs_does_not_follow_a_symlinked_folder(tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    make(outside, "Album/01.flac")
+    lib = tmp_path / "lib"
+    make(lib, "Real/01.flac")
+    (lib / "link").symlink_to(outside, target_is_directory=True)
+    (lib / "Real" / "inner").symlink_to(outside / "Album", target_is_directory=True)
+
+    found = scan(lib, time.time() - 100)
+
+    assert found.complete
+    assert found.folders == (os.fsencode(lib / "Real"),)
+
+
+def test_changed_dirs_stops_when_asked_and_says_it_is_incomplete(tmp_path: Path) -> None:
+    make(tmp_path, "A/01.flac")
+
+    found = arrivals.changed_dirs(os.fsencode(tmp_path), 0.0, stop=lambda: True)
+
+    assert not found.complete
+
+
+def test_changed_dirs_stops_at_a_step_once_asked(tmp_path: Path) -> None:
+    for number in range(450):
+        (tmp_path / f"d{number:03d}").mkdir()
+
+    calls: list[int] = []
+
+    found = arrivals.changed_dirs(
+        os.fsencode(tmp_path),
+        0.0,
+        stop=lambda: bool(calls),
+        progress=lambda: calls.append(1),
+    )
+
+    assert not found.complete
+    assert calls == [1]
+
+
+def test_changed_dirs_reports_progress_every_200_directories(tmp_path: Path) -> None:
+    for number in range(450):
+        (tmp_path / f"d{number:03d}").mkdir()
+    calls: list[int] = []
+
+    found = arrivals.changed_dirs(
+        os.fsencode(tmp_path), 0.0, progress=lambda: calls.append(len(calls))
+    )
+
+    assert found.complete
+    assert len(calls) == 2
+
+
+def test_more_than_200_found_folders_become_one_tree_arrival(tmp_path: Path) -> None:
+    root = os.fsencode(tmp_path)
+    many = [os.fsencode(tmp_path / f"a{number:03d}") for number in range(201)]
+
+    assert arrivals.capped(root, many) == [Arrival(root, True)]
+    assert arrivals.capped(root, many[:200]) == [Arrival(folder, False) for folder in many[:200]]
+    assert arrivals.capped(root, []) == []
