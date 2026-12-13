@@ -49,6 +49,9 @@ _WAITING_RUNS_BEFORE_STEP = 3
 # How long a stopping child gets to end before it is killed. Safe, as intents are recorded before
 # writes and recover() finishes or rolls back on the next run.
 _STOP_WAIT_SECONDS = 10.0
+# How long a child gets to die after SIGKILL. One in uninterruptible I/O (a hung network mount) may
+# not die even then, and the watcher must go on without it.
+_KILL_WAIT_SECONDS = 5.0
 # Each tick reads the child's pipes this long, so a full pipe can never stall it.
 _READ_SECONDS = 0.05
 # CONTEXT [Health]: the heartbeat is rewritten about every 30 seconds, so the 2 minutes plyrix
@@ -109,6 +112,10 @@ _STORM_LINE = (
     "watcher stops queuing them one by one; once changes stop it scans folder times for what "
     "really arrived"
 )
+_OVERRAN_LINE = (
+    "plyrix: a child of the watcher ran past watch_drain_timeout (PLYRIX_WATCH_DRAIN_TIMEOUT) "
+    "and was stopped; its albums stay queued"
+)
 _FIRST_START = (
     "plyrix: this is the first watch here, so nothing added before now is queued; "
     "run plyrix run once if it has not run since that music arrived"
@@ -130,6 +137,7 @@ class Options:
     watch_mode: str = "auto"
     poll_interval: float = 60.0
     audit_interval: float = 3600.0
+    drain_timeout: float = 3600.0
 
 
 def drain_command(options: Options, *, refresh_only: bool = False) -> list[str]:
@@ -983,8 +991,11 @@ class Supervisor:
         warn: Callable[[str], None],
         *,
         status: Status | None = None,
+        drain_timeout: float = 3600.0,
     ) -> None:
         self._launch = launch
+        self._drain_timeout = drain_timeout
+        self._started = 0.0
         self._spool_dir = spool_dir
         self._settle = settle
         self._say = say
@@ -1010,6 +1021,8 @@ class Supervisor:
     def tick(self, now: float) -> None:
         if self._child is not None:
             self._collect(self._child, now)
+        if self._child is not None and now - self._started >= self._drain_timeout:
+            self._overran(now)
         if self._child is None:
             names = self._names()
             if names - self._known:
@@ -1022,14 +1035,22 @@ class Supervisor:
 
     def shutdown(self) -> None:
         child, self._child = self._child, None
+        if child is not None:
+            _stop_child(child)
+
+    def _overran(self, now: float) -> None:
+        """Stop the child that ran past the ceiling, and back off as for a stalled drain.
+
+        The watcher never touches a spool entry, so the child's albums stay queued, and a retry
+        child stopped here leaves the retry window open.
+        """
+        child, self._child = self._child, None
         if child is None:
             return
-        child.terminate()
-        try:
-            child.wait(timeout=_STOP_WAIT_SECONDS)
-        except subprocess.TimeoutExpired:
-            child.kill()
-            child.wait()
+        _stop_child(child)
+        self._warn(_OVERRAN_LINE)
+        self._next_launch = now + self._wait
+        self._wait = min(self._wait * 2, _LONGEST_WAIT)
 
     def _arrival(self, now: float) -> None:
         """A new entry is drained within the first wait, whatever backoff was running."""
@@ -1055,6 +1076,7 @@ class Supervisor:
             self._next_launch = now + _FIRST_WAIT
             return
         self._kind = _DRAIN
+        self._started = now
         self._launched = names
 
     def _retry_due(self, now: float) -> bool:
@@ -1073,6 +1095,7 @@ class Supervisor:
             self._say_once("plyrix: the Plex refresh retry could not be started")
             return
         self._kind = _RETRY
+        self._started = now
 
     def _say_once(self, line: str) -> None:
         if line not in self._retry_said:
@@ -1155,6 +1178,25 @@ class Supervisor:
         self._next_launch = now + gap
 
 
+def _stop_child(child: Child) -> None:
+    """Terminate the child, kill it if it outlasts the wait, and give up on it after a second wait.
+
+    Neither wait is unbounded: a child that survives SIGKILL is left behind, and the caller drops
+    the handle whatever happens here.
+    """
+    child.terminate()
+    try:
+        child.wait(timeout=_STOP_WAIT_SECONDS)
+        return
+    except subprocess.TimeoutExpired:
+        pass
+    child.kill()
+    try:
+        child.wait(timeout=_KILL_WAIT_SECONDS)
+    except subprocess.TimeoutExpired:
+        pass
+
+
 _COUNT_NAMES = ("drained", "waiting", "written", *_PLEX_LEFT)
 
 
@@ -1229,7 +1271,7 @@ def start_mode(
 
 
 def serve(options: Options, say: Callable[[str], None], warn: Callable[[str], None]) -> None:
-    """Watch until SIGTERM or SIGINT, draining what arrives with one child at a time."""
+    """Watch until SIGTERM, SIGINT or SIGHUP, draining what arrives with one child at a time."""
     stop = threading.Event()
 
     def on_signal(signum: int, frame: object) -> None:
@@ -1237,6 +1279,7 @@ def serve(options: Options, say: Callable[[str], None], warn: Callable[[str], No
 
     signal.signal(signal.SIGTERM, on_signal)
     signal.signal(signal.SIGINT, on_signal)
+    signal.signal(signal.SIGHUP, on_signal)
 
     def launch(kind: str) -> Child:
         # A fixed argv with no shell and no user-controlled part but the --config path. A new
@@ -1258,7 +1301,15 @@ def serve(options: Options, say: Callable[[str], None], warn: Callable[[str], No
         warn(start.problem)
     status = Status(started_at=time.time(), mode=start.mode)
     resume(options, status, say)
-    supervisor = Supervisor(launch, options.spool_dir, options.settle, say, warn, status=status)
+    supervisor = Supervisor(
+        launch,
+        options.spool_dir,
+        options.settle,
+        say,
+        warn,
+        status=status,
+        drain_timeout=options.drain_timeout,
+    )
     # The supervisor goes first, so the child is stopped before the last health write.
     tickers: list[Ticker] = [supervisor]
     if options.health_path is not None:

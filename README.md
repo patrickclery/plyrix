@@ -170,6 +170,7 @@ Add `--dry-run` to see what a run would do first. A dry run reads tags and asks 
 | How the watcher hears changes: `auto` also scans on network and FUSE filesystems, `inotify` trusts file events, `poll` always also scans | none | `PLYRIX_WATCH_MODE` | `watch_mode` | `auto` |
 | Seconds between the watcher's folder scans when it scans | none | `PLYRIX_WATCH_POLL_INTERVAL` | `watch_poll_interval` | `60` |
 | Seconds between the watcher's audits of folder times in inotify mode | none | `PLYRIX_WATCH_AUDIT_INTERVAL` | `watch_audit_interval` | `3600` |
+| Seconds a drain the watcher started, the Plex retry included, may run before it is stopped | none | `PLYRIX_WATCH_DRAIN_TIMEOUT` | `watch_drain_timeout` | `3600` |
 
 A flag beats a variable, a variable beats a secret file, and a secret file beats the config file. An unknown `PLYRIX_` variable gets a warning, and a mistake in a setting stops the run with exit code 2.
 
@@ -273,7 +274,7 @@ Plex answers many requests without checking the token, so a token can only be pr
 
 ## Watching for new music
 
-`plyrix watch` runs until you stop it, and gets lyrics for music as it lands in `music_root`, with no manual run. From a checkout it is `uv run plyrix watch`. With the compose file it is `docker compose run --rm plyrix watch` for now; a later release adds a service. Ctrl-C or SIGTERM stops it cleanly. It reads the same settings as `plyrix run`, and exits with code 2 under `dry_run`, or when `music_root` is not a folder.
+`plyrix watch` runs until you stop it, and gets lyrics for music as it lands in `music_root`, with no manual run. From a checkout it is `uv run plyrix watch`. With the compose file it is `docker compose run --rm plyrix watch` for now; a later release adds a service. Ctrl-C, SIGTERM or SIGHUP stops it cleanly. It reads the same settings as `plyrix run`, and exits with code 2 under `dry_run`, or when `music_root` is not a folder.
 
 ### What it does
 
@@ -300,6 +301,8 @@ Plex answers many requests without checking the token, so a token can only be pr
 It is quiet. One line per drain that finished an album or wrote a lyric file says how many albums were drained and how many lyric files were written. Problems go to stderr, including the one line that says queuing is paused for a burst of more than 200 changed folders. `verbose` (`PLYRIX_VERBOSE`) adds a watching line and one `queued` line per folder.
 
 With Plex configured, each drain refreshes Plex once, as described under [Plex and the hook](#plex-and-the-hook).
+
+A drain or Plex retry that runs longer than `watch_drain_timeout` seconds (`PLYRIX_WATCH_DRAIN_TIMEOUT`, default `3600`) is stopped, with one line on stderr naming the setting. Its albums stay queued, and the next drain starts after the same wait as for a drain that made no progress.
 
 ### Health check
 

@@ -644,6 +644,7 @@ def watch_command(
         watch_mode=settings.watch_mode,
         poll_interval=settings.watch_poll_interval,
         audit_interval=settings.watch_audit_interval,
+        drain_timeout=settings.watch_drain_timeout,
     )
     try:
         watch.serve(options, typer.echo, lambda line: typer.echo(line, err=True))

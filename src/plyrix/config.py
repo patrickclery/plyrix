@@ -158,6 +158,10 @@ class Settings(BaseSettings):
     # How often, in inotify mode, the watcher audits folder times for what no event reported.
     # watchfiles drops an inotify queue overflow silently, so the scan is the guarantee.
     watch_audit_interval: float = Field(default=3600.0, gt=0, allow_inf_nan=False)
+    # A hung drain or Plex call must not stop all queuing for ever, so a child the watcher started
+    # is stopped after this long. It is longer than a real burst drain (RESEARCH A1), and a drain
+    # cut at the ceiling resumes where it stopped, as its rows are committed as it goes.
+    watch_drain_timeout: float = Field(default=3600.0, gt=0, allow_inf_nan=False)
 
     @field_validator(
         "music_root", "state_db", "report_file", "plex_music_root", "lidarr_spool", mode="before"
@@ -241,6 +245,7 @@ class Settings(BaseSettings):
         "watch_max_wait",
         "watch_poll_interval",
         "watch_audit_interval",
+        "watch_drain_timeout",
         mode="before",
     )
     @classmethod

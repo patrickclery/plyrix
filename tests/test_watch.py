@@ -1341,6 +1341,169 @@ def test_shutdown_with_no_child_does_nothing(tmp_path: Path) -> None:
     Rig(tmp_path).supervisor.shutdown()
 
 
+class UnkillableChild(FakeChild):
+    """A child in uninterruptible I/O: it outlasts SIGTERM and SIGKILL alike."""
+
+    def wait(self, timeout: float | None = None) -> int:
+        self.waits.append(timeout)
+        raise subprocess.TimeoutExpired("drain", timeout or 0)
+
+
+def test_shutdown_leaves_a_child_that_survives_kill_and_still_returns(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    rig.put()
+    rig.tick(0)
+    stuck = UnkillableChild()
+    rig.supervisor._child = stuck
+
+    rig.supervisor.shutdown()
+
+    assert (stuck.terminated, stuck.killed, stuck.waits) == (True, True, [10.0, 5.0])
+
+
+def test_a_child_at_the_ceiling_is_stopped_with_one_line_and_the_next_launch_backs_off(
+    tmp_path: Path,
+) -> None:
+    rig = Rig(tmp_path)
+    rig.supervisor = watch.Supervisor(
+        rig.launch, rig.spool_dir, 10, rig.said.append, rig.warned.append, drain_timeout=100.0
+    )
+    entry = rig.put()
+    rig.tick(0)
+    rig.tick(99.9)
+    assert rig.warned == []
+
+    rig.tick(100.0)
+
+    child = rig.children[0]
+    assert (child.terminated, child.waits) == (True, [10.0])
+    assert rig.warned == [watch._OVERRAN_LINE]
+    assert entry.exists()
+    rig.tick(129.0)
+    assert len(rig.children) == 1
+    rig.tick(130.0)
+    assert len(rig.children) == 2
+
+
+def test_a_retry_child_past_the_ceiling_is_stopped_and_the_window_stays_open(
+    tmp_path: Path,
+) -> None:
+    rig = Rig(tmp_path)
+    rig.supervisor = watch.Supervisor(
+        rig.launch, rig.spool_dir, 10, rig.said.append, rig.warned.append, drain_timeout=100.0
+    )
+    rig.out = WROTE_NOT_IN_PLEX
+    entry = rig.put()
+    rig.tick(0)
+    rig.finish(1, remove=[entry])
+    assert rig.supervisor._slots is not None
+    rig.tick(21)
+    assert rig.kinds == ["drain", "retry"]
+
+    rig.tick(120.9)
+    assert rig.warned == []
+    rig.tick(121.0)
+
+    assert rig.children[1].terminated
+    assert rig.warned == [watch._OVERRAN_LINE]
+    assert rig.supervisor._slots is not None
+
+
+def hang_forever(ignore_term: bool = False) -> subprocess.Popen[bytes]:
+    """Start a real child that sleeps a minute, and return once it has set up its signals."""
+    code = "import signal, sys, time\n"
+    if ignore_term:
+        code += "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+    code += "sys.stdout.write('ready\\n'); sys.stdout.flush(); time.sleep(60)"
+    proc = subprocess.Popen(
+        [sys.executable, "-c", code],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    assert proc.stdout is not None
+    assert proc.stdout.readline() == b"ready\n"
+    return proc
+
+
+def tick_until_warned(supervisor: watch.Supervisor, warned: list[str], limit: float) -> None:
+    deadline = time.monotonic() + limit
+    while not warned and time.monotonic() < deadline:
+        supervisor.tick(time.monotonic())
+        time.sleep(0.05)
+
+
+def test_a_drain_child_past_the_ceiling_is_stopped_and_its_entry_stays_queued(
+    tmp_path: Path,
+) -> None:
+    spool_dir = tmp_path / "spool"
+    entry = spool.put(spool_dir, lidarr.arrival_event("/lib/a"))
+    procs: list[subprocess.Popen[bytes]] = []
+    said: list[str] = []
+    warned: list[str] = []
+
+    def launch(kind: str) -> subprocess.Popen[bytes]:
+        procs.append(hang_forever())
+        return procs[-1]
+
+    supervisor = watch.Supervisor(
+        launch, spool_dir, 10, said.append, warned.append, drain_timeout=1.0
+    )
+    try:
+        tick_until_warned(supervisor, warned, 15)
+        assert warned == [watch._OVERRAN_LINE]
+        assert "watch_drain_timeout (PLYRIX_WATCH_DRAIN_TIMEOUT)" in warned[0]
+        assert len(procs) == 1
+        assert procs[0].poll() is not None
+        assert entry.exists()
+        for _ in range(10):
+            supervisor.tick(time.monotonic())
+            time.sleep(0.05)
+        assert len(procs) == 1
+        assert warned == [watch._OVERRAN_LINE]
+    finally:
+        for proc in procs:
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait()
+            for pipe in (proc.stdout, proc.stderr):
+                if pipe is not None:
+                    pipe.close()
+
+
+def test_a_child_that_ignores_sigterm_is_killed_and_the_watcher_goes_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(watch, "_STOP_WAIT_SECONDS", 0.5)
+    spool_dir = tmp_path / "spool"
+    entry = spool.put(spool_dir, lidarr.arrival_event("/lib/a"))
+    procs: list[subprocess.Popen[bytes]] = []
+    said: list[str] = []
+    warned: list[str] = []
+
+    def launch(kind: str) -> subprocess.Popen[bytes]:
+        procs.append(hang_forever(ignore_term=True))
+        return procs[-1]
+
+    supervisor = watch.Supervisor(
+        launch, spool_dir, 10, said.append, warned.append, drain_timeout=1.0
+    )
+    try:
+        tick_until_warned(supervisor, warned, 15)
+        assert warned == [watch._OVERRAN_LINE]
+        assert procs[0].poll() == -9
+        assert entry.exists()
+        supervisor.shutdown()
+    finally:
+        for proc in procs:
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait()
+            for pipe in (proc.stdout, proc.stderr):
+                if pipe is not None:
+                    pipe.close()
+
+
 DEAD_LRCLIB = "http://127.0.0.1:9/api"
 
 

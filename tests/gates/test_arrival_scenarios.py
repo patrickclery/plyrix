@@ -271,9 +271,8 @@ def test_a_copied_album_gets_lyrics_with_no_manual_run_and_the_watcher_goes_idle
     assert not any(CANARY in line for line in lines)
 
 
-def test_sigint_stops_the_watcher_with_exit_0(
-    tmp_path: Path, stub_lrclib: StubLrclib, inotify_works: None
-) -> None:
+def stop_the_watcher_with(tmp_path: Path, stub_lrclib: StubLrclib, signum: signal.Signals) -> None:
+    """Run the real watcher, wait until it queued an album, send signum, and expect exit 0."""
     lib = tmp_path / "lib"
     lib.mkdir()
     env = {
@@ -296,7 +295,7 @@ def test_sigint_stops_the_watcher_with_exit_0(
         copy_track(lib, "Artist/Album", "01.flac")
         assert wait_for(lines, lambda: "queued Artist/Album" in lines, 30), lines
 
-        os.killpg(proc.pid, signal.SIGINT)
+        os.killpg(proc.pid, signum)
         assert proc.wait(timeout=30) == 0
     finally:
         if proc.poll() is None:
@@ -304,6 +303,18 @@ def test_sigint_stops_the_watcher_with_exit_0(
             proc.wait()
     stderr = proc.stderr.read().decode() if proc.stderr else ""
     assert stderr.splitlines() == [NOTICE]
+
+
+def test_sigint_stops_the_watcher_with_exit_0(
+    tmp_path: Path, stub_lrclib: StubLrclib, inotify_works: None
+) -> None:
+    stop_the_watcher_with(tmp_path, stub_lrclib, signal.SIGINT)
+
+
+def test_sighup_stops_the_watcher_with_exit_0(
+    tmp_path: Path, stub_lrclib: StubLrclib, inotify_works: None
+) -> None:
+    stop_the_watcher_with(tmp_path, stub_lrclib, signal.SIGHUP)
 
 
 TRACKS = 5
