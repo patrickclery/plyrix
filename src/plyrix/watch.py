@@ -84,6 +84,10 @@ _BUSY_SECONDS = 1.0
 # CONTEXT [Storm]: the breaker closes after this many seconds with no events. RESEARCH A8 [ASSUMED]:
 # the 200 folders and 10 minutes are CONTEXT's, this quiet time is not.
 _STORM_QUIET_SECONDS = 60.0
+# CONTEXT [Catch-up]: the audit reaches back this far before the previous audit's start, for the
+# same clock skew the catch-up scan allows for, so a folder changed just before that start is
+# looked at twice rather than missed. A folder an event reached is in a heard set, so twice is safe.
+_AUDIT_MARGIN_SECONDS = 60.0
 # The modes in which the folder scan runs beside inotify.
 _SCANNING_MODES = ("poll", "degraded")
 # CONTEXT [Mounts]: the one line said when the watch can't hold the library, at start or later.
@@ -117,6 +121,7 @@ class Options:
     health_path: Path | None = None
     watch_mode: str = "auto"
     poll_interval: float = 60.0
+    audit_interval: float = 3600.0
 
 
 def drain_command(options: Options) -> list[str]:
@@ -172,6 +177,8 @@ class Status:
     caught_up: bool = True
     # "open" while the storm breaker is dropping folders instead of queuing them.
     breaker: str = "closed"
+    # The last complete audit of folder times, in inotify mode.
+    last_audit: health.Audit | None = None
     # Where the pending scan starts from, or None when none is pending.
     scan_from: float | None = None
     wall: Callable[[], float] = field(default=time.time, repr=False, compare=False)
@@ -266,6 +273,7 @@ class Heartbeat:
             covered_until=status.covered_until,
             caught_up=status.caught_up,
             breaker=status.breaker,
+            last_audit=status.last_audit,
         )
         try:
             report.write(self._path, health.payload(snapshot), parents=True)
@@ -444,8 +452,9 @@ def run(
     # Folders to run whole, with no track list: a tree past the arrivals cap.
     trees: set[bytes] = set()
     poll = _Poll()
-    announced = False
     wall = time.time if status is None else status.wall
+    audit = _Audit(options.audit_interval, wall() if status is None else status.started_at)
+    announced = False
     # Per folder in a settle window: the wall time its first event is judged from, and whether an
     # added or deleted event, or a scan, already says it changed.
     floors: dict[bytes, float] = {}
@@ -472,7 +481,9 @@ def run(
                     breaker.activity(now)
             else:
                 for event in batch:
+                    audit.hear_path(event.path)
                     for arrival in arrivals.classify(options.root, event.path, options.excludes):
+                        audit.hear(arrival)
                         settler.changed(arrival.folder, now)
                         floors.setdefault(arrival.folder, floor)
                         if event.kind in (_ADDED, _DELETED):
@@ -481,6 +492,7 @@ def run(
                             trees.add(arrival.folder)
                 if status is not None and status.scan_from is not None and not stop.is_set():
                     for arrival in _catch_up(options, status, stop, clock, tickers):
+                        audit.hear(arrival)
                         settler.changed(arrival.folder, clock())
                         floors.setdefault(arrival.folder, floor)
                         really.add(arrival.folder)
@@ -488,7 +500,20 @@ def run(
                             trees.add(arrival.folder)
                 if status is not None and polling and poll.due(now, options.poll_interval):
                     for arrival in _poll_scan(options, status, poll, stop, clock, tickers, now):
+                        audit.hear(arrival)
                         settler.changed(arrival.folder, now)
+                        floors.setdefault(arrival.folder, floor)
+                        really.add(arrival.folder)
+                        if arrival.tree:
+                            trees.add(arrival.folder)
+                if (
+                    status is not None
+                    and status.mode == "inotify"
+                    and not stop.is_set()
+                    and audit.due(now)
+                ):
+                    for arrival in _audit(options, status, audit, stop, clock, tickers, now):
+                        settler.changed(arrival.folder, clock())
                         floors.setdefault(arrival.folder, floor)
                         really.add(arrival.folder)
                         if arrival.tree:
@@ -536,6 +561,7 @@ def run(
                 if status is not None:
                     status.breaker = "closed"
                 for arrival in _storm_scan(options, status, began, now, wall, stop, clock, tickers):
+                    audit.hear(arrival)
                     settler.changed(arrival.folder, clock())
                     floors.setdefault(arrival.folder, wall())
                     really.add(arrival.folder)
@@ -548,6 +574,128 @@ def run(
                 break
     finally:
         _shut_down(tickers)
+
+
+class _Heard:
+    """The folders events or scans reached in one audit period, and the trees they covered whole."""
+
+    def __init__(self) -> None:
+        self.folders: set[bytes] = set()
+        self.trees: set[bytes] = set()
+
+    def __contains__(self, folder: bytes) -> bool:
+        return folder in self.folders or any(
+            folder.startswith(tree.rstrip(b"/") + b"/") for tree in self.trees
+        )
+
+
+class _Audit:
+    """The hourly audit's memory: when it is next due, and two periods of folders it has heard.
+
+    RESEARCH Pitfall 2: watchfiles drops an inotify queue overflow silently, so the audit scans
+    folder times and counts a found folder no event reached. A drain's own lyric files move a
+    folder's time too, so every event path and its parent folder count as heard, not only audio
+    arrivals, and so do the folders the other scans queued. Two periods are kept, as the scan
+    reaches back past the last audit's start. The scan's reach overlaps the last one's, so a
+    folder found twice with the mtime it had the first time is not counted twice.
+    """
+
+    def __init__(self, interval: float, started: float) -> None:
+        self.interval = interval
+        # The wall-clock start of the last complete audit, or the watch's own start.
+        self.since = started
+        self.next_at: float | None = None
+        self.this = _Heard()
+        self.last = _Heard()
+        # Each folder the last audit found, with the mtime it was found with.
+        self.accounted: dict[bytes, float] = {}
+        # Those of them that no event reached.
+        self.unheard: set[bytes] = set()
+
+    def due(self, now: float) -> bool:
+        if self.next_at is None:
+            self.next_at = now + self.interval
+        return now >= self.next_at
+
+    def hear_path(self, path: bytes) -> None:
+        self.this.folders.add(path)
+        self.this.folders.add(os.path.dirname(path))
+
+    def hear(self, arrival: arrivals.Arrival) -> None:
+        self.this.folders.add(arrival.folder)
+        if arrival.tree:
+            self.this.trees.add(arrival.folder)
+
+    def heard(self, folder: bytes) -> bool:
+        return folder in self.this or folder in self.last
+
+    def missed(self, scan: arrivals.Scan) -> tuple[list[bytes], int]:
+        """Return the scan's folders no event reached, and how many the last audit found again.
+
+        A folder found again with the mtime it had before is not new: it is queued and counted
+        already, but the audit still reports it, as the watch has not started hearing yet.
+        """
+        aligned = len(scan.mtimes) == len(scan.folders)
+        found: dict[bytes, float] = {}
+        unheard: set[bytes] = set()
+        new: list[bytes] = []
+        again = 0
+        for index, folder in enumerate(scan.folders):
+            if aligned:
+                mtime = scan.mtimes[index]
+                found[folder] = mtime
+                if self.accounted.get(folder) == mtime:
+                    if folder in self.unheard:
+                        unheard.add(folder)
+                        again += 1
+                    continue
+            if not self.heard(folder):
+                new.append(folder)
+                unheard.add(folder)
+        self.accounted = found
+        self.unheard = unheard
+        return new, again
+
+    def rotate(self, started: float) -> None:
+        self.since = started
+        self.last = self.this
+        self.this = _Heard()
+
+
+def _audit(
+    options: Options,
+    status: Status,
+    audit: _Audit,
+    stop: threading.Event,
+    clock: Callable[[], float],
+    tickers: Sequence[Ticker],
+    now: float,
+) -> list[arrivals.Arrival]:
+    """Audit folder times, queue the changed folders no event reached, and count them as missed.
+
+    A complete audit records its count, moves coverage to its start through Status.cover, and
+    starts a new period. One cut short by stop records nothing and leaves everything as it was.
+    The folders it finds skip the storm rule: it found them by their folder times.
+    """
+    audit.next_at = now + audit.interval
+    start = status.wall()
+    since = audit.since - _AUDIT_MARGIN_SECONDS
+
+    def progress() -> None:
+        for ticker in tickers:
+            ticker.tick(clock())
+
+    scan = arrivals.changed_dirs(
+        options.root, since, options.excludes, stop=stop.is_set, progress=progress
+    )
+    if not scan.complete:
+        return []
+    missed, again = audit.missed(scan)
+    status.watch_missed += len(missed)
+    status.last_audit = health.Audit(at=start, missed=len(missed) + again)
+    status.cover(since, start)
+    audit.rotate(start)
+    return arrivals.capped(options.root, missed)
 
 
 def _storm_scan(

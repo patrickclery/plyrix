@@ -620,6 +620,7 @@ def watch_command(
         health_path=config.watch_health_file(settings),
         watch_mode=settings.watch_mode,
         poll_interval=settings.watch_poll_interval,
+        audit_interval=settings.watch_audit_interval,
     )
     try:
         watch.serve(options, typer.echo, lambda line: typer.echo(line, err=True))

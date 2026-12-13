@@ -33,6 +33,14 @@ class Drain:
 
 
 @dataclass(frozen=True)
+class Audit:
+    """The last audit of folder times: its start, and the changed folders no event reached."""
+
+    at: float
+    missed: int
+
+
+@dataclass(frozen=True)
 class Snapshot:
     """What the watcher knew when it last wrote the file. Times are wall-clock epoch seconds."""
 
@@ -49,11 +57,13 @@ class Snapshot:
     caught_up: bool = True
     # "open" while a storm of changed folders has the watcher pausing per-folder queuing.
     breaker: str = "closed"
+    last_audit: Audit | None = None
 
 
 def payload(snapshot: Snapshot) -> dict[str, object]:
     """Return the snapshot as the JSON object the watcher writes."""
     drain = snapshot.last_drain
+    audit = snapshot.last_audit
     return {
         "health_version": VERSION,
         "heartbeat": snapshot.heartbeat,
@@ -78,6 +88,7 @@ def payload(snapshot: Snapshot) -> dict[str, object]:
         "covered_until": snapshot.covered_until,
         "caught_up": snapshot.caught_up,
         "breaker": snapshot.breaker,
+        "last_audit": (None if audit is None else {"at": audit.at, "missed": audit.missed}),
     }
 
 
@@ -127,6 +138,7 @@ def _snapshot(loaded: object) -> Snapshot:
     if not isinstance(breaker, str) or breaker not in BREAKERS:
         raise _Untrusted
     drain = loaded.get("last_drain")
+    audit = loaded.get("last_audit")
     return Snapshot(
         heartbeat=_time(loaded, "heartbeat"),
         started_at=_time(loaded, "started_at"),
@@ -140,7 +152,14 @@ def _snapshot(loaded: object) -> Snapshot:
         covered_until=_optional_time(loaded, "covered_until"),
         caught_up=caught_up,
         breaker=breaker,
+        last_audit=None if audit is None else _audit(audit),
     )
+
+
+def _audit(loaded: object) -> Audit:
+    if not isinstance(loaded, dict):
+        raise _Untrusted
+    return Audit(at=_time(loaded, "at"), missed=_count(loaded, "missed", required=True))
 
 
 def _drain(loaded: object) -> Drain:
@@ -195,7 +214,9 @@ def judge(snapshot: Snapshot | None, now: float) -> tuple[bool, str]:
 
     A heartbeat in the future, from a clock set back, counts as fresh. The age prints truncated,
     so a healthy line never shows the stale boundary. An ok line ends "(catching up)" while the
-    watcher has a scan for what changed while it was deaf still to finish.
+    watcher has a scan for what changed while it was deaf still to finish. In inotify mode, a last
+    audit that found folders no event reached is unhealthy; poll and degraded modes scan anyway,
+    so they ignore it.
     """
     if snapshot is None:
         return False, NO_FILE
@@ -208,6 +229,12 @@ def judge(snapshot: Snapshot | None, now: float) -> tuple[bool, str]:
         return False, f"unhealthy {fields} (the watcher stopped)"
     if age >= STALE_SECONDS:
         return False, f"unhealthy {fields} (heartbeat is stale)"
+    audit = snapshot.last_audit
+    if snapshot.mode == "inotify" and audit is not None and audit.missed > 0:
+        return False, (
+            f"unhealthy {fields} (the last audit found changed folders the watch missed: "
+            f"{audit.missed}; set watch_mode (PLYRIX_WATCH_MODE) to poll if this repeats)"
+        )
     if not snapshot.caught_up:
         return True, f"ok {fields} (catching up)"
     return True, f"ok {fields}"

@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 import watchfiles
 
-from conftest import CANARY, RunCli, copy_track
+from conftest import CANARY, RunCli, copy_track, state_db_path
 from plyrix import arrivals, cli, health, lidarr, spool, watch
 
 Batch = list[bytes]
@@ -2373,3 +2373,61 @@ def test_the_health_file_says_when_the_breaker_is_open(tmp_path: Path) -> None:
     status.breaker = "open"
     heartbeat.tick(31.0)
     assert stored(opts.health_path)["breaker"] == "open"
+
+
+# The audit (CONTEXT [Catch-up] overflow, OPS-01): a watcher that is alive but deaf.
+def test_a_deaf_watcher_queues_the_missed_album_and_plyrix_health_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, run_cli: RunCli
+) -> None:
+    monkeypatch.setattr(watch, "_HEARTBEAT_SECONDS", 0.2)
+    lib = lib_of(tmp_path)
+    opts = replace(
+        health_options(tmp_path, settle=0.5), audit_interval=0.5, spool_dir=tmp_path / "spool"
+    )
+    assert opts.health_path == state_db_path(tmp_path).parent / "watch-health.json"
+    stop = threading.Event()
+    status = watch.Status(started_at=time.time())
+    heartbeat = watch.Heartbeat(opts.health_path, opts.spool_dir, status, lambda line: None)
+
+    def deaf() -> Iterator[list[watch.Event]]:
+        while not stop.is_set():
+            time.sleep(0.05)
+            yield []
+
+    thread = threading.Thread(
+        target=watch.run,
+        kwargs={
+            "options": opts,
+            "events": deaf(),
+            "clock": time.monotonic,
+            "stop": stop,
+            "say": lambda line: None,
+            "warn": lambda line: None,
+            "tickers": (heartbeat,),
+            "status": status,
+        },
+    )
+    thread.start()
+    try:
+        copy_track(lib, "Artist/Album", "01.flac")
+        env = {"PLYRIX_MUSIC_ROOT": str(lib), "PLYRIX_LRCLIB_URL": "http://127.0.0.1:1"}
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if len(queued(opts)) == 1 and status.watch_missed == 1:
+                time.sleep(0.5)  # the next heartbeat carries the count
+                break
+            time.sleep(0.05)
+        assert [event.artist_path for event in queued(opts)] == [str(lib / "Artist" / "Album")]
+        assert stored(opts.health_path)["watch_missed"] == 1
+
+        result = run_cli(["health"], env)
+
+        lines = result.stdout.decode().splitlines()
+        assert result.returncode == 1
+        assert len(lines) == 1
+        assert lines[0].startswith("unhealthy mode=inotify")
+        assert "watch_missed=1" in lines[0]
+        assert "watch_mode (PLYRIX_WATCH_MODE)" in lines[0]
+    finally:
+        stop.set()
+        thread.join(timeout=10)

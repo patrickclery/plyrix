@@ -155,6 +155,9 @@ class Settings(BaseSettings):
     watch_mode: Literal["auto", "inotify", "poll"] = "auto"
     # How often that scan runs. The user's own setting: a tiny value rescans a large tree often.
     watch_poll_interval: float = Field(default=60.0, gt=0, allow_inf_nan=False)
+    # How often, in inotify mode, the watcher audits folder times for what no event reported.
+    # watchfiles drops an inotify queue overflow silently, so the scan is the guarantee.
+    watch_audit_interval: float = Field(default=3600.0, gt=0, allow_inf_nan=False)
 
     @field_validator(
         "music_root", "state_db", "report_file", "plex_music_root", "lidarr_spool", mode="before"
@@ -237,6 +240,7 @@ class Settings(BaseSettings):
         "watch_settle",
         "watch_max_wait",
         "watch_poll_interval",
+        "watch_audit_interval",
         mode="before",
     )
     @classmethod
