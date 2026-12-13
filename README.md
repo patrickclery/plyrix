@@ -273,6 +273,7 @@ Plex answers many requests without checking the token, so a token can only be pr
 - It watches `music_root` for audio files and folders arriving by any route: a copy, a move, a hard link, or another program or container writing them.
 - It waits until a folder has had no change for `watch_settle` seconds (`PLYRIX_WATCH_SETTLE`, default `10`). A folder that never goes quiet is queued after `watch_max_wait` seconds (`PLYRIX_WATCH_MAX_WAIT`, default `600`). `plyrix watch` refuses, with exit code 2, a `watch_settle` below 1 second (a `plyrix run` still takes 0 to turn the young-file check off) and a `watch_max_wait` shorter than `watch_settle`.
 - It queues the folder in the spool the Lidarr hook uses, then runs `plyrix drain` itself, one at a time. Lyric files appear within about a minute of an album settling.
+- When it starts again after being stopped, it queues albums that arrived meanwhile, found by folder times from 10 minutes before it last confirmed it was watching (or `watch_max_wait`, if longer). The same scan runs after the watch itself restarts, for instance on a file name that is not valid UTF-8.
 - It never writes in the library itself. The drain it starts does the writing, as it does for Lidarr.
 - The daily full run (`CRON_SCHEDULE`, default `@daily`, or the systemd timer) is the safety net, and it picks up anything the watcher missed.
 
@@ -310,7 +311,9 @@ It never exits 2, which Docker reserves in a healthcheck.
 
 ### Limits
 
-- A file name that is not valid UTF-8 briefly stops the watch, so music landing in that moment waits for the next scheduled run.
+- Tracks copied with their old times into an album folder that already existed (with `rsync -a`, or `cp -a` into that folder) while the watcher was stopped may not look changed, and the daily run picks them up. A whole album copied that way into an artist folder is found.
+- On its first start the watcher has no earlier watch to catch up from, so it says to run `plyrix run` once and queues nothing older.
+- Writing lyric files changes an album folder's time, so after a restart the albums plyrix gave lyrics since its last full scan are queued once more, and their drain writes nothing.
 - Audio directly in `music_root` makes the drain walk the whole library.
 - While another plyrix run holds the state database, queued albums wait, with retries backing off to 5 minutes. An album queued in that time waits at most 30 seconds more.
 - A download that pauses for longer than `watch_settle` can be read while it is still partial. It is never left as a miss: when the file changes, the watcher queues its folder again, and a record of a partial file is replaced when the file changes and is read again.

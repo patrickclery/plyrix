@@ -220,3 +220,18 @@ def test_readme_health_section_names_exactly_its_exit_codes() -> None:
     assert "watch-health.json" in section
     codes = section.split("### Health exit codes", 1)[1].split("\n#", 1)[0]
     assert set(re.findall(r"^\| (\d+) \|", codes, re.MULTILINE)) == {"0", "1"}
+
+
+def test_an_ok_line_says_catching_up_until_the_scan_finishes() -> None:
+    pending = health.Snapshot(heartbeat=NOW, started_at=NOW, mode="inotify", caught_up=False)
+    done = health.Snapshot(heartbeat=NOW, started_at=NOW, mode="inotify", caught_up=True)
+
+    healthy, line = health.judge(pending, NOW)
+    assert healthy and line.startswith("ok ") and line.endswith(" (catching up)")
+
+    healthy, line = health.judge(done, NOW)
+    assert healthy and "catching up" not in line
+
+    stale = health.Snapshot(heartbeat=NOW - 500, started_at=NOW, mode="inotify", caught_up=False)
+    healthy, line = health.judge(stale, NOW)
+    assert not healthy and "catching up" not in line

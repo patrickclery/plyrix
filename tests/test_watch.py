@@ -15,7 +15,7 @@ import pytest
 import watchfiles
 
 from conftest import CANARY, RunCli, copy_track
-from plyrix import cli, health, lidarr, spool, watch
+from plyrix import arrivals, cli, health, lidarr, spool, watch
 
 Batch = list[bytes]
 
@@ -1210,3 +1210,256 @@ def test_the_heartbeat_holds_no_path_tag_or_lyric_text(tmp_path: Path) -> None:
     assert CANARY.encode() not in data
     assert str(tmp_path).encode() not in data
     assert json.loads(data)["stopped"] is True
+
+
+def age(*folders: Path, by: float = 36000.0) -> None:
+    """Give each folder an old time, as one that last changed long before the watcher stopped."""
+    old = time.time() - by
+    for folder in folders:
+        os.utime(folder, (old, old))
+
+
+def go(
+    opts: watch.Options,
+    status: watch.Status,
+    events: Iterable[Batch],
+    *,
+    step: float = 31.0,
+) -> tuple[list[str], list[str]]:
+    """Run the loop over events with a heartbeat and a clock that moves step per call."""
+    ticks = iter(float(n) * step for n in range(100_000))
+    said: list[str] = []
+    warned: list[str] = []
+    tickers: list[watch.Ticker] = []
+    if opts.health_path is not None:
+        tickers.append(watch.Heartbeat(opts.health_path, opts.spool_dir, status, warned.append))
+    watch.run(
+        opts,
+        events=events,
+        clock=lambda: next(ticks),
+        stop=threading.Event(),
+        say=said.append,
+        warn=warned.append,
+        tickers=tickers,
+        status=status,
+    )
+    return said, warned
+
+
+def no_scan(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """Replace the folder-time scan with one that records each since and finds nothing."""
+    calls: list[float] = []
+
+    def scan(root: bytes, since: float, *args: object, **kwargs: object) -> arrivals.Scan:
+        calls.append(since)
+        return arrivals.Scan((), True)
+
+    monkeypatch.setattr(arrivals, "changed_dirs", scan)
+    return calls
+
+
+def test_a_first_start_says_to_run_plyrix_run_once_and_scans_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lib = lib_of(tmp_path)
+    copy_track(lib, "Old/Album")
+    opts = health_options(tmp_path)
+    assert opts.health_path is not None
+    calls = no_scan(monkeypatch)
+    wall = Wall(at=2_000_000.0)
+    status = watch.Status(started_at=wall.at, wall=wall)
+    said: list[str] = []
+
+    watch.resume(opts, status, said.append)
+    wall.at += 5
+    more, _ = go(opts, status, quiet(3))
+
+    assert calls == []
+    assert len(said) == 1 and "plyrix run" in said[0]
+    assert more == []
+    assert queued(opts) == []
+    assert stored(opts.health_path)["covered_until"] == 2_000_000.0
+
+
+def hostile_health(path: Path, kind: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if kind == "not json":
+        path.write_text("{ not json")
+    elif kind == "a symlink":
+        real = path.parent / "real.json"
+        write_health(real, time.time() - 3600)
+        path.symlink_to(real)
+    else:
+        path.write_text(
+            json.dumps({**json.loads(json.dumps(valid_payload())), "covered_until": "1"})
+        )
+
+
+def valid_payload() -> dict[str, object]:
+    return health.payload(health.Snapshot(heartbeat=1.0, started_at=1.0, mode="inotify"))
+
+
+@pytest.mark.parametrize("kind", ["not json", "a symlink", "covered_until a string"])
+def test_an_unreadable_health_file_is_treated_as_a_first_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    opts = health_options(tmp_path)
+    assert opts.health_path is not None
+    hostile_health(opts.health_path, kind)
+    calls = no_scan(monkeypatch)
+    status = watch.Status(started_at=time.time())
+    said: list[str] = []
+
+    watch.resume(opts, status, said.append)
+    go(replace(opts, health_path=None), status, quiet(3))
+
+    assert calls == []
+    assert len(said) == 1 and "plyrix run" in said[0]
+    assert status.scan_from is None
+    assert status.covered_until is not None
+
+
+@pytest.mark.parametrize(("max_wait", "reach"), [(600.0, 600.0), (900.0, 900.0)])
+def test_catch_up_scans_from_covered_until_less_the_skew_after_the_first_batch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, max_wait: float, reach: float
+) -> None:
+    opts = health_options(tmp_path, max_wait=max_wait)
+    assert opts.health_path is not None
+    covered = 1_500_000.0
+    write_health(opts.health_path, covered)
+    calls = no_scan(monkeypatch)
+    status = watch.Status(started_at=covered + 10, wall=Wall(covered + 10))
+    watch.resume(opts, status, lambda line: None)
+    before: list[int] = []
+
+    def events() -> Iterator[Batch]:
+        before.append(len(calls))
+        yield []
+        yield []
+
+    go(opts, status, events())
+
+    assert before == [0]
+    assert calls == [covered - reach]
+
+
+def test_covered_until_advances_only_after_a_complete_scan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    opts = health_options(tmp_path)
+    assert opts.health_path is not None
+    health_file = opts.health_path
+    covered = 1_500_000.0
+    write_health(health_file, covered)
+    results = iter([arrivals.Scan((), False), arrivals.Scan((), True)])
+    monkeypatch.setattr(arrivals, "changed_dirs", lambda *a, **k: next(results))
+    wall = Wall(covered + 100)
+    status = watch.Status(started_at=wall.at, wall=wall)
+    watch.resume(opts, status, lambda line: None)
+    seen: list[dict[str, object]] = []
+
+    def events() -> Iterator[Batch]:
+        yield []
+        seen.append(stored(health_file))
+        wall.at += 50
+        yield []
+        seen.append(stored(health_file))
+
+    go(opts, status, events())
+
+    assert seen[0]["covered_until"] == covered
+    assert seen[0]["caught_up"] is False
+    assert seen[1]["covered_until"] == covered + 150
+    assert seen[1]["caught_up"] is True
+
+
+def test_cover_moves_covered_until_only_for_a_scan_that_reached_back_to_it() -> None:
+    covered = 1_000_000.0
+    status = watch.Status(started_at=covered, covered_until=covered)
+
+    status.cover(covered - 600, covered + 5)
+    assert status.covered_until == covered + 5
+
+    status = watch.Status(started_at=covered, covered_until=covered)
+    status.cover(covered + 1, covered + 9)
+    assert status.covered_until == covered
+
+
+def test_a_deaf_watch_leaves_covered_until_alone_and_a_restart_finds_the_album(
+    tmp_path: Path,
+) -> None:
+    lib = lib_of(tmp_path)
+    opts = health_options(tmp_path)
+    assert opts.health_path is not None
+    health_file = opts.health_path
+    write_health(health_file, time.time() - 7200)
+    wall = Wall(at=time.time())
+    status = watch.Status(started_at=wall.at, wall=wall)
+    watch.resume(opts, status, lambda line: None)
+    covered = wall.at
+    held: list[object] = []
+
+    def deaf() -> Iterator[Batch]:
+        yield []
+        for _ in range(6):
+            wall.at += 31
+            copy = lib / "New" / "Album"
+            if not copy.exists():
+                time.sleep(0.1)
+                copy_track(lib, "New/Album")
+            yield []
+            held.append(stored(health_file)["covered_until"])
+
+    go(opts, status, deaf())
+    assert queued(opts) == []
+    assert held == [covered] * 6
+
+    again = watch.Status(started_at=wall.at, wall=wall)
+    watch.resume(opts, again, lambda line: None)
+    assert again.scan_from == covered
+    go(opts, again, quiet(4))
+
+    assert [event.artist_path for event in queued(opts)] == [str(lib / "New" / "Album")]
+
+
+def test_catch_up_results_go_through_the_settler(tmp_path: Path) -> None:
+    lib = lib_of(tmp_path)
+    copy_track(lib, "A/B")
+    opts = health_options(tmp_path, settle=10)
+    assert opts.health_path is not None
+    write_health(opts.health_path, time.time() - 3600)
+    status = watch.Status(started_at=time.time())
+    watch.resume(opts, status, lambda line: None)
+    depth: list[int] = []
+
+    def events() -> Iterator[Batch]:
+        for _ in range(14):
+            yield []
+            depth.append(len(queued(opts)))
+
+    go(opts, status, events(), step=1.0)
+
+    assert depth[0] == 0 and depth[8] == 0
+    assert depth[-1] == 1
+    assert [event.artist_path for event in queued(opts)] == [str(lib / "A" / "B")]
+
+
+def test_catch_up_queues_again_an_album_that_got_lyrics_since_covered_until(
+    tmp_path: Path,
+) -> None:
+    lib = lib_of(tmp_path)
+    track = copy_track(lib, "A/B", "1.flac")
+    age(track, lib / "A" / "B", lib / "A", lib)
+    opts = health_options(tmp_path)
+    assert opts.health_path is not None
+    covered = time.time()
+    write_health(opts.health_path, covered)
+    time.sleep(0.1)
+    # The drain's own lyric file moves the album folder's time past covered_until.
+    track.with_suffix(".lrc").write_text("[00:01.00]x\n")
+    status = watch.Status(started_at=time.time())
+
+    watch.resume(opts, status, lambda line: None)
+    go(opts, status, quiet(4))
+
+    assert [event.artist_path for event in queued(opts)] == [str(lib / "A" / "B")]

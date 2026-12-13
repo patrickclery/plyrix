@@ -184,7 +184,8 @@ def judge(snapshot: Snapshot | None, now: float) -> tuple[bool, str]:
     """Return whether the watcher is healthy at now, and the one line that says so.
 
     A heartbeat in the future, from a clock set back, counts as fresh. The age prints truncated,
-    so a healthy line never shows the stale boundary.
+    so a healthy line never shows the stale boundary. An ok line ends "(catching up)" while the
+    watcher has a scan for what changed while it was deaf still to finish.
     """
     if snapshot is None:
         return False, NO_FILE
@@ -197,4 +198,6 @@ def judge(snapshot: Snapshot | None, now: float) -> tuple[bool, str]:
         return False, f"unhealthy {fields} (the watcher stopped)"
     if age >= STALE_SECONDS:
         return False, f"unhealthy {fields} (heartbeat is stale)"
+    if not snapshot.caught_up:
+        return True, f"ok {fields} (catching up)"
     return True, f"ok {fields}"
