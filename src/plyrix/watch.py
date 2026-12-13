@@ -15,8 +15,9 @@ import threading
 import time
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
+from itertools import chain
 from pathlib import Path
-from typing import Protocol
+from typing import NamedTuple, Protocol
 
 import watchfiles
 
@@ -69,6 +70,12 @@ _POLL_MARGIN_SECONDS = 120.0
 _QUEUED_MEMORY_SECONDS = 86400.0
 # The modes in which the folder scan runs beside inotify.
 _SCANNING_MODES = ("poll", "degraded")
+# CONTEXT [Mounts]: the one line said when the watch can't hold the library, at start or later.
+_LIMIT_LINE = (
+    "plyrix: the inotify watch limit (fs.inotify.max_user_watches) is too low for this library, "
+    "so the watcher only scans its folders, every watch_poll_interval "
+    "(PLYRIX_WATCH_POLL_INTERVAL) seconds; raise the limit and restart it to use file events"
+)
 _FIRST_START = (
     "plyrix: this is the first watch here, so nothing added before now is queued; "
     "run plyrix run once if it has not run since that music arrived"
@@ -240,6 +247,7 @@ def inotify_batches(
     watch_fn: Callable[..., Iterable[Iterable[tuple[object, str]]]] = watchfiles.watch,
     clock: Callable[[], float] = time.monotonic,
     on_gap: Callable[[], None] | None = None,
+    on_degraded: Callable[[], None] | None = None,
 ) -> Iterator[list[bytes]]:
     """Yield each batch of changed paths under root, sorted, and an empty list on a quiet tick.
 
@@ -251,9 +259,19 @@ def inotify_batches(
 
     on_gap is called each time the watch stops hearing, before the wait to start it again: what
     changed meanwhile is never reported, so the caller must scan for it.
+
+    The watch is not retried for ever. An error naming the watch limit calls on_degraded and ends
+    the generator at once, and so do two other OSErrors with no batch between them: the caller
+    then scans instead, and the watcher says so once.
     """
     last_notice: float | None = None
     delay = _RESTART_FIRST_SECONDS
+    failures = 0
+
+    def degrade() -> None:
+        gap()
+        if on_degraded is not None:
+            on_degraded()
 
     def gap() -> None:
         if on_gap is not None:
@@ -282,6 +300,7 @@ def inotify_batches(
             ):
                 batch = [(kind, os.fsencode(path)) for kind, path in changes]
                 delay = _RESTART_FIRST_SECONDS
+                failures = 0
                 yield sorted(path for _, path in batch)
                 if any(_root_deleted(root, kind, path) for kind, path in batch):
                     # The watch of a deleted root stays silent for good, even once it is back.
@@ -289,6 +308,9 @@ def inotify_batches(
                     _wait_for_root(root, stop, warn)
                     break
         except RuntimeError as error:
+            if _is_limit(error):
+                degrade()
+                return
             # watchfiles raises the same type for every error in its watcher thread, and puts the
             # file name in the message of the one it raises for a name that isn't UTF-8.
             gap()
@@ -309,15 +331,36 @@ def inotify_batches(
                 delay = min(delay * 2, _RESTART_LONGEST_SECONDS)
             else:
                 _wait_for_root(root, stop, warn)
-        except OSError:
-            # The inotify watch limit, or a folder that can't be watched.
+        except OSError as error:
+            if _is_limit(error):
+                degrade()
+                return
+            # A folder that can't be watched, or another resource limit. Once more, then scan.
+            failures += 1
+            if failures >= 2:
+                degrade()
+                return
             gap()
             notice(
-                "plyrix: the watch could not be started (the inotify watch limit or a "
-                "folder's permissions); retrying"
+                "plyrix: the watch could not be started (a folder's permissions or a system "
+                "limit); retrying"
             )
             stop.wait(delay)
             delay = min(delay * 2, _RESTART_LONGEST_SECONDS)
+
+
+def _is_limit(error: Exception) -> bool:
+    """Say whether a watch error is the inotify watch limit, which a retry can't fix."""
+    return "watch limit" in str(error).lower()
+
+
+def idle_batches(stop: threading.Event) -> Iterator[list[bytes]]:
+    """Yield an empty batch every tick until stop: the loop's clock when no watch is running."""
+    while not stop.is_set():
+        stop.wait(_TICK_MS / 1000)
+        if stop.is_set():
+            return
+        yield []
 
 
 def _root_deleted(root: bytes, kind: object, path: bytes) -> bool:
@@ -755,22 +798,42 @@ def resume(options: Options, status: Status, say: Callable[[str], None]) -> None
     status.covered_until = status.wall()
 
 
-def start_mode(options: Options, *, mountinfo: str) -> tuple[str, str | None]:
-    """Return the watch mode to start in and, when auto picked poll, the line that says why.
+class Start(NamedTuple):
+    """How the watcher starts: its mode, a line for stdout, and a problem for stderr."""
+
+    mode: str
+    line: str | None
+    problem: str | None
+
+
+def start_mode(
+    options: Options,
+    *,
+    mountinfo: str,
+    limit: int | None = None,
+    count: Callable[[bytes], int] = mounts.count_folders,
+) -> Start:
+    """Return the mode to start in, and the lines that say why when it is not the one asked for.
 
     Only auto looks at the filesystem under music_root: a mode set by hand is never changed, so
-    inotify never scans. A filesystem that can't be identified stays inotify.
+    inotify never scans, except that every mode degrades to scan only when the folders pass nine
+    tenths of the inotify limit. A filesystem that can't be identified stays inotify, and a limit
+    that can't be read means no folders are counted.
     """
     found = mounts.mount_of(options.root, mountinfo)
     fstype = None if found is None else found[1]
     mode = mounts.resolve_mode(options.watch_mode, fstype)
+    if limit is not None and mounts.must_degrade(count(options.root), limit):
+        return Start("degraded", None, _LIMIT_LINE)
     if options.watch_mode == "auto" and mode == "poll":
-        return mode, (
+        return Start(
+            mode,
             f"plyrix: music_root (PLYRIX_MUSIC_ROOT) is on {fstype}, where file events may not "
             "arrive, so the watcher also scans its folders every watch_poll_interval "
-            "(PLYRIX_WATCH_POLL_INTERVAL) seconds"
+            "(PLYRIX_WATCH_POLL_INTERVAL) seconds",
+            None,
         )
-    return mode, None
+    return Start(mode, None, None)
 
 
 def serve(options: Options, say: Callable[[str], None], warn: Callable[[str], None]) -> None:
@@ -796,19 +859,34 @@ def serve(options: Options, say: Callable[[str], None], warn: Callable[[str], No
             start_new_session=True,
         )
 
-    mode, line = start_mode(options, mountinfo=mounts.read_mountinfo())
-    if line is not None:
-        say(line)
-    status = Status(started_at=time.time(), mode=mode)
+    start = start_mode(options, mountinfo=mounts.read_mountinfo(), limit=mounts.inotify_limit())
+    if start.line is not None:
+        say(start.line)
+    if start.problem is not None:
+        warn(start.problem)
+    status = Status(started_at=time.time(), mode=start.mode)
     resume(options, status, say)
     supervisor = Supervisor(launch, options.spool_dir, options.settle, say, warn, status=status)
     # The supervisor goes first, so the child is stopped before the last health write.
     tickers: list[Ticker] = [supervisor]
     if options.health_path is not None:
         tickers.append(Heartbeat(options.health_path, options.spool_dir, status, warn))
+
+    def degrade() -> None:
+        status.mode = "degraded"
+        warn(_LIMIT_LINE)
+
+    # The idle batches follow the watch, so the loop keeps ticking, scanning, queuing and draining
+    # after a watch that gave up. Degraded from the start, there is no watch at all.
+    events: Iterable[list[bytes]] = idle_batches(stop)
+    if start.mode != "degraded":
+        events = chain(
+            inotify_batches(options.root, stop, warn, on_gap=status.gap, on_degraded=degrade),
+            events,
+        )
     run(
         options,
-        events=inotify_batches(options.root, stop, warn, on_gap=status.gap),
+        events=events,
         clock=time.monotonic,
         stop=stop,
         say=say,

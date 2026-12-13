@@ -415,21 +415,169 @@ def test_the_watch_asks_watchfiles_to_skip_folders_it_cannot_read(tmp_path: Path
     assert seen["ignore_permission_denied"] is True
 
 
-def test_the_inotify_limit_warns_and_retries_instead_of_crashing(tmp_path: Path) -> None:
-    stop = WaitingStop(None)
-    warned: list[str] = []
+def test_the_inotify_limit_degrades_to_scanning_and_names_the_sysctl(tmp_path: Path) -> None:
+    root = b(lib_of(tmp_path))
+    at_start = threading.Event()
+    degraded: list[str] = []
 
     def full() -> Iterator[set[tuple[object, str]]]:
         raise OSError("OS file watch limit reached")
         yield set()
 
-    fake = Fake(stop, full, full)
-    batches = list(watch.inotify_batches(b(lib_of(tmp_path)), stop, warned.append, watch_fn=fake))
+    fake = Fake(at_start, full, full)
+    warned: list[str] = []
+    batches = list(
+        watch.inotify_batches(
+            root, at_start, warned.append, watch_fn=fake, on_degraded=lambda: degraded.append("x")
+        )
+    )
     assert batches == []
-    assert fake.calls == 3
+    assert fake.calls == 1
+    assert degraded == ["x"]
+
+    mid_run = threading.Event()
+    later: list[str] = []
+
+    def one_batch_then_full() -> Iterator[set[tuple[object, str]]]:
+        yield {(watchfiles.Change.added, os.fsdecode(root) + "/a.flac")}
+        raise RuntimeError("error in underlying watcher: OS file watch limit reached")
+
+    fake = Fake(mid_run, one_batch_then_full, one_batch_then_full)
+    batches = list(
+        watch.inotify_batches(
+            root, mid_run, warned.append, watch_fn=fake, on_degraded=lambda: later.append("x")
+        )
+    )
+    assert batches == [[root + b"/a.flac"]]
+    assert fake.calls == 1
+    assert later == ["x"]
+    assert str(tmp_path) not in "".join(warned)
+
+
+def test_two_other_watch_errors_in_a_row_degrade(tmp_path: Path) -> None:
+    stop = WaitingStop(None)
+    warned: list[str] = []
+    degraded: list[str] = []
+
+    def broken() -> Iterator[set[tuple[object, str]]]:
+        raise OSError("Too many open files")
+        yield set()
+
+    fake = Fake(stop, broken, broken, broken)
+    list(
+        watch.inotify_batches(
+            b(lib_of(tmp_path)),
+            stop,
+            warned.append,
+            watch_fn=fake,
+            on_degraded=lambda: degraded.append("x"),
+        )
+    )
+    assert fake.calls == 2
     assert len(warned) == 1
     assert "retrying" in warned[0]
-    assert str(tmp_path) not in warned[0]
+    assert degraded == ["x"]
+
+
+def test_a_batch_between_two_other_watch_errors_keeps_the_watch_going(tmp_path: Path) -> None:
+    stop = WaitingStop(None)
+    degraded: list[str] = []
+    root = b(lib_of(tmp_path))
+
+    def broken() -> Iterator[set[tuple[object, str]]]:
+        raise OSError("Too many open files")
+        yield set()
+
+    def works_then_breaks() -> Iterator[set[tuple[object, str]]]:
+        yield {(watchfiles.Change.added, os.fsdecode(root) + "/a.flac")}
+        raise OSError("Too many open files")
+
+    fake = Fake(stop, broken, works_then_breaks, broken, broken)
+    list(
+        watch.inotify_batches(
+            root, stop, lambda line: None, watch_fn=fake, on_degraded=lambda: degraded.append("x")
+        )
+    )
+    # An error, a batch, then two in a row: the batch cleared the first, so only the pair degrades.
+    assert fake.calls == 3
+    assert degraded == ["x"]
+
+
+class TicksThenStops(threading.Event):
+    """An event whose wait never sleeps, and which sets itself after a number of waits."""
+
+    def __init__(self, waits: int) -> None:
+        super().__init__()
+        self.left = waits
+
+    def wait(self, timeout: float | None = None) -> bool:
+        self.left -= 1
+        if self.left <= 0:
+            self.set()
+        return self.is_set()
+
+
+def test_a_degraded_watcher_keeps_ticking_and_scanning(tmp_path: Path) -> None:
+    lib = lib_of(tmp_path)
+    copy_track(lib, "Artist/Album")
+    opts = replace(options(tmp_path, settle=2), poll_interval=60.0)
+    status = watch.Status(started_at=time.time(), mode="degraded")
+    stop = TicksThenStops(20)
+    recorder = Recorder()
+    moments = iter(float(n) for n in range(1000))
+    watch.run(
+        opts,
+        events=watch.idle_batches(stop),
+        clock=lambda: next(moments),
+        stop=stop,
+        say=lambda line: None,
+        warn=lambda line: None,
+        tickers=(recorder,),
+        status=status,
+    )
+    assert len(recorder.ticks) >= 10
+    assert recorder.shut == 1
+    assert [event.artist_path for event in queued(opts)] == [str(lib / "Artist" / "Album")]
+    assert status.mode == "degraded"
+
+
+def full_mountinfo(folder: Path) -> str:
+    return mountinfo_for(folder, "ext4")
+
+
+def test_a_library_above_nine_tenths_of_the_limit_starts_degraded_and_names_the_sysctl(
+    tmp_path: Path,
+) -> None:
+    lib = lib_of(tmp_path)
+    opts = options(tmp_path)
+
+    def count(root: bytes) -> int:
+        assert root == opts.root
+        return 10
+
+    start = watch.start_mode(opts, mountinfo=full_mountinfo(lib), limit=10, count=count)
+    assert start.mode == "degraded"
+    assert start.line is None
+    assert start.problem is not None
+    assert "fs.inotify.max_user_watches" in start.problem
+    assert "watch_poll_interval (PLYRIX_WATCH_POLL_INTERVAL)" in start.problem
+    assert str(tmp_path) not in start.problem
+
+    nine = watch.start_mode(opts, mountinfo=full_mountinfo(lib), limit=10, count=lambda root: 9)
+    assert nine == watch.Start("inotify", None, None)
+    unknown = watch.start_mode(opts, mountinfo=full_mountinfo(lib), limit=None, count=count)
+    assert unknown == watch.Start("inotify", None, None)
+
+
+def test_a_degrade_at_start_does_not_count_folders_when_the_limit_is_unknown(
+    tmp_path: Path,
+) -> None:
+    def boom(root: bytes) -> int:
+        raise AssertionError("counted with no limit to compare with")
+
+    opts = options(tmp_path)
+    start = watch.start_mode(opts, mountinfo="", limit=None, count=boom)
+    assert start.mode == "inotify"
 
 
 def test_another_watcher_error_is_not_blamed_on_a_file_name(tmp_path: Path) -> None:
@@ -1793,17 +1941,20 @@ def test_auto_mode_also_scans_on_a_network_filesystem(tmp_path: Path) -> None:
     lib = lib_of(tmp_path)
     opts = replace(options(tmp_path, settle=2), poll_interval=60.0)
 
-    mode, line = watch.start_mode(opts, mountinfo=mountinfo_for(lib, "nfs4"))
+    start = watch.start_mode(opts, mountinfo=mountinfo_for(lib, "nfs4"))
+    mode, line = start.mode, start.line
     assert mode == "poll"
+    assert start.problem is None
     assert line is not None
     assert "nfs4" in line
     assert "watch_poll_interval (PLYRIX_WATCH_POLL_INTERVAL)" in line
     assert str(tmp_path) not in line
 
-    assert watch.start_mode(opts, mountinfo=mountinfo_for(lib, "ext4")) == ("inotify", None)
-    assert watch.start_mode(opts, mountinfo="") == ("inotify", None)
+    local = watch.Start("inotify", None, None)
+    assert watch.start_mode(opts, mountinfo=mountinfo_for(lib, "ext4")) == local
+    assert watch.start_mode(opts, mountinfo="") == local
     by_hand = replace(opts, watch_mode="inotify")
-    assert watch.start_mode(by_hand, mountinfo=mountinfo_for(lib, "nfs4")) == ("inotify", None)
+    assert watch.start_mode(by_hand, mountinfo=mountinfo_for(lib, "nfs4")) == local
 
     # With that mode and no file event ever arriving, the scan queues a copied album.
     copy_track(lib, "Artist/Album")

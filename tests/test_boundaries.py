@@ -19,7 +19,11 @@ from plyrix import sidecars
 ROOT = Path(__file__).resolve().parents[1]
 _PROC_FDS = "/proc/self/fd"
 # System paths src may name as a literal, each by exact match only.
-_SYSTEM_PATHS = ("/run/secrets", "/proc/self/mountinfo")
+_SYSTEM_PATHS = (
+    "/run/secrets",
+    "/proc/self/mountinfo",
+    "/proc/sys/fs/inotify/max_user_watches",
+)
 _NO_CACHES = shutil.ignore_patterns("__pycache__")
 
 # Built at run time so that no tracked file holds an old name, including this one.
@@ -307,7 +311,7 @@ STDLIB_ALLOWED = {
     "plyrix.lidarr": {"collections", "dataclasses", "os"},
     "plyrix.lrc": {"re"},
     "plyrix.lrclib": {"enum", "unicodedata"},
-    "plyrix.mounts": {"os", "pathlib", "re"},
+    "plyrix.mounts": {"fractions", "os", "pathlib", "re"},
     "plyrix.matching": {"collections", "dataclasses", "hashlib", "math", "re", "unicodedata"},
     "plyrix.plex": {"collections", "dataclasses", "enum", "json", "os"},
     "plyrix.pipeline": {
@@ -349,6 +353,7 @@ STDLIB_ALLOWED = {
     "plyrix.watch": {
         "collections",
         "dataclasses",
+        "itertools",
         "os",
         "pathlib",
         "signal",
@@ -1054,6 +1059,9 @@ def find_absolute_paths(source: str) -> list[str]:
         ('"/proc/self/mountinfox"', True),
         ('"/proc/self/mountinfo/x"', True),
         ('"/proc/self/mounts"', True),
+        ('"/proc/sys/fs/inotify/max_user_watches"', False),
+        ('"/proc/sys/fs/inotify/max_user_watchesx"', True),
+        ('"/proc/sys/fs/inotify/max_user_instances"', True),
         ('"http://host/api"', False),
         ('"v/a"', False),
         ('f"{x:/>4}"', False),
