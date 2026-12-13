@@ -631,3 +631,44 @@ def test_an_album_copied_while_the_watcher_was_stopped_gets_lyrics_after_a_resta
     assert not any("plyrix run" in line for line in lines)
     assert first_stderr.splitlines() == [NOTICE]
     assert second_stderr.splitlines() == [NOTICE]
+
+
+def test_poll_mode_is_reported_by_plyrix_health_and_an_album_still_gets_lyrics(
+    tmp_path: Path, stub_lrclib: StubLrclib, run_cli: RunCli, inotify_works: None
+) -> None:
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    settle = 1
+    env = {
+        "PLYRIX_MUSIC_ROOT": str(lib),
+        "PLYRIX_LRCLIB_URL": stub_lrclib.base_url,
+        "PLYRIX_WATCH_SETTLE": str(settle),
+        "PLYRIX_WATCH_MODE": "poll",
+        "PLYRIX_WATCH_POLL_INTERVAL": "2",
+        "PLYRIX_VERBOSE": "1",
+    }
+    health_file = state_db_path(tmp_path).parent / "watch-health.json"
+    proc = start_cli(tmp_path, ["watch"], env)
+    try:
+        lines = read_lines(proc)
+        assert wait_for(lines, lambda: WATCHING in lines, 20), lines
+        assert wait_for(lines, health_file.exists, 10), lines
+
+        running = run_cli(["health"], env)
+        assert running.returncode == 0, running.stdout
+        out = running.stdout.decode().splitlines()
+        assert len(out) == 1
+        assert out[0].startswith("ok mode=poll")
+
+        tracks = [copy_track(lib, "Artist/Album", name) for name in ("01.flac", "02.flac")]
+        lyrics = [track.with_suffix(".lrc") for track in tracks]
+        assert wait_for(lines, lambda: all(path.exists() for path in lyrics), settle + 60), lines
+
+        proc.send_signal(signal.SIGTERM)
+        assert proc.wait(timeout=30) == 0
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+    stderr = proc.stderr.read().decode() if proc.stderr else ""
+    assert stderr.splitlines() == [NOTICE]

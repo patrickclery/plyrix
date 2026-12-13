@@ -149,6 +149,12 @@ class Settings(BaseSettings):
     # A folder that never goes quiet, such as a long copy or a seeding torrent, is still queued
     # after this long.
     watch_max_wait: float = Field(default=600.0, gt=0, allow_inf_nan=False)
+    # How the watcher hears changes. File events do not arrive on every mount, so `poll` also
+    # scans folder times; `auto` chooses from the mount (never watchfiles' force_polling, which
+    # would stat the whole tree on a timer and hide that events work).
+    watch_mode: Literal["auto", "inotify", "poll"] = "auto"
+    # How often that scan runs. The user's own setting: a tiny value rescans a large tree often.
+    watch_poll_interval: float = Field(default=60.0, gt=0, allow_inf_nan=False)
 
     @field_validator(
         "music_root", "state_db", "report_file", "plex_music_root", "lidarr_spool", mode="before"
@@ -230,6 +236,7 @@ class Settings(BaseSettings):
         "lidarr_budget",
         "watch_settle",
         "watch_max_wait",
+        "watch_poll_interval",
         mode="before",
     )
     @classmethod

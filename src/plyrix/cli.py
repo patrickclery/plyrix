@@ -618,6 +618,8 @@ def watch_command(
         config_file=config_file,
         excludes=tuple(settings.excludes),
         health_path=config.watch_health_file(settings),
+        watch_mode=settings.watch_mode,
+        poll_interval=settings.watch_poll_interval,
     )
     try:
         watch.serve(options, typer.echo, lambda line: typer.echo(line, err=True))

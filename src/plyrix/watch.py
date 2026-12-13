@@ -59,6 +59,12 @@ _HEALTH_WARN_SECONDS = 60.0
 # skew between the watcher and a remote writer. It reaches back at least watch_max_wait too, as a
 # folder still settling when the watcher stopped can have last changed that long before it.
 _SKEW_SECONDS = 600.0
+# CONTEXT [Mounts]: the poll scan reaches back past the last scan's start by this much, or two
+# intervals if longer, because NFS attribute caching can hold a folder's new mtime back for a
+# while (RESEARCH A6), and a change held back that long is still seen by a later scan.
+_POLL_MARGIN_SECONDS = 120.0
+# The modes in which the folder scan runs beside inotify.
+_SCANNING_MODES = ("poll", "degraded")
 _FIRST_START = (
     "plyrix: this is the first watch here, so nothing added before now is queued; "
     "run plyrix run once if it has not run since that music arrived"
@@ -77,6 +83,8 @@ class Options:
     config_file: Path | None = None
     excludes: tuple[str, ...] = ()
     health_path: Path | None = None
+    watch_mode: str = "auto"
+    poll_interval: float = 60.0
 
 
 def drain_command(options: Options) -> list[str]:
@@ -336,6 +344,7 @@ def run(
     settler = settle.Settler(options.settle, options.max_wait)
     # Folders to run whole, with no track list: a tree past the arrivals cap.
     trees: set[bytes] = set()
+    poll = _Poll()
     announced = False
     try:
         for batch in events:
@@ -355,13 +364,20 @@ def run(
                     settler.changed(arrival.folder, clock())
                     if arrival.tree:
                         trees.add(arrival.folder)
+            polling = status is not None and status.mode in _SCANNING_MODES
+            if status is not None and polling and poll.due(now, options.poll_interval):
+                for arrival in _poll_scan(options, status, poll, stop, clock, tickers, now):
+                    settler.changed(arrival.folder, now)
+                    if arrival.tree:
+                        trees.add(arrival.folder)
             for folder in settler.due(now):
+                poll.settled(folder)
                 try:
                     if folder in trees:
                         trees.discard(folder)
                         _queue_tree(options, folder, say)
-                    else:
-                        _queue(options, folder, say)
+                    elif _queue(options, folder, say) and polling and status is not None:
+                        poll.remember(folder, status.wall())
                 except (spool.SpoolError, OSError):
                     warn(
                         "plyrix: lidarr_spool (PLYRIX_LIDARR_SPOOL) can't be written, so an "
@@ -407,6 +423,92 @@ def _catch_up(
     return arrivals.capped(options.root, scan.folders)
 
 
+@dataclass(frozen=True)
+class _Queued:
+    """What the watcher saw of a folder when it queued it."""
+
+    mtime: float
+
+
+class _Poll:
+    """The poll scan's memory: when it last ran and the folders the watcher queued.
+
+    A scan's window overlaps the last one's, so a folder found twice must not be queued twice
+    (RESEARCH Pitfall 3): a folder whose mtime is the one it was queued or fed to the settler
+    with is skipped.
+    """
+
+    def __init__(self) -> None:
+        # The loop-clock time of the last scan, and the wall-clock start of the last complete one.
+        self.last_at: float | None = None
+        self.last_start: float | None = None
+        self.queued: dict[bytes, _Queued] = {}
+        # Folders fed to the settler and not yet queued, with the mtime they were fed with.
+        self.fed: dict[bytes, float] = {}
+
+    def due(self, now: float, interval: float) -> bool:
+        return self.last_at is None or now - self.last_at >= interval
+
+    def settled(self, folder: bytes) -> None:
+        self.fed.pop(folder, None)
+
+    def remember(self, folder: bytes, wall: float) -> None:
+        try:
+            mtime = os.lstat(folder).st_mtime
+        except OSError:
+            return
+        self.queued[folder] = _Queued(mtime)
+
+    def fresh(self, scan: arrivals.Scan) -> list[bytes]:
+        """Return the scan's folders that are not already queued or waiting with that mtime."""
+        found: list[bytes] = []
+        aligned = len(scan.mtimes) == len(scan.folders)
+        for index, folder in enumerate(scan.folders):
+            if aligned:
+                mtime = scan.mtimes[index]
+                known = self.queued.get(folder)
+                if known is not None and known.mtime == mtime:
+                    continue
+                if self.fed.get(folder) == mtime:
+                    continue
+                self.fed[folder] = mtime
+            found.append(folder)
+        return found
+
+
+def _poll_scan(
+    options: Options,
+    status: Status,
+    poll: _Poll,
+    stop: threading.Event,
+    clock: Callable[[], float],
+    tickers: Sequence[Ticker],
+    now: float,
+) -> list[arrivals.Arrival]:
+    """Scan folder times and return the folders to settle.
+
+    The scan reaches back past the last complete scan's start by the larger of the margin and two
+    intervals. Coverage moves, through Status.cover, only when the scan walked the whole tree.
+    """
+    poll.last_at = now
+    start = status.wall()
+    previous = status.started_at if poll.last_start is None else poll.last_start
+    since = previous - max(_POLL_MARGIN_SECONDS, 2 * options.poll_interval)
+
+    def progress() -> None:
+        for ticker in tickers:
+            ticker.tick(clock())
+
+    scan = arrivals.changed_dirs(
+        options.root, since, options.excludes, stop=stop.is_set, progress=progress
+    )
+    found = poll.fresh(scan)
+    if scan.complete:
+        poll.last_start = start
+        status.cover(since, start)
+    return arrivals.capped(options.root, found)
+
+
 def _shut_down(tickers: Sequence[Ticker]) -> None:
     """Shut each ticker down in order, and the rest even when one raises."""
     if not tickers:
@@ -417,10 +519,12 @@ def _shut_down(tickers: Sequence[Ticker]) -> None:
         _shut_down(tickers[1:])
 
 
-def _queue(options: Options, folder: bytes, say: Callable[[str], None]) -> None:
+def _queue(options: Options, folder: bytes, say: Callable[[str], None]) -> bool:
+    """Queue the folder and return True, unless it holds no audio any more."""
     if not arrivals.holds_audio(options.root, folder, options.excludes):
-        return
+        return False
     _put(options, folder, say)
+    return True
 
 
 def _queue_tree(options: Options, folder: bytes, say: Callable[[str], None]) -> None:
@@ -643,7 +747,9 @@ def serve(options: Options, say: Callable[[str], None], warn: Callable[[str], No
             start_new_session=True,
         )
 
-    status = Status(started_at=time.time())
+    status = Status(
+        started_at=time.time(), mode="poll" if options.watch_mode == "poll" else "inotify"
+    )
     resume(options, status, say)
     supervisor = Supervisor(launch, options.spool_dir, options.settle, say, warn, status=status)
     # The supervisor goes first, so the child is stopped before the last health write.

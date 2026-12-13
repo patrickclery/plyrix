@@ -1463,3 +1463,44 @@ def test_catch_up_queues_again_an_album_that_got_lyrics_since_covered_until(
     go(opts, status, quiet(4))
 
     assert [event.artist_path for event in queued(opts)] == [str(lib / "A" / "B")]
+
+
+def test_with_no_file_events_poll_mode_queues_an_arriving_album(tmp_path: Path) -> None:
+    lib = lib_of(tmp_path)
+    opts = replace(options(tmp_path, settle=0.5), poll_interval=0.5)
+    status = watch.Status(started_at=time.time(), mode="poll")
+    stop = threading.Event()
+
+    def silent() -> Iterator[Batch]:
+        # No file event ever arrives, as on a mount that delivers none.
+        while not stop.is_set():
+            time.sleep(0.05)
+            yield []
+
+    runner = threading.Thread(
+        target=watch.run,
+        kwargs={
+            "options": opts,
+            "events": silent(),
+            "clock": time.monotonic,
+            "stop": stop,
+            "say": lambda line: None,
+            "warn": lambda line: None,
+            "status": status,
+        },
+    )
+    runner.start()
+    try:
+        time.sleep(0.2)
+        copy_track(lib, "Artist/Album")
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and not queued(opts):
+            time.sleep(0.05)
+        # Later scans overlap this one's window, and must not queue the album again.
+        time.sleep(1.5)
+        found = queued(opts)
+    finally:
+        stop.set()
+        runner.join(timeout=10)
+
+    assert [event.artist_path for event in found] == [str(lib / "Artist" / "Album")]

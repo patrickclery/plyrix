@@ -35,10 +35,15 @@ class Arrival:
 
 @dataclass(frozen=True)
 class Scan:
-    """The folders a folder-time scan found, sorted, and whether it walked the whole tree."""
+    """The folders a folder-time scan found, sorted, and whether it walked the whole tree.
+
+    mtimes holds each found folder's mtime, in the same order; a scan made by hand may leave it
+    empty.
+    """
 
     folders: tuple[bytes, ...]
     complete: bool
+    mtimes: tuple[float, ...] = ()
 
 
 def is_audio(name: bytes) -> bool:
@@ -130,7 +135,7 @@ def changed_dirs(
         return Scan((), False)
     if stop is not None and stop():
         return Scan((), False)
-    found: list[bytes] = []
+    found: list[tuple[bytes, float]] = []
     visited = 0
     # (folder, its mtime, whether it or a folder above it was moved in)
     pending = [(root, top.st_mtime, False)]
@@ -141,7 +146,7 @@ def changed_dirs(
             if progress is not None:
                 progress()
             if stop is not None and stop():
-                return Scan(tuple(sorted(found)), False)
+                return _scan(found, complete=False)
         changed = moved_in or mtime >= since
         holds = False
         try:
@@ -169,8 +174,15 @@ def changed_dirs(
         except OSError:
             continue
         if changed and holds:
-            found.append(directory)
-    return Scan(tuple(sorted(found)), True)
+            found.append((directory, mtime))
+    return _scan(found, complete=True)
+
+
+def _scan(found: list[tuple[bytes, float]], *, complete: bool) -> Scan:
+    ordered = sorted(found)
+    return Scan(
+        tuple(folder for folder, _ in ordered), complete, tuple(mtime for _, mtime in ordered)
+    )
 
 
 def capped(root: bytes, folders: Sequence[bytes]) -> list[Arrival]:
