@@ -13,10 +13,11 @@ to audio, and SQLite's ATTACH reaches a path the connect event doesn't name. tes
 states all three.
 """
 
+import contextlib
 import os
 import re
 import sys
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from typing import Any
 from urllib.parse import unquote_to_bytes, urlsplit
 
@@ -56,7 +57,8 @@ _SPAWN = frozenset(
 )
 
 # What CPython 3.13 and 3.14 raise for one subprocess.Popen: 3.13 raises Popen only, 3.14 also
-# raises os.posix_spawn (RESEARCH A3). Every other spawn event still trips under allow_spawn.
+# raises os.posix_spawn (RESEARCH A3). Under allow_spawn these pass only for this interpreter
+# inside spawning(); every other spawn event still trips.
 _POPEN = frozenset({"subprocess.Popen", "os.posix_spawn"})
 
 _MEMORY = b":memory:"
@@ -65,8 +67,34 @@ _URI_PREFIX = b"file:"
 _roots: tuple[bytes, ...] = ()
 _read_only = False
 _allow_spawn = False
+_spawning = False
 # Sticky, so the CLI still fails a run when something swallowed the exception.
 tripped: list[str] = []
+
+
+@contextlib.contextmanager
+def spawning() -> Iterator[None]:
+    """Mark the launches `plyrix watch` makes of its own `plyrix drain` child.
+
+    Only a spawn of this interpreter made inside the block passes, and only when install() was
+    given allow_spawn. The flag is reset on the way out, an exception included.
+    """
+    global _spawning
+    _spawning = True
+    try:
+        yield
+    finally:
+        _spawning = False
+
+
+def _own_spawn(event: str, args: tuple[Any, ...]) -> bool:
+    """Whether this is the watcher's own launch: this interpreter, inside spawning()."""
+    if not (_allow_spawn and _spawning and event in _POPEN) or not args:
+        return False
+    try:
+        return os.fsencode(args[0]) == os.fsencode(sys.executable)
+    except TypeError:
+        return False
 
 
 def _resolve(path: Any, dir_fd: int | None = -1) -> list[bytes]:
@@ -150,7 +178,7 @@ def _hook(event: str, args: tuple[Any, ...]) -> None:
         database = _database_path(args[0])
         if database != _MEMORY and any(_under(path) for path in _resolve(database)):
             _trip(event, "database inside the library")
-    elif event in _SPAWN and not (_allow_spawn and event in _POPEN):
+    elif event in _SPAWN and not _own_spawn(event, args):
         _trip(event, "plyrix never spawns a process or loads native code at run time")
 
 
@@ -162,7 +190,8 @@ def install(
     """Start the tripwire. Python has no way to remove it, so call this once per process.
 
     With read_only, no name under a root is allowed, sidecars and temps included. With
-    allow_spawn, a subprocess.Popen passes, which is how `plyrix watch` starts its drain; os.fork,
+    allow_spawn, a subprocess.Popen of this interpreter made inside spawning() passes, which is how
+    `plyrix watch` starts its drain; any other program, a Popen outside spawning(), os.fork,
     os.system, os.exec and native code loading still trip.
     """
     global _allow_spawn, _read_only, _roots

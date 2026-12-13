@@ -21,7 +21,7 @@ from typing import NamedTuple, Protocol
 
 import watchfiles
 
-from plyrix import arrivals, health, lidarr, mounts, report, settle, spool
+from plyrix import arrivals, guard, health, lidarr, mounts, report, settle, spool
 from plyrix.domain import show
 
 # A tick at least this often, in milliseconds, so the settle rule is checked on a quiet tree.
@@ -1285,14 +1285,15 @@ def serve(options: Options, say: Callable[[str], None], warn: Callable[[str], No
         # A fixed argv with no shell and no user-controlled part but the --config path. A new
         # session keeps a terminal's Ctrl-C from reaching the child, so only the supervisor
         # stops it.
-        return subprocess.Popen(  # noqa: S603
-            drain_command(options, refresh_only=kind == _RETRY),
-            env={**os.environ, "PLYRIX_VERBOSE": "0"},
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            start_new_session=True,
-        )
+        with guard.spawning():
+            return subprocess.Popen(  # noqa: S603
+                drain_command(options, refresh_only=kind == _RETRY),
+                env={**os.environ, "PLYRIX_VERBOSE": "0"},
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                start_new_session=True,
+            )
 
     start = start_mode(options, mountinfo=mounts.read_mountinfo(), limit=mounts.inotify_limit())
     if start.line is not None:

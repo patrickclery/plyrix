@@ -917,11 +917,16 @@ def test_read_only_allows_a_read_and_a_write_outside(lib: Path, outside: Path, o
 # `plyrix watch` is read-only on the library and may start one child. allow_spawn lets a
 # subprocess.Popen through and nothing else (RESEARCH A3), so the drain it starts is the only spawn.
 POPEN = 'subprocess.Popen([sys.executable, "-c", "pass"]).wait()'
+SPAWNING_POPEN = f"""
+with guard.spawning():
+    {POPEN}
+"""
 WATCH_ALLOWS = [
-    Op("popen", POPEN, changes=False),
+    Op("popen_inside_spawning", SPAWNING_POPEN, changes=False),
     Op("read_audio", 'assert open(audio, "rb").read(4) == b"fLaC"', changes=False),
 ]
 WATCH_REFUSES = [
+    Op("popen_outside_spawning", POPEN, changes=False),
     Op("os_system", 'os.system("true")', changes=False),
     Op(
         "os_fork",
