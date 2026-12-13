@@ -55,6 +55,14 @@ _READ_SECONDS = 0.05
 # this often.
 _HEARTBEAT_SECONDS = 30.0
 _HEALTH_WARN_SECONDS = 60.0
+# CONTEXT [Catch-up]: the catch-up scan reaches back this far before covered_until, for clock
+# skew between the watcher and a remote writer. It reaches back at least watch_max_wait too, as a
+# folder still settling when the watcher stopped can have last changed that long before it.
+_SKEW_SECONDS = 600.0
+_FIRST_START = (
+    "plyrix: this is the first watch here, so nothing added before now is queued; "
+    "run plyrix run once if it has not run since that music arrived"
+)
 
 
 @dataclass(frozen=True)
@@ -104,11 +112,34 @@ class Status:
     last_event: float | None = None
     last_drain: health.Drain | None = None
     watch_missed: int = 0
+    # Everything that changed before this was seen by a watch or a completed scan.
+    covered_until: float | None = None
+    caught_up: bool = True
+    # Where the pending scan starts from, or None when none is pending.
+    scan_from: float | None = None
     wall: Callable[[], float] = field(default=time.time, repr=False, compare=False)
 
     def heard(self) -> None:
         """Note that a change was heard under music_root."""
         self.last_event = self.wall()
+
+    def gap(self) -> None:
+        """Note that the watch was deaf for a while, so a scan must reach back to covered_until.
+
+        Coverage stays where it was: only a completed scan moves it, through cover.
+        """
+        if self.scan_from is None:
+            self.scan_from = self.wall() if self.covered_until is None else self.covered_until
+        self.caught_up = False
+
+    def cover(self, since: float, scan_start: float) -> None:
+        """Move covered_until to scan_start after a complete scan that began at since.
+
+        Coverage stays one unbroken span: a scan that began after covered_until left a stretch
+        nobody looked at, so it moves nothing.
+        """
+        if self.covered_until is None or since <= self.covered_until:
+            self.covered_until = scan_start
 
     def drained(self, exit_code: int, counts: dict[str, int]) -> None:
         """Note the drain that just ended: its exit code and the counts it printed."""
@@ -175,6 +206,8 @@ class Heartbeat:
             oldest_entry_age=oldest,
             last_drain=status.last_drain,
             watch_missed=status.watch_missed,
+            covered_until=status.covered_until,
+            caught_up=status.caught_up,
         )
         try:
             report.write(self._path, health.payload(snapshot), parents=True)
@@ -305,6 +338,11 @@ def run(
                     settler.changed(arrival.folder, now)
                     if arrival.tree:
                         trees.add(arrival.folder)
+            if status is not None and status.scan_from is not None and not stop.is_set():
+                for arrival in _catch_up(options, status, stop, clock, tickers):
+                    settler.changed(arrival.folder, clock())
+                    if arrival.tree:
+                        trees.add(arrival.folder)
             for folder in settler.due(now):
                 try:
                     if folder in trees:
@@ -325,6 +363,38 @@ def run(
         _shut_down(tickers)
 
 
+def _catch_up(
+    options: Options,
+    status: Status,
+    stop: threading.Event,
+    clock: Callable[[], float],
+    tickers: Sequence[Ticker],
+) -> list[arrivals.Arrival]:
+    """Scan for folders that changed while the watch was down, once the watch is up.
+
+    Returns the folders to settle. Coverage moves, and the watcher counts as caught up, only when
+    the scan walked the whole tree: a stop leaves both as they were, so nothing is lost.
+    """
+    if status.scan_from is None:
+        return []
+    since = status.scan_from - max(_SKEW_SECONDS, options.max_wait)
+    scan_start = status.wall()
+
+    def progress() -> None:
+        for ticker in tickers:
+            ticker.tick(clock())
+
+    scan = arrivals.changed_dirs(
+        options.root, since, options.excludes, stop=stop.is_set, progress=progress
+    )
+    if not scan.complete:
+        return []
+    status.cover(since, scan_start)
+    status.scan_from = None
+    status.caught_up = True
+    return arrivals.capped(options.root, scan.folders)
+
+
 def _shut_down(tickers: Sequence[Ticker]) -> None:
     """Shut each ticker down in order, and the rest even when one raises."""
     if not tickers:
@@ -336,7 +406,7 @@ def _shut_down(tickers: Sequence[Ticker]) -> None:
 
 
 def _queue(options: Options, folder: bytes, say: Callable[[str], None]) -> None:
-    if not arrivals.holds_audio(folder):
+    if not arrivals.holds_audio(options.root, folder, options.excludes):
         return
     _put(options, folder, say)
 
@@ -516,6 +586,28 @@ def _counts(stdout: bytes) -> dict[str, int]:
     return found
 
 
+def resume(options: Options, status: Status, say: Callable[[str], None]) -> None:
+    """Read the last health file and set where the catch-up scan starts, or say it is a first start.
+
+    A file with a covered_until gives the scan its start. A missing, unreadable or untrusted file,
+    or one with no covered_until, is a first start: nothing older is scanned or queued, as that
+    would be the whole library, and the line says what to run instead.
+    """
+    previous: health.Snapshot | None = None
+    if options.health_path is not None:
+        try:
+            previous = health.parse(spool.read_capped(options.health_path, health.MAX_BYTES))
+        except (OSError, spool.SpoolError):
+            previous = None
+    if previous is not None and previous.covered_until is not None:
+        status.covered_until = previous.covered_until
+        status.scan_from = previous.covered_until
+        status.caught_up = False
+        return
+    say(_FIRST_START)
+    status.covered_until = status.wall()
+
+
 def serve(options: Options, say: Callable[[str], None], warn: Callable[[str], None]) -> None:
     """Watch until SIGTERM or SIGINT, draining what arrives with one child at a time."""
     stop = threading.Event()
@@ -540,6 +632,7 @@ def serve(options: Options, say: Callable[[str], None], warn: Callable[[str], No
         )
 
     status = Status(started_at=time.time())
+    resume(options, status, say)
     supervisor = Supervisor(launch, options.spool_dir, options.settle, say, warn, status=status)
     # The supervisor goes first, so the child is stopped before the last health write.
     tickers: list[Ticker] = [supervisor]

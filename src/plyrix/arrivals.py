@@ -2,7 +2,7 @@
 never opens a file. Paths are bytes, as everywhere in plyrix."""
 
 import os
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from plyrix import walker
@@ -20,6 +20,9 @@ _HIDDEN_FOLDER_PREFIXES = (b".Trash",)
 # CONTEXT [Grouping]: a tree with more audio folders than this is queued as one whole-folder
 # entry, as an unchanged track costs a run one stat, and a listing of each folder would not.
 _TREE_CAP = 200
+# A scan checks the stop flag and reports progress this often, so SIGTERM stays prompt and the
+# heartbeat keeps beating while it walks a long tree (RESEARCH Pitfall 4).
+_SCAN_STEP = 200
 
 
 @dataclass(frozen=True)
@@ -28,6 +31,14 @@ class Arrival:
 
     folder: bytes
     tree: bool
+
+
+@dataclass(frozen=True)
+class Scan:
+    """The folders a folder-time scan found, sorted, and whether it walked the whole tree."""
+
+    folders: tuple[bytes, ...]
+    complete: bool
 
 
 def is_audio(name: bytes) -> bool:
@@ -64,7 +75,9 @@ def classify(root: bytes, path: bytes, excludes: Sequence[str] = ()) -> list[Arr
                         if entry.is_dir(follow_symlinks=False):
                             if not _ignored(root, entry.path, excludes, is_file=False):
                                 pending.append(entry.path)
-                        elif is_audio(entry.name):
+                        elif is_audio(entry.name) and not walker.is_excluded(
+                            root, entry.path, excludes
+                        ):
                             holds_audio = True
                     except OSError:
                         continue
@@ -77,13 +90,94 @@ def classify(root: bytes, path: bytes, excludes: Sequence[str] = ()) -> list[Arr
     return [Arrival(folder, False) for folder in sorted(found)]
 
 
-def holds_audio(folder: bytes) -> bool:
-    """Say whether folder directly holds a plain audio file."""
+def holds_audio(root: bytes, folder: bytes, excludes: Sequence[str] = ()) -> bool:
+    """Say whether folder directly holds a plain audio file that no exclude pattern matches."""
     try:
         with os.scandir(folder) as listing:
-            return any(is_audio(entry.name) and _is_plain_file(entry) for entry in listing)
+            return any(
+                is_audio(entry.name)
+                and _is_plain_file(entry)
+                and not walker.is_excluded(root, entry.path, excludes)
+                for entry in listing
+            )
     except OSError:
         return False
+
+
+def changed_dirs(
+    root: bytes,
+    since: float,
+    excludes: Sequence[str] = (),
+    *,
+    stop: Callable[[], bool] | None = None,
+    progress: Callable[[], None] | None = None,
+) -> Scan:
+    """Return the folders under root that directly hold audio and changed at or after since.
+
+    A folder changed when its mtime is at or after since, or when it was moved in: its ctime is at
+    or after since and so is its parent's mtime, and every folder under a moved-in folder counts
+    too. A copy that keeps old times into an existing artist folder is found this way, and a bulk
+    chmod, which moves ctime alone, is not. Tracks copied with their old times into an album
+    folder that already existed move no folder time and are left to the daily run.
+
+    Only folders are stat-ed and listed, never followed through a symlink, and nothing is
+    written. Every _SCAN_STEP folders it calls progress and stops, incomplete, when stop says so.
+    A folder that can't be listed is skipped, as the walker skips it.
+    """
+    try:
+        top = os.lstat(root)
+    except OSError:
+        return Scan((), False)
+    if stop is not None and stop():
+        return Scan((), False)
+    found: list[bytes] = []
+    visited = 0
+    # (folder, its mtime, whether it or a folder above it was moved in)
+    pending = [(root, top.st_mtime, False)]
+    while pending:
+        directory, mtime, moved_in = pending.pop()
+        visited += 1
+        if visited % _SCAN_STEP == 0:
+            if progress is not None:
+                progress()
+            if stop is not None and stop():
+                return Scan(tuple(sorted(found)), False)
+        changed = moved_in or mtime >= since
+        holds = False
+        try:
+            with os.scandir(directory) as listing:
+                for entry in listing:
+                    try:
+                        if entry.is_symlink():
+                            continue
+                        if entry.is_dir(follow_symlinks=False):
+                            if _ignored(root, entry.path, excludes, is_file=False):
+                                continue
+                            info = entry.stat(follow_symlinks=False)
+                            moved = moved_in or (info.st_ctime >= since and mtime >= since)
+                            pending.append((entry.path, info.st_mtime, moved))
+                        elif (
+                            changed
+                            and not holds
+                            and is_audio(entry.name)
+                            and entry.is_file(follow_symlinks=False)
+                            and not walker.is_excluded(root, entry.path, excludes)
+                        ):
+                            holds = True
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+        if changed and holds:
+            found.append(directory)
+    return Scan(tuple(sorted(found)), True)
+
+
+def capped(root: bytes, folders: Sequence[bytes]) -> list[Arrival]:
+    """Return one arrival per folder, or one tree arrival for root past the cap."""
+    if len(folders) > _TREE_CAP:
+        return [Arrival(root, True)]
+    return [Arrival(folder, False) for folder in folders]
 
 
 def _is_plain_file(entry: "os.DirEntry[bytes]") -> bool:

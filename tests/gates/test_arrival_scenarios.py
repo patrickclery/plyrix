@@ -579,3 +579,55 @@ def test_a_running_watcher_is_healthy_and_a_stopped_one_is_not(
     assert out[0].endswith("(the watcher stopped)")
     stderr = proc.stderr.read().decode() if proc.stderr else ""
     assert stderr.splitlines() == [NOTICE]
+
+
+def test_an_album_copied_while_the_watcher_was_stopped_gets_lyrics_after_a_restart(
+    tmp_path: Path, stub_lrclib: StubLrclib, inotify_works: None
+) -> None:
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    env = {
+        "PLYRIX_MUSIC_ROOT": str(lib),
+        "PLYRIX_LRCLIB_URL": stub_lrclib.base_url,
+        "PLYRIX_WATCH_SETTLE": "1",
+        "PLYRIX_VERBOSE": "1",
+    }
+    health_file = state_db_path(tmp_path).parent / "watch-health.json"
+
+    first = start_cli(tmp_path, ["watch"], env)
+    try:
+        first_lines = read_lines(first)
+        assert wait_for(first_lines, lambda: WATCHING in first_lines, 20), first_lines
+        assert wait_for(first_lines, health_file.exists, 10), first_lines
+        assert len([line for line in first_lines if "plyrix run" in line]) == 1, first_lines
+        first.send_signal(signal.SIGTERM)
+        assert first.wait(timeout=30) == 0
+    finally:
+        if first.poll() is None:
+            first.kill()
+            first.wait()
+    first_stderr = first.stderr.read().decode() if first.stderr else ""
+
+    # The copy lands after the watcher stopped, so only the restart scan can find it.
+    time.sleep(0.1)
+    tracks = [copy_track(lib, "Artist/Album", name) for name in ("01.flac", "02.flac")]
+    lyrics = [track.with_suffix(".lrc") for track in tracks]
+
+    second = start_cli(tmp_path, ["watch"], env)
+    try:
+        lines = read_lines(second)
+        assert wait_for(lines, lambda: WATCHING in lines, 20), lines
+        settle = 1
+        assert wait_for(lines, lambda: all(path.exists() for path in lyrics), settle + 60), lines
+        assert wait_for(lines, lambda: any(line.startswith(SUMMARY) for line in lines), 30), lines
+        second.send_signal(signal.SIGTERM)
+        assert second.wait(timeout=30) == 0
+    finally:
+        if second.poll() is None:
+            second.kill()
+            second.wait()
+    second_stderr = second.stderr.read().decode() if second.stderr else ""
+    assert [line for line in lines if line.startswith("queued ")] == ["queued Artist/Album"]
+    assert not any("plyrix run" in line for line in lines)
+    assert first_stderr.splitlines() == [NOTICE]
+    assert second_stderr.splitlines() == [NOTICE]

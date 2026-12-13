@@ -44,6 +44,8 @@ class Snapshot:
     oldest_entry_age: float | None = None
     last_drain: Drain | None = None
     watch_missed: int = 0
+    covered_until: float | None = None
+    caught_up: bool = True
 
 
 def payload(snapshot: Snapshot) -> dict[str, object]:
@@ -70,6 +72,8 @@ def payload(snapshot: Snapshot) -> dict[str, object]:
             }
         ),
         "watch_missed": snapshot.watch_missed,
+        "covered_until": snapshot.covered_until,
+        "caught_up": snapshot.caught_up,
     }
 
 
@@ -108,6 +112,11 @@ def _snapshot(loaded: object) -> Snapshot:
         stopped = False
     if not isinstance(stopped, bool):
         raise _Untrusted
+    caught_up = loaded.get("caught_up", True)
+    if caught_up is None:
+        caught_up = True
+    if not isinstance(caught_up, bool):
+        raise _Untrusted
     drain = loaded.get("last_drain")
     return Snapshot(
         heartbeat=_time(loaded, "heartbeat"),
@@ -119,6 +128,8 @@ def _snapshot(loaded: object) -> Snapshot:
         oldest_entry_age=_optional_time(loaded, "oldest_entry_age"),
         last_drain=None if drain is None else _drain(drain),
         watch_missed=_count(loaded, "watch_missed"),
+        covered_until=_optional_time(loaded, "covered_until"),
+        caught_up=caught_up,
     )
 
 
