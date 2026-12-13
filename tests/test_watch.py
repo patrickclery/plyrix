@@ -20,6 +20,12 @@ from plyrix import arrivals, cli, health, lidarr, spool, watch
 Batch = list[bytes]
 
 
+def added(batches: Iterable[Batch]) -> Iterator[list[watch.Event]]:
+    """Wrap each path of each batch as an added event, so it always counts as a change."""
+    for batch in batches:
+        yield [watch.Event(path, "added") for path in batch]
+
+
 def lib_of(tmp_path: Path) -> Path:
     lib = tmp_path / "lib"
     lib.mkdir(exist_ok=True)
@@ -78,7 +84,7 @@ def drive(
     warned: list[str] = []
     watch.run(
         opts,
-        events=events,
+        events=added(events),
         clock=lambda: next(moments),
         stop=stop or threading.Event(),
         say=said.append,
@@ -379,7 +385,7 @@ def test_a_non_utf8_name_restarts_the_watch_with_one_warning(tmp_path: Path) -> 
 
     fake = Fake(stop, bad, later, much_later)
     batches = list(watch.inotify_batches(root, stop, warned.append, watch_fn=fake, clock=clock))
-    assert batches == [[root + b"/a.flac"]]
+    assert batches == [[watch.Event(root + b"/a.flac", "added")]]
     assert fake.calls == 4
     assert len(warned) == 2
     assert all("UTF-8" in line for line in warned)
@@ -448,7 +454,7 @@ def test_the_inotify_limit_degrades_to_scanning_and_names_the_sysctl(tmp_path: P
             root, mid_run, warned.append, watch_fn=fake, on_degraded=lambda: later.append("x")
         )
     )
-    assert batches == [[root + b"/a.flac"]]
+    assert batches == [[watch.Event(root + b"/a.flac", "added")]]
     assert fake.calls == 1
     assert later == ["x"]
     assert str(tmp_path) not in "".join(warned)
@@ -658,7 +664,7 @@ def test_a_deleted_root_waits_and_restarts_the_watch(tmp_path: Path) -> None:
 
     fake = Fake(stop, dies, back)
     batches = list(watch.inotify_batches(b(root), stop, warned.append, watch_fn=fake))
-    assert batches == [[b(root)], []]
+    assert batches == [[watch.Event(b(root), "deleted")], []]
     assert fake.calls == 3
     assert len(stop.timeouts) == 2
     assert set(stop.timeouts) == {2.0}
@@ -1258,7 +1264,7 @@ def test_the_heartbeat_keeps_the_watch_going_when_it_cannot_write(tmp_path: Path
 
     watch.run(
         opts,
-        events=batches,
+        events=added(batches),
         clock=lambda: next(moments),
         stop=threading.Event(),
         say=lambda _: None,
@@ -1344,7 +1350,7 @@ def test_the_heartbeat_holds_no_path_tag_or_lyric_text(tmp_path: Path) -> None:
 
     watch.run(
         opts,
-        events=[[b(track)], *quiet(4)],
+        events=added([[b(track)], *quiet(4)]),
         clock=lambda: next(moments),
         stop=threading.Event(),
         say=lambda _: None,
@@ -1383,7 +1389,7 @@ def go(
         tickers.append(watch.Heartbeat(opts.health_path, opts.spool_dir, status, warned.append))
     watch.run(
         opts,
-        events=events,
+        events=added(events),
         clock=lambda: next(ticks),
         stop=threading.Event(),
         say=said.append,
@@ -1708,7 +1714,7 @@ class PollRig:
 
         watch.run(
             self.opts,
-            events=events(),
+            events=added(events()),
             clock=lambda: self.now,
             stop=self.stop,
             say=lambda line: None,
@@ -1962,7 +1968,7 @@ def test_auto_mode_also_scans_on_a_network_filesystem(tmp_path: Path) -> None:
     ticks = iter(float(n) for n in range(1000))
     watch.run(
         opts,
-        events=quiet(8),
+        events=added(quiet(8)),
         clock=lambda: next(ticks),
         stop=threading.Event(),
         say=lambda line: None,

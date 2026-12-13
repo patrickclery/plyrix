@@ -68,6 +68,19 @@ _POLL_MARGIN_SECONDS = 120.0
 # while the poll scan is on, and skips a later change that only adds sidecars. A day outlasts any
 # drain, and the daily run covers whatever is forgotten.
 _QUEUED_MEMORY_SECONDS = 86400.0
+# CONTEXT [Storm rule]: a settled folder no file was added to, removed from or renamed in is queued
+# only if the folder or one of its audio files has an mtime at or after its first event in the
+# window, less this margin. Filesystems that keep mtimes to 1 or 2 seconds (ext3, FAT, exFAT) round
+# a write's time down, and the kernel's coarse clock lags time.time() by milliseconds; a file
+# changed less than 5 seconds before an attribute change is queued, which is harmless.
+_CHANGE_SKEW_SECONDS = 5.0
+# watchfiles hands a batch over within its debounce of the events in it, but keeps collecting while
+# the loop works and hands everything over on the next call. After the loop spent more than this
+# between receiving a batch and asking for the next (a folder scan, a long subtree walk), the next
+# batch's events may date from any moment since the previous batch, so its folders are judged from
+# then. A second keeps a 2-second mtime plus watchfiles' 250 ms of batching inside the 5-second
+# margin, and judging from the earlier time errs toward queuing (at worst a no-op drain).
+_BUSY_SECONDS = 1.0
 # The modes in which the folder scan runs beside inotify.
 _SCANNING_MODES = ("poll", "degraded")
 # CONTEXT [Mounts]: the one line said when the watch can't hold the library, at start or later.
@@ -108,6 +121,21 @@ def drain_command(options: Options) -> list[str]:
     if options.config_file is not None:
         command += ["--config", os.fspath(options.config_file)]
     return command
+
+
+class Event(NamedTuple):
+    """One change heard under music_root: its path, and its kind (added, modified or deleted).
+
+    watchfiles reports a created file or folder, and the far end of a rename, as added; a removed
+    one, or the near end of a rename, as deleted; and attribute and content changes as modified.
+    """
+
+    path: bytes
+    kind: str
+
+
+_ADDED = "added"
+_DELETED = "deleted"
 
 
 class Ticker(Protocol):
@@ -248,8 +276,8 @@ def inotify_batches(
     clock: Callable[[], float] = time.monotonic,
     on_gap: Callable[[], None] | None = None,
     on_degraded: Callable[[], None] | None = None,
-) -> Iterator[list[bytes]]:
-    """Yield each batch of changed paths under root, sorted, and an empty list on a quiet tick.
+) -> Iterator[list[Event]]:
+    """Yield each batch of changes under root, sorted by path, and an empty list on a quiet tick.
 
     watch_filter is None because the default one drops events under folders such as .git, and
     plyrix's own allow-list is the only filter. The watch is started again, after a growing wait,
@@ -298,11 +326,11 @@ def inotify_batches(
                 yield_on_timeout=True,
                 stop_event=stop,
             ):
-                batch = [(kind, os.fsencode(path)) for kind, path in changes]
+                batch = sorted(Event(os.fsencode(path), _kind_of(kind)) for kind, path in changes)
                 delay = _RESTART_FIRST_SECONDS
                 failures = 0
-                yield sorted(path for _, path in batch)
-                if any(_root_deleted(root, kind, path) for kind, path in batch):
+                yield batch
+                if any(_root_deleted(root, event) for event in batch):
                     # The watch of a deleted root stays silent for good, even once it is back.
                     gap()
                     _wait_for_root(root, stop, warn)
@@ -354,7 +382,7 @@ def _is_limit(error: Exception) -> bool:
     return "watch limit" in str(error).lower()
 
 
-def idle_batches(stop: threading.Event) -> Iterator[list[bytes]]:
+def idle_batches(stop: threading.Event) -> Iterator[list[Event]]:
     """Yield an empty batch every tick until stop: the loop's clock when no watch is running."""
     while not stop.is_set():
         stop.wait(_TICK_MS / 1000)
@@ -363,8 +391,13 @@ def idle_batches(stop: threading.Event) -> Iterator[list[bytes]]:
         yield []
 
 
-def _root_deleted(root: bytes, kind: object, path: bytes) -> bool:
-    return kind == watchfiles.Change.deleted and path.rstrip(b"/") == root.rstrip(b"/")
+def _kind_of(kind: object) -> str:
+    """Return the name of a watchfiles change: added, modified or deleted."""
+    return kind.name if isinstance(kind, watchfiles.Change) else "modified"
+
+
+def _root_deleted(root: bytes, event: Event) -> bool:
+    return event.kind == _DELETED and event.path.rstrip(b"/") == root.rstrip(b"/")
 
 
 def _wait_for_root(root: bytes, stop: threading.Event, warn: Callable[[str], None]) -> None:
@@ -376,7 +409,7 @@ def _wait_for_root(root: bytes, stop: threading.Event, warn: Callable[[str], Non
 def run(
     options: Options,
     *,
-    events: Iterable[list[bytes]],
+    events: Iterable[Sequence[Event]],
     clock: Callable[[], float],
     stop: threading.Event,
     say: Callable[[str], None],
@@ -387,38 +420,73 @@ def run(
     """Queue each folder that has had no change for the settle time, until stop is set.
 
     Each ticker is ticked after every batch and shut down, in order, when the loop ends.
+
+    CONTEXT [Storm rule]: a folder that settles is queued only if something in it really changed.
+    A file or folder added, removed or renamed in it, or a folder a scan found, always counts. A
+    folder reached only by modified events counts when its own mtime or a direct audio file's is at
+    or after the first event it had in this settle window, less _CHANGE_SKEW_SECONDS, so a
+    chmod, chown or touch -a over any number of albums queues none of them.
     """
     settler = settle.Settler(options.settle, options.max_wait)
     # Folders to run whole, with no track list: a tree past the arrivals cap.
     trees: set[bytes] = set()
     poll = _Poll()
     announced = False
+    wall = time.time if status is None else status.wall
+    # Per folder in a settle window: the wall time its first event is judged from, and whether an
+    # added or deleted event, or a scan, already says it changed.
+    floors: dict[bytes, float] = {}
+    really: set[bytes] = set()
+    received: float | None = None
+    asked: float | None = None
     try:
         for batch in events:
             now = clock()
+            heard_at = wall()
+            floor = heard_at
+            if received is not None and asked is not None and asked - received > _BUSY_SECONDS:
+                floor = received
+            received = heard_at
             if batch and status is not None:
                 status.heard()
             if options.verbose and not announced:
                 announced = True
                 say("plyrix: watching music_root (PLYRIX_MUSIC_ROOT)")
-            for path in batch:
-                for arrival in arrivals.classify(options.root, path, options.excludes):
+            for event in batch:
+                for arrival in arrivals.classify(options.root, event.path, options.excludes):
                     settler.changed(arrival.folder, now)
+                    floors.setdefault(arrival.folder, floor)
+                    if event.kind in (_ADDED, _DELETED):
+                        really.add(arrival.folder)
                     if arrival.tree:
                         trees.add(arrival.folder)
             if status is not None and status.scan_from is not None and not stop.is_set():
                 for arrival in _catch_up(options, status, stop, clock, tickers):
                     settler.changed(arrival.folder, clock())
+                    floors.setdefault(arrival.folder, floor)
+                    really.add(arrival.folder)
                     if arrival.tree:
                         trees.add(arrival.folder)
             polling = status is not None and status.mode in _SCANNING_MODES
             if status is not None and polling and poll.due(now, options.poll_interval):
                 for arrival in _poll_scan(options, status, poll, stop, clock, tickers, now):
                     settler.changed(arrival.folder, now)
+                    floors.setdefault(arrival.folder, floor)
+                    really.add(arrival.folder)
                     if arrival.tree:
                         trees.add(arrival.folder)
             for folder in settler.due(now):
                 poll.settled(folder)
+                first = floors.pop(folder, None)
+                counts = folder in really
+                really.discard(folder)
+                if not counts and first is not None:
+                    counts = arrivals.changed_since(
+                        options.root, folder, first - _CHANGE_SKEW_SECONDS, options.excludes
+                    )
+                if not counts:
+                    trees.discard(folder)
+                    continue
                 try:
                     if folder in trees:
                         trees.discard(folder)
@@ -432,6 +500,7 @@ def run(
                     )
             for ticker in tickers:
                 ticker.tick(now)
+            asked = wall()
             if stop.is_set():
                 break
     finally:
@@ -878,7 +947,7 @@ def serve(options: Options, say: Callable[[str], None], warn: Callable[[str], No
 
     # The idle batches follow the watch, so the loop keeps ticking, scanning, queuing and draining
     # after a watch that gave up. Degraded from the start, there is no watch at all.
-    events: Iterable[list[bytes]] = idle_batches(stop)
+    events: Iterable[list[Event]] = idle_batches(stop)
     if start.mode != "degraded":
         events = chain(
             inotify_batches(options.root, stop, warn, on_gap=status.gap, on_degraded=degrade),

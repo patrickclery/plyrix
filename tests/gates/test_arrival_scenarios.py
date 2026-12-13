@@ -7,6 +7,7 @@ and no lyric text.
 """
 
 import os
+import shutil
 import signal
 import stat
 import subprocess
@@ -306,9 +307,24 @@ def test_sigint_stops_the_watcher_with_exit_0(
 TRACKS = 5
 
 
+def make_album_of_one(folder: Path) -> Path:
+    """Copy the fixture track once into folder, and return the copy."""
+    return copy_track(folder.parent, folder.name, "01 - Track.flac")
+
+
 def make_album(folder: Path) -> list[Path]:
     """Copy the fixture track five times into folder, and return the copies."""
     return [copy_track(folder.parent, folder.name, f"{n:02d} - Track.flac") for n in range(1, 6)]
+
+
+def age(*paths: Path, by: float = 3600.0) -> None:
+    """Set the access and modification time of each path, and of everything under a folder, back."""
+    old = time.time() - by
+    for path in paths:
+        os.utime(path, (old, old))
+        for base, folders, files in os.walk(path):
+            for name in (*folders, *files):
+                os.utime(os.path.join(base, name), (old, old))
 
 
 @dataclass(frozen=True)
@@ -340,8 +356,21 @@ def move_in_album(lib: Path, stage: Path) -> Path:
     (lib / "Move Artist").mkdir()
     time.sleep(1)
     make_album(stage / "moved-album")
+    # Old times, so only the added event of the rename can make the album count.
+    age(stage / "moved-album")
     target = lib / "Move Artist" / "2002 - Moved In"
     os.rename(stage / "moved-album", target)
+    return target
+
+
+def copy_preserving_times(lib: Path, stage: Path) -> Path:
+    """What cp -a does: an album copied into a new artist folder, with every time kept old."""
+    source = stage / "copied-album"
+    make_album(source)
+    age(source)
+    (lib / "Copy Artist").mkdir()
+    target = lib / "Copy Artist" / "2008 - Copied"
+    shutil.copytree(source, target, copy_function=shutil.copy2)
     return target
 
 
@@ -432,6 +461,7 @@ def sidecar_only(lib: Path, stage: Path) -> Path:
 ROUTES = [
     Route("slow_copy", slow_copy),
     Route("move_in_album", move_in_album),
+    Route("copy_preserving_times", copy_preserving_times),
     Route("move_in_artist", move_in_artist),
     Route("hardlinks", hardlinks),
     Route("fast_mkdir_race", fast_mkdir_race),
@@ -488,21 +518,48 @@ def test_a_non_utf8_name_does_not_stop_later_albums(tmp_path: Path, inotify_work
     assert str(tracks[0].resolve().parent) in folders
 
 
-def test_chmod_r_of_a_finished_album_queues_it_once(tmp_path: Path, inotify_works: None) -> None:
+def test_chmod_r_of_a_finished_album_queues_nothing(tmp_path: Path, inotify_works: None) -> None:
     lib = tmp_path / "lib"
     lib.mkdir()
     spool_dir = tmp_path / "spool"
     folder = lib / "Artist" / "Album"
-    tracks = make_album(folder)
+    make_album(folder)
+    age(lib / "Artist")
     with watch_spool(lib, spool_dir) as collect:
         for base, _dirs, files in os.walk(folder):
             os.chmod(base, 0o750)
             for name in files:
                 os.chmod(os.path.join(base, name), 0o640)
         queued = collect()
-    assert len(queued) == 1
-    assert queued[0].added == ()
-    assert queued[0].artist_path == str(tracks[0].resolve().parent)
+    assert queued == []
+
+
+def test_an_attribute_change_over_20_albums_queues_nothing(
+    tmp_path: Path, inotify_works: None
+) -> None:
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    spool_dir = tmp_path / "spool"
+    for n in range(20):
+        make_album_of_one(lib / f"Artist {n:02d}" / "Album")
+    age(lib)
+    uid, gid = os.getuid(), os.getgid()
+    with watch_spool(lib, spool_dir) as collect:
+        for base, folders, files in os.walk(lib):
+            for name in folders:
+                path = os.path.join(base, name)
+                os.chmod(path, 0o750)
+                os.chown(path, uid, gid)
+            for name in files:
+                path = os.path.join(base, name)
+                old = os.stat(path).st_mtime
+                os.chmod(path, 0o640)
+                os.chown(path, uid, gid)
+                os.utime(path, (time.time(), old))
+        assert collect() == []
+        track = copy_track(lib, "New/Album", "01.flac")
+        queued = collect()
+    assert [event.artist_path for event in queued] == [str(track.resolve().parent)]
 
 
 def test_a_folder_that_never_goes_quiet_is_queued_after_max_wait(

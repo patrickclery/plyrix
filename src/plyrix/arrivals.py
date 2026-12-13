@@ -118,6 +118,34 @@ def holds_audio(root: bytes, folder: bytes, excludes: Sequence[str] = ()) -> boo
         return False
 
 
+def changed_since(root: bytes, folder: bytes, since: float, excludes: Sequence[str] = ()) -> bool:
+    """Say whether folder, or a plain audio file directly in it, has an mtime at or after since.
+
+    A hidden audio name and one an exclude pattern matches do not count, as the walker skips them.
+    A folder that can't be read counts as changed, so the caller's own checks decide. Nothing is
+    followed through a symlink, and nothing is written.
+    """
+    try:
+        if os.lstat(folder).st_mtime >= since:
+            return True
+        with os.scandir(folder) as listing:
+            for entry in listing:
+                try:
+                    if (
+                        is_audio(entry.name)
+                        and not entry.name.startswith(b".")
+                        and _is_plain_file(entry)
+                        and not walker.is_excluded(root, entry.path, excludes)
+                        and entry.stat(follow_symlinks=False).st_mtime >= since
+                    ):
+                        return True
+                except OSError:
+                    continue
+    except OSError:
+        return True
+    return False
+
+
 def listing(folder: bytes) -> Listing | None:
     """List folder once, or return None when it can't be listed.
 
