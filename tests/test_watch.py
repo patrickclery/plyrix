@@ -972,6 +972,195 @@ def test_a_drain_that_wrote_lyrics_plex_lacks_starts_a_refresh_20_seconds_later(
     assert rig.launched_at == [0, 25]
 
 
+def open_window(rig: Rig, out: bytes = WROTE_NOT_IN_PLEX) -> None:
+    """Run one drain that ends at now, after it wrote lyrics, and so opens the retry window."""
+    rig.out = out
+    entry = rig.put()
+    rig.tick(rig.now)
+    rig.finish(rig.now, remove=[entry])
+
+
+def retry_times(rig: Rig, after: float, horizon: int = 4000) -> list[float]:
+    """End each retry at once, and return when each started, until none follows within horizon."""
+    found: list[float] = []
+    at = after
+    while True:
+        try:
+            at = rig.next_launch_after(at, horizon)
+        except AssertionError:
+            return found
+        assert rig.kinds[-1] == "retry"
+        found.append(at)
+        rig.finish(at)
+
+
+def test_retry_slots_are_20_60_300_then_every_300_to_3600() -> None:
+    slots = watch.retry_slots(0.0)
+
+    assert slots == (20, 60, 300, *range(600, 3601, 300))
+    assert len(slots) == 14
+    assert watch.retry_slots(1000.0) == tuple(1000 + slot for slot in slots)
+
+
+def test_a_drain_with_nothing_plex_lacks_starts_no_retry(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+
+    open_window(rig, b"drained=1\nwaiting=0\nwritten=2\n")
+
+    assert retry_times(rig, 1) == []
+    assert rig.kinds == ["drain"]
+
+
+def test_a_drain_that_wrote_nothing_starts_no_retry(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+
+    open_window(rig, b"drained=1\nwaiting=0\nwritten=0\nnot_in_plex=1\n")
+
+    assert retry_times(rig, 1) == []
+
+
+@pytest.mark.parametrize("name", ["not_in_plex", "left_by_limit", "refresh_failed"])
+def test_each_count_of_albums_left_unrefreshed_opens_the_window(tmp_path: Path, name: str) -> None:
+    rig = Rig(tmp_path)
+    rig.retry_out = LEFT_ONE
+
+    open_window(rig, f"drained=1\nwaiting=0\nwritten=1\n{name}=2\n".encode())
+
+    assert retry_times(rig, 1)[0] == 20
+
+
+def test_a_queued_drain_goes_before_a_due_retry(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    first = rig.put()
+    second = rig.put()
+    rig.out = WROTE_NOT_IN_PLEX
+    rig.tick(0)
+    # The first drain wrote; the ones after it print nothing the window cares about.
+    rig.out = IDLE
+    rig.finish(5, remove=[first])
+    # The window opened at 5 and its first slot, 25, passes while the second drain runs.
+    third = rig.put()
+    rig.finish(30, remove=[second])
+
+    assert rig.kinds == ["drain", "drain", "drain"]
+    assert rig.launched_at == [0, 5, 30]
+
+    rig.finish(31, remove=[third])
+
+    assert rig.kinds == ["drain", "drain", "drain", "retry"]
+    assert rig.launched_at[-1] == 31
+
+
+def test_missed_retry_slots_run_once(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    rig.retry_out = LEFT_ONE
+    first = rig.put()
+    second = rig.put()
+    rig.out = WROTE_NOT_IN_PLEX
+    rig.tick(0)
+    rig.out = IDLE
+    rig.finish(0, remove=[first])
+    rig.finish(400, remove=[second])
+
+    assert rig.kinds == ["drain", "drain", "retry"]
+    assert rig.launched_at == [0, 0, 400]
+
+    rig.finish(401)
+    assert rig.next_launch_after(402) == 600
+
+
+def test_a_retry_with_all_counts_zero_ends_the_retries(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    rig.retry_out = LEFT_NONE
+    open_window(rig)
+
+    assert retry_times(rig, 1) == [20]
+
+
+def test_a_retry_with_no_counts_keeps_the_retries_going(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    rig.retry_out = b""
+    rig.retry_code = 75
+    open_window(rig)
+
+    assert retry_times(rig, 1) == [20, 60, 300, *range(600, 3601, 300)]
+
+
+def test_the_retries_end_after_an_hour(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    rig.retry_out = LEFT_ONE
+    open_window(rig)
+
+    times = retry_times(rig, 1, horizon=5000)
+
+    assert times == list(watch.retry_slots(0.0))
+    assert times[-1] == 3600
+    assert rig.kinds == ["drain", *["retry"] * 14]
+
+
+def test_a_new_drain_that_writes_restarts_the_hour(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    rig.retry_out = LEFT_ONE
+    open_window(rig)
+    assert rig.next_launch_after(1) == 20
+    rig.finish(20)
+
+    rig.now = 100
+    open_window(rig)
+    times = retry_times(rig, 101, horizon=5000)
+
+    assert times == list(watch.retry_slots(100.0))
+    assert times[-1] == 3700
+
+
+def test_a_retry_failure_line_is_forwarded_once_per_window(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    rig.retry_out = b""
+    rig.retry_code = 1
+    rig.retry_err = b"plyrix: Plex didn't answer at plex_url (PLYRIX_PLEX_URL)\n"
+    open_window(rig)
+
+    assert len(retry_times(rig, 1)) == 14
+
+    assert rig.warned == ["plyrix: Plex didn't answer at plex_url (PLYRIX_PLEX_URL)"]
+
+
+def test_a_retry_that_exits_0_or_75_forwards_no_stderr(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    rig.retry_out = b""
+    rig.retry_err = b"plyrix: asking Plex to refresh 1 album, one every 0 seconds\n"
+    open_window(rig)
+    assert rig.next_launch_after(1) == 20
+    rig.finish(20)
+    rig.retry_code = 75
+    assert rig.next_launch_after(21) == 60
+    rig.finish(60)
+
+    assert rig.warned == []
+
+
+def test_a_retry_that_cannot_be_started_is_said_once_and_the_slot_is_used(
+    tmp_path: Path,
+) -> None:
+    rig = Rig(tmp_path)
+    open_window(rig)
+    kinds: list[str] = []
+
+    def failing(kind: str) -> FakeChild:
+        kinds.append(kind)
+        raise OSError("no process")
+
+    rig.supervisor = watch.Supervisor(
+        failing, rig.spool_dir, 10, rig.said.append, rig.warned.append
+    )
+    rig.supervisor._open_window(0.0)
+    for now in (20, 21, 60, 61):
+        rig.tick(now)
+
+    assert kinds == ["retry", "retry"]
+    assert rig.warned == ["plyrix: the Plex refresh retry could not be started"]
+
+
 def test_progress_relaunches_at_once_while_entries_remain(tmp_path: Path) -> None:
     rig = Rig(tmp_path)
     first = rig.put()
@@ -1372,6 +1561,29 @@ def test_the_last_drain_is_recorded_with_its_exit_code_and_counts(tmp_path: Path
         "written": 7,
         "waiting": 1,
     }
+
+
+def test_the_health_file_records_the_last_retry(tmp_path: Path) -> None:
+    wall = Wall()
+    status = watch.Status(started_at=wall.at, wall=wall)
+    rig = Rig(tmp_path)
+    rig.supervisor = watch.Supervisor(
+        rig.launch, rig.spool_dir, 10, rig.said.append, rig.warned.append, status=status
+    )
+    rig.retry_out = LEFT_ONE
+    rig.retry_code = 1
+    open_window(rig)
+    assert status.last_retry is None
+    assert rig.next_launch_after(1) == 20
+
+    wall.at += 25
+    rig.finish(20)
+
+    assert status.last_retry == health.Retry(at=1_000_025.0, exit=1, not_in_plex=1)
+    heart = watch.Heartbeat(tmp_path / "h" / "watch-health.json", rig.spool_dir, status, print)
+    heart.tick(0.0)
+    written = json.loads((tmp_path / "h" / "watch-health.json").read_text())
+    assert written["last_retry"] == {"at": 1_000_025.0, "exit": 1, "not_in_plex": 1}
 
 
 def test_the_heartbeat_holds_no_path_tag_or_lyric_text(tmp_path: Path) -> None:

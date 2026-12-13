@@ -166,6 +166,20 @@ def test_the_payload_round_trips_through_parse() -> None:
     assert not math.isnan(snapshot.heartbeat)
 
 
+def test_last_retry_round_trips() -> None:
+    snapshot = health.Snapshot(
+        heartbeat=10.5,
+        started_at=2.0,
+        mode="inotify",
+        last_retry=health.Retry(at=9.0, exit=1, not_in_plex=2),
+    )
+
+    assert health.parse(json.dumps(health.payload(snapshot)).encode()) == snapshot
+    plain = health.Snapshot(heartbeat=1.0, started_at=0.0, mode="inotify")
+    assert health.payload(plain)["last_retry"] is None
+    assert health.parse(json.dumps(health.payload(plain)).encode()) == plain
+
+
 def test_health_exits_1_with_one_line_when_no_watcher_has_run(
     tmp_path: Path, run_cli: RunCli
 ) -> None:
