@@ -58,6 +58,16 @@ def test_the_drain_child_does_not_import_a_plyrix_from_the_working_directory(
     assert proc.returncode == 0, proc.stderr.decode()
 
 
+def test_the_retry_child_is_a_refresh_only_drain(tmp_path: Path) -> None:
+    opts = options(tmp_path)
+
+    retry = watch.drain_command(opts, refresh_only=True)
+
+    assert retry == [*watch.drain_command(opts), "--refresh-only"]
+    assert retry[0] == sys.executable
+    assert retry[retry.index("-m") + 1 :][:2] == ["plyrix", "drain"]
+
+
 class Recorder:
     def __init__(self) -> None:
         self.ticks: list[float] = []
@@ -791,22 +801,30 @@ def test_a_watch_restart_freezes_covered_until_and_scans_again(tmp_path: Path) -
 
 IDLE = b"drained=0\nwaiting=0\nwritten=0\n"
 WAITING = b"drained=0\nwaiting=1\nwritten=0\n"
+# A drain that wrote a lyric file for an album Plex does not list yet.
+WROTE_NOT_IN_PLEX = b"drained=1\nwaiting=0\nwritten=1\nnot_in_plex=1\n"
+# What a refresh-only drain prints when Plex lists everything, and when it lacks an album.
+LEFT_NONE = b"refreshed=1\nnot_in_plex=0\nleft_by_limit=0\nrefresh_failed=0\n"
+LEFT_ONE = b"refreshed=0\nnot_in_plex=1\nleft_by_limit=0\nrefresh_failed=0\n"
 
 
 class FakeChild:
     """A drain child that runs until the test finishes it."""
 
-    def __init__(self, out: bytes = IDLE, err: bytes = b"", stubborn: bool = False) -> None:
+    def __init__(
+        self, out: bytes = IDLE, err: bytes = b"", stubborn: bool = False, code: int = 0
+    ) -> None:
         self.out = out
         self.err = err
         self.stubborn = stubborn
+        self.code = code
         self.done = False
         self.terminated = False
         self.killed = False
         self.waits: list[float | None] = []
 
     def poll(self) -> int | None:
-        return 0 if self.done else None
+        return self.code if self.done else None
 
     def communicate(self, *, timeout: float | None = None) -> tuple[bytes, bytes]:
         if not self.done:
@@ -835,7 +853,12 @@ class Rig:
         self.spool_dir = tmp_path / "spool"
         self.children: list[FakeChild] = []
         self.launched_at: list[float] = []
+        self.kinds: list[str] = []
         self.out = IDLE
+        # What a retry child prints, writes to stderr and exits with.
+        self.retry_out = LEFT_NONE
+        self.retry_err = b""
+        self.retry_code = 0
         self.said: list[str] = []
         self.warned: list[str] = []
         self.now = 0.0
@@ -843,10 +866,14 @@ class Rig:
             self.launch, self.spool_dir, settle, self.said.append, self.warned.append
         )
 
-    def launch(self) -> FakeChild:
-        child = FakeChild(self.out)
+    def launch(self, kind: str) -> FakeChild:
+        if kind == "retry":
+            child = FakeChild(self.retry_out, self.retry_err, code=self.retry_code)
+        else:
+            child = FakeChild(self.out)
         self.children.append(child)
         self.launched_at.append(self.now)
+        self.kinds.append(kind)
         return child
 
     def put(self) -> Path:
@@ -912,7 +939,7 @@ def test_a_launch_failure_warns_and_tries_again_in_30_seconds(tmp_path: Path) ->
     rig.put()
     attempts = []
 
-    def failing() -> FakeChild:
+    def failing(kind: str) -> FakeChild:
         attempts.append(rig.now)
         raise OSError("no process")
 
@@ -925,6 +952,24 @@ def test_a_launch_failure_warns_and_tries_again_in_30_seconds(tmp_path: Path) ->
 
     assert attempts == [0, 30]
     assert len(rig.warned) == 2
+
+
+def test_a_drain_that_wrote_lyrics_plex_lacks_starts_a_refresh_20_seconds_later(
+    tmp_path: Path,
+) -> None:
+    rig = Rig(tmp_path)
+    entry = rig.put()
+    rig.out = WROTE_NOT_IN_PLEX
+    rig.tick(0)
+    rig.finish(5, remove=[entry])
+
+    for now in (6, 24):
+        rig.tick(now)
+    assert rig.kinds == ["drain"]
+
+    rig.tick(25)
+    assert rig.kinds == ["drain", "retry"]
+    assert rig.launched_at == [0, 25]
 
 
 def test_progress_relaunches_at_once_while_entries_remain(tmp_path: Path) -> None:

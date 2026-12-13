@@ -27,9 +27,11 @@ from conftest import (
     FIXTURES,
     RunCli,
     StubLrclib,
+    StubPlex,
     cli_env,
     copy_track,
     parse_counts,
+    plex_track,
     sidecars_in,
     start_cli,
     state_db_path,
@@ -762,3 +764,54 @@ def test_poll_mode_is_reported_by_plyrix_health_and_an_album_still_gets_lyrics(
             proc.wait()
     stderr = proc.stderr.read().decode() if proc.stderr else ""
     assert stderr.splitlines() == [NOTICE]
+
+
+PLEX_TOKEN = "plyrix-dummy-token-0123456789"
+
+
+def test_an_album_plex_has_not_scanned_yet_is_refreshed_once_plex_lists_it(
+    tmp_path: Path, stub_lrclib: StubLrclib, stub_plex: StubPlex, inotify_works: None
+) -> None:
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    real = os.path.realpath(lib)
+    stub_plex.location = real
+    stub_plex.tracks = []
+    env = {
+        "PLYRIX_MUSIC_ROOT": str(lib),
+        "PLYRIX_LRCLIB_URL": stub_lrclib.base_url,
+        "PLYRIX_PLEX_URL": stub_plex.base_url,
+        "PLYRIX_PLEX_SECTION": "1",
+        "PLYRIX_PLEX_TOKEN": PLEX_TOKEN,
+        "PLYRIX_PLEX_PACE": "0",
+        "PLYRIX_WATCH_SETTLE": "1",
+        "PLYRIX_VERBOSE": "1",
+    }
+    proc = start_cli(tmp_path, ["watch"], env)
+    try:
+        lines = read_lines(proc)
+        assert wait_for(lines, lambda: WATCHING in lines, 20), lines
+
+        track = copy_track(lib, "Artist/Album", "01.flac")
+        assert wait_for(lines, track.with_suffix(".lrc").exists, 60), lines
+        assert wait_for(lines, lambda: any(line.startswith(SUMMARY) for line in lines), 30), lines
+        assert stub_plex.put_keys() == []
+
+        # Plex has scanned the album since the drain asked.
+        stub_plex.tracks = [
+            plex_track("11", "10", os.fsencode(os.path.join(real, "Artist/Album/01.flac")))
+        ]
+        assert wait_for(lines, lambda: stub_plex.put_keys() == ["10"], 45), stub_plex.put_keys()
+        time.sleep(1)
+        assert stub_plex.put_keys() == ["10"]
+
+        proc.send_signal(signal.SIGTERM)
+        assert proc.wait(timeout=30) == 0
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+    stderr = proc.stderr.read().decode() if proc.stderr else ""
+    assert not any("asking Plex" in line or "busy" in line for line in stderr.splitlines())
+    assert PLEX_TOKEN not in stderr
+    assert not any(PLEX_TOKEN in line for line in lines)

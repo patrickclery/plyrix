@@ -33,6 +33,15 @@ class Drain:
 
 
 @dataclass(frozen=True)
+class Retry:
+    """The last Plex refresh retry: its time, exit code and the albums Plex still did not list."""
+
+    at: float
+    exit: int
+    not_in_plex: int
+
+
+@dataclass(frozen=True)
 class Audit:
     """The last audit of folder times: its start, and the changed folders no event reached."""
 
@@ -58,12 +67,14 @@ class Snapshot:
     # "open" while a storm of changed folders has the watcher pausing per-folder queuing.
     breaker: str = "closed"
     last_audit: Audit | None = None
+    last_retry: Retry | None = None
 
 
 def payload(snapshot: Snapshot) -> dict[str, object]:
     """Return the snapshot as the JSON object the watcher writes."""
     drain = snapshot.last_drain
     audit = snapshot.last_audit
+    retry = snapshot.last_retry
     return {
         "health_version": VERSION,
         "heartbeat": snapshot.heartbeat,
@@ -89,6 +100,11 @@ def payload(snapshot: Snapshot) -> dict[str, object]:
         "caught_up": snapshot.caught_up,
         "breaker": snapshot.breaker,
         "last_audit": (None if audit is None else {"at": audit.at, "missed": audit.missed}),
+        "last_retry": (
+            None
+            if retry is None
+            else {"at": retry.at, "exit": retry.exit, "not_in_plex": retry.not_in_plex}
+        ),
     }
 
 
@@ -139,6 +155,7 @@ def _snapshot(loaded: object) -> Snapshot:
         raise _Untrusted
     drain = loaded.get("last_drain")
     audit = loaded.get("last_audit")
+    retry = loaded.get("last_retry")
     return Snapshot(
         heartbeat=_time(loaded, "heartbeat"),
         started_at=_time(loaded, "started_at"),
@@ -153,6 +170,17 @@ def _snapshot(loaded: object) -> Snapshot:
         caught_up=caught_up,
         breaker=breaker,
         last_audit=None if audit is None else _audit(audit),
+        last_retry=None if retry is None else _retry(retry),
+    )
+
+
+def _retry(loaded: object) -> Retry:
+    if not isinstance(loaded, dict):
+        raise _Untrusted
+    return Retry(
+        at=_time(loaded, "at"),
+        exit=_whole(loaded, "exit"),
+        not_in_plex=_count(loaded, "not_in_plex", required=True),
     )
 
 

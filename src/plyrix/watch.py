@@ -84,6 +84,14 @@ _BUSY_SECONDS = 1.0
 # CONTEXT [Storm]: the breaker closes after this many seconds with no events. RESEARCH A8 [ASSUMED]:
 # the 200 folders and 10 minutes are CONTEXT's, this quiet time is not.
 _STORM_QUIET_SECONDS = 60.0
+# CONTEXT [Plex retry]: Plex scans a new album about 10 seconds after it lands (spike 002), so a
+# drain that wrote lyrics before that left the album unlisted. The watcher then asks for the
+# refresh again at these times after that drain, and every _RETRY_EVERY seconds up to _RETRY_UNTIL.
+_RETRY_FIRST = (20.0, 60.0, 300.0)
+_RETRY_EVERY = 300.0
+_RETRY_UNTIL = 3600.0
+# The counts of a drain's stdout that say an album's lyrics did not reach Plex.
+_PLEX_LEFT = ("not_in_plex", "left_by_limit", "refresh_failed")
 # CONTEXT [Catch-up]: the audit reaches back this far before the previous audit's start, for the
 # same clock skew the catch-up scan allows for, so a folder changed just before that start is
 # looked at twice rather than missed. A folder an event reached is in a heard set, so twice is safe.
@@ -124,16 +132,33 @@ class Options:
     audit_interval: float = 3600.0
 
 
-def drain_command(options: Options) -> list[str]:
+def drain_command(options: Options, *, refresh_only: bool = False) -> list[str]:
     """Return the child's argv: this interpreter, so no PATH lookup, and no shell.
 
     -P keeps the working directory off sys.path, which -m puts first, so a plyrix.py or plyrix/
     folder beside where the watcher was started is never run in place of the installed package.
+    The Plex retry is this same drain with a hidden flag, so `plyrix drain` stays the only program
+    the watcher starts (CLAUDE.md process model, CONTEXT [Plex retry]).
     """
     command = [sys.executable, "-P", "-m", "plyrix", "drain", "--quiet"]
+    if refresh_only:
+        command.append("--refresh-only")
     if options.config_file is not None:
         command += ["--config", os.fspath(options.config_file)]
     return command
+
+
+def retry_slots(start: float) -> tuple[float, ...]:
+    """Return when the Plex refresh is retried after a drain that ended at start.
+
+    20 seconds, 1 minute and 5 minutes after it, then every 5 minutes up to an hour: 14 times.
+    """
+    later = []
+    at = _RETRY_FIRST[-1] + _RETRY_EVERY
+    while at <= _RETRY_UNTIL:
+        later.append(at)
+        at += _RETRY_EVERY
+    return tuple(start + offset for offset in (*_RETRY_FIRST, *later))
 
 
 class Event(NamedTuple):
@@ -171,6 +196,7 @@ class Status:
     mode: str = "inotify"
     last_event: float | None = None
     last_drain: health.Drain | None = None
+    last_retry: health.Retry | None = None
     watch_missed: int = 0
     # Everything that changed before this was seen by a watch or a completed scan.
     covered_until: float | None = None
@@ -214,6 +240,10 @@ class Status:
             written=counts.get("written", 0),
             waiting=counts.get("waiting", 0),
         )
+
+    def retried(self, exit_code: int, not_in_plex: int) -> None:
+        """Note the Plex retry that just ended: its exit code and the albums Plex still lacked."""
+        self.last_retry = health.Retry(at=self.wall(), exit=exit_code, not_in_plex=not_in_plex)
 
 
 class Heartbeat:
@@ -269,6 +299,7 @@ class Heartbeat:
             queue_depth=depth,
             oldest_entry_age=oldest,
             last_drain=status.last_drain,
+            last_retry=status.last_retry,
             watch_missed=status.watch_missed,
             covered_until=status.covered_until,
             caught_up=status.caught_up,
@@ -912,6 +943,10 @@ def _put(options: Options, folder: bytes, say: Callable[[str], None]) -> None:
         say(f"queued {show(os.path.relpath(folder, options.root))}")
 
 
+_DRAIN = "drain"
+_RETRY = "retry"
+
+
 class Child(Protocol):
     """What the supervisor needs of a drain child; subprocess.Popen[bytes] satisfies it."""
 
@@ -931,11 +966,17 @@ class Supervisor:
 
     It never touches a spool entry and never opens the state database. Progress is an entry that
     was queued at launch and is gone now, as the exit code can't say a drain was locked out.
+
+    CONTEXT [Plex retry]: a drain that wrote lyric files and left albums out of Plex opens a window
+    of retry_slots. Between drains, once a slot has passed, the supervisor starts the same drain
+    with the refresh-only flag ("retry" below), then skips every slot already passed, so a long
+    drain never causes a burst. A retry that reports every count at 0 closes the window; one that
+    printed none (busy ledger, Plex down) leaves it open.
     """
 
     def __init__(
         self,
-        launch: Callable[[], Child],
+        launch: Callable[[str], Child],
         spool_dir: Path,
         settle: float,
         say: Callable[[str], None],
@@ -950,6 +991,12 @@ class Supervisor:
         self._warn = warn
         self._status = status
         self._child: Child | None = None
+        self._kind = _DRAIN
+        # The retry window: its slots, and the index of the next one not yet used. None when closed.
+        self._slots: tuple[float, ...] | None = None
+        self._slot = 0
+        # The failure lines a retry already forwarded in this window.
+        self._retry_said: set[str] = set()
         self._launched: frozenset[str] = frozenset()
         self._known: frozenset[str] = frozenset()
         self._next_launch = 0.0
@@ -970,6 +1017,8 @@ class Supervisor:
                 self._known |= names
             if names and now >= self._next_launch:
                 self._start(now, names)
+            elif self._retry_due(now):
+                self._start_retry(now)
 
     def shutdown(self) -> None:
         child, self._child = self._child, None
@@ -1000,12 +1049,53 @@ class Supervisor:
 
     def _start(self, now: float, names: frozenset[str]) -> None:
         try:
-            self._child = self._launch()
+            self._child = self._launch(_DRAIN)
         except OSError:
             self._warn("plyrix: the drain could not be started; trying again in 30 seconds")
             self._next_launch = now + _FIRST_WAIT
             return
+        self._kind = _DRAIN
         self._launched = names
+
+    def _retry_due(self, now: float) -> bool:
+        return self._slots is not None and now >= self._slots[self._slot]
+
+    def _start_retry(self, now: float) -> None:
+        """Start one retry, and skip every slot that has passed: a missed slot runs once."""
+        slots = self._slots or ()
+        while self._slot < len(slots) and slots[self._slot] <= now:
+            self._slot += 1
+        if self._slot >= len(slots):
+            self._slots = None
+        try:
+            self._child = self._launch(_RETRY)
+        except OSError:
+            self._say_once("plyrix: the Plex refresh retry could not be started")
+            return
+        self._kind = _RETRY
+
+    def _say_once(self, line: str) -> None:
+        if line not in self._retry_said:
+            self._retry_said.add(line)
+            self._warn(line)
+
+    def _open_window(self, now: float) -> None:
+        self._slots = retry_slots(now)
+        self._slot = 0
+        self._retry_said = set()
+
+    def _collect_retry(self, child: Child, out: bytes, err: bytes) -> None:
+        exit_code = child.poll()
+        code = -1 if exit_code is None else exit_code
+        counts = _counts(out)
+        if self._status is not None:
+            self._status.retried(code, counts.get("not_in_plex", 0))
+        if code not in (0, 75):
+            for line in err.decode(errors="replace").splitlines():
+                if line.strip():
+                    self._say_once(line)
+        if all(counts.get(name) == 0 for name in _PLEX_LEFT):
+            self._slots = None
 
     def _collect(self, child: Child, now: float) -> None:
         try:
@@ -1013,6 +1103,9 @@ class Supervisor:
         except subprocess.TimeoutExpired:
             return
         self._child = None
+        if self._kind == _RETRY:
+            self._collect_retry(child, out, err)
+            return
         for line in err.decode(errors="replace").splitlines():
             if line.strip():
                 self._warn(line)
@@ -1020,6 +1113,8 @@ class Supervisor:
         if self._status is not None:
             exit_code = child.poll()
             self._status.drained(-1 if exit_code is None else exit_code, counts)
+        if counts.get("written", 0) >= 1 and any(counts.get(name, 0) >= 1 for name in _PLEX_LEFT):
+            self._open_window(now)
         if counts.get("drained", 0) >= 1 or counts.get("written", 0) >= 1:
             self._say(
                 f"plyrix: albums drained: {counts.get('drained', 0)}, "
@@ -1060,12 +1155,15 @@ class Supervisor:
         self._next_launch = now + gap
 
 
+_COUNT_NAMES = ("drained", "waiting", "written", *_PLEX_LEFT)
+
+
 def _counts(stdout: bytes) -> dict[str, int]:
     """Return the name=value lines of the drain's stdout, and nothing else."""
     found: dict[str, int] = {}
     for line in stdout.decode(errors="replace").splitlines():
         name, separator, value = line.partition("=")
-        if separator and name in ("drained", "waiting", "written") and value.isdigit():
+        if separator and name in _COUNT_NAMES and value.isdigit():
             found[name] = int(value)
     return found
 
@@ -1140,12 +1238,12 @@ def serve(options: Options, say: Callable[[str], None], warn: Callable[[str], No
     signal.signal(signal.SIGTERM, on_signal)
     signal.signal(signal.SIGINT, on_signal)
 
-    def launch() -> Child:
+    def launch(kind: str) -> Child:
         # A fixed argv with no shell and no user-controlled part but the --config path. A new
         # session keeps a terminal's Ctrl-C from reaching the child, so only the supervisor
         # stops it.
         return subprocess.Popen(  # noqa: S603
-            drain_command(options),
+            drain_command(options, refresh_only=kind == _RETRY),
             env={**os.environ, "PLYRIX_VERBOSE": "0"},
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
