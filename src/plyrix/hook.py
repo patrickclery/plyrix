@@ -155,6 +155,20 @@ def _refresh_plex(
     return reply, counts, False
 
 
+def refresh_pending(settings: Settings) -> tuple[plex.Reply, refresh.RefreshCounts]:
+    """Ask Plex to refresh every album with a pending sidecar: the watcher's Plex retry.
+
+    One batched refresh of every pending row, with no spool work and no folder scope, so the
+    cron plex-refresh stays only the backstop. A db.StateError is the caller's to map.
+    """
+    token = settings.plex_token.get_secret_value() if settings.plex_token else None
+    conn = db.connect(settings.state_db)
+    try:
+        return refresh.drain(conn, plex.new_session(token), settings)
+    finally:
+        conn.close()
+
+
 @dataclass
 class DrainCounts:
     """What a drain of the spool did. stopped is why it ended early, with its message."""

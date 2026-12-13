@@ -23,6 +23,7 @@ from conftest import (
     StubPlex,
     cli_env,
     copy_track,
+    lidarr_env,
     parse_counts,
     plex_listing,
     plex_section_dir,
@@ -34,7 +35,7 @@ from conftest import (
     state_db_path,
     tripwired_plex_refresh,
 )
-from plyrix import cli, plex, refresh
+from plyrix import cli, plex, refresh, spool
 from plyrix.config import Settings
 from plyrix.state import db
 
@@ -770,6 +771,33 @@ def test_plex_refresh_waits_its_turn(tmp_path: Path, stub_plex: StubPlex, run_cl
     assert dry.returncode == 75, dry.stderr
     assert stub_plex.requests == []
     assert set(flags_by_folder(tmp_path, paths).values()) == {1}
+
+
+def queue_spool_entry(tmp_path: Path, lib: Path) -> Path:
+    """Put one queue entry where the drain would read it, and return its path."""
+    folder = state_db_path(tmp_path).parent / "lidarr-spool"
+    return spool.put(folder, lidarr_env(added=[lib / "A1" / "t.flac"]))
+
+
+def test_drain_refresh_only_refreshes_every_pending_album_and_leaves_the_spool_alone(
+    tmp_path: Path, stub_plex: StubPlex, run_cli: RunCli
+) -> None:
+    lib, env, paths = queued(tmp_path, stub_plex)
+    entry = queue_spool_entry(tmp_path, lib)
+    before = entry.read_bytes()
+
+    proc = run_cli(["drain", "--refresh-only"], env=env)
+
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stderr == b""
+    assert len(stub_plex.put_keys()) == len(ALBUMS)
+    counts = parse_counts(proc.stdout)
+    assert set(counts) == {f.name for f in dataclasses.fields(refresh.RefreshCounts)}
+    assert counts["refreshed"] == len(ALBUMS)
+    assert counts["not_in_plex"] == 0
+    assert set(flags_by_folder(tmp_path, paths).values()) == {0}
+    assert entry.read_bytes() == before
+    assert spool.entries(entry.parent) == [entry]
 
 
 def test_run_never_refreshes_plex(

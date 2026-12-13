@@ -513,6 +513,7 @@ def drain(
         Path | None, typer.Option("--config", help="TOML config file to read.")
     ] = None,
     quiet: Annotated[bool, typer.Option("--quiet", hidden=True)] = False,
+    refresh_only: Annotated[bool, typer.Option("--refresh-only", hidden=True)] = False,
 ) -> None:
     """Run the albums the Lidarr hook queued, removing each once its run has finished."""
     config.warn_unknown_env(os.environ)
@@ -520,6 +521,8 @@ def drain(
         settings, _ = config.Settings.load(None, {}, config_file)
     except config.ConfigError as error:
         _stop(error.message, 2)
+    if refresh_only:
+        _refresh_only(settings)
     try:
         queued = spool.entries(hook.spool_folder(settings))
     except OSError:
@@ -564,6 +567,26 @@ def drain(
             f"albums: {counts.failed_tracks}; the next run will try them again",
             EXIT_UNFINISHED,
         )
+
+
+def _refresh_only(settings: config.Settings) -> NoReturn:
+    """Refresh every pending album in Plex and exit, as the watcher's retry child.
+
+    Quiet when there is nothing to do or the state database is busy. The queue is never read.
+    """
+    if settings.plex_url is None or settings.plex_section is None or settings.dry_run:
+        raise typer.Exit(0)
+    guard.install([settings.music_root], read_only=True)
+    started_at = report.now()
+    if not os.path.exists(settings.state_db):
+        _finish_refresh(settings, None, started_at, plex.Reply.OK, refresh.RefreshCounts())
+    try:
+        reply, counts = hook.refresh_pending(settings)
+    except db.StateError as error:
+        if error.exit_code == 75:
+            raise typer.Exit(75) from None
+        _stop(error.message, error.exit_code)
+    _finish_refresh(settings, None, started_at, reply, counts)
 
 
 WATCH_DRY_RUN = (
