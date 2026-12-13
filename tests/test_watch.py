@@ -1077,6 +1077,16 @@ def test_a_retry_with_all_counts_zero_ends_the_retries(tmp_path: Path) -> None:
     assert retry_times(rig, 1) == [20]
 
 
+def test_a_failed_retry_with_all_counts_zero_keeps_the_retries_going(tmp_path: Path) -> None:
+    # Plex down: refresh.drain returns early, the CLI prints every count at 0, then exits 1.
+    rig = Rig(tmp_path)
+    rig.retry_out = LEFT_NONE
+    rig.retry_code = 1
+    open_window(rig)
+
+    assert retry_times(rig, 1) == [20, 60, 300, *range(600, 3601, 300)]
+
+
 def test_a_retry_with_no_counts_keeps_the_retries_going(tmp_path: Path) -> None:
     rig = Rig(tmp_path)
     rig.retry_out = b""

@@ -978,8 +978,8 @@ class Supervisor:
     CONTEXT [Plex retry]: a drain that wrote lyric files and left albums out of Plex opens a window
     of retry_slots. Between drains, once a slot has passed, the supervisor starts the same drain
     with the refresh-only flag ("retry" below), then skips every slot already passed, so a long
-    drain never causes a burst. A retry that reports every count at 0 closes the window; one that
-    printed none (busy ledger, Plex down) leaves it open.
+    drain never causes a burst. A retry that exits 0 with every count at 0 closes the window; one
+    that printed none (busy ledger) or exited non-zero (Plex down prints zeros too) leaves it open.
     """
 
     def __init__(
@@ -1117,7 +1117,8 @@ class Supervisor:
             for line in err.decode(errors="replace").splitlines():
                 if line.strip():
                     self._say_once(line)
-        if all(counts.get(name) == 0 for name in _PLEX_LEFT):
+        # Plex down prints the same zero counts, then exits 1: only an exit 0 says Plex answered.
+        if code == 0 and all(counts.get(name) == 0 for name in _PLEX_LEFT):
             self._slots = None
 
     def _collect(self, child: Child, now: float) -> None:
