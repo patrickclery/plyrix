@@ -284,7 +284,7 @@ _MODULES_ALLOWED_IN = {
 }
 _METHODS_ALLOWED_IN = {
     "plyrix.state.db": {"mkdir"},
-    "plyrix.report": {"open", "unlink"},
+    "plyrix.report": {"open", "unlink", "mkdir"},
     "plyrix.spool": {"open", "unlink", "mkdir"},
 }
 # A module whose os.open may take one named read-only flags constant, and nothing else. A test in
@@ -616,6 +616,7 @@ def test_ast_no_false_positives(source: str) -> None:
         ("Path('x').mkdir()", "plyrix.state.db"),
         ("Path('x').open('x')", "plyrix.report"),
         ("Path('x').unlink(missing_ok=True)", "plyrix.report"),
+        ("Path('x').mkdir()", "plyrix.report"),
         ("Path('x').open('x')", "plyrix.spool"),
         ("Path('x').unlink(missing_ok=True)", "plyrix.spool"),
         ("Path('x').mkdir()", "plyrix.spool"),

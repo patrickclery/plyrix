@@ -13,14 +13,14 @@ import subprocess  # noqa: TID251, S404 -- the watcher's one child is the only s
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterable, Iterator
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
 import watchfiles
 
-from plyrix import arrivals, lidarr, settle, spool
+from plyrix import arrivals, health, lidarr, report, settle, spool
 from plyrix.domain import show
 
 # A tick at least this often, in milliseconds, so the settle rule is checked on a quiet tree.
@@ -50,6 +50,11 @@ _WAITING_RUNS_BEFORE_STEP = 3
 _STOP_WAIT_SECONDS = 10.0
 # Each tick reads the child's pipes this long, so a full pipe can never stall it.
 _READ_SECONDS = 0.05
+# CONTEXT [Health]: the heartbeat is rewritten about every 30 seconds, so the 2 minutes plyrix
+# health calls stale are four missed writes. A health file that can't be written says so at most
+# this often.
+_HEARTBEAT_SECONDS = 30.0
+_HEALTH_WARN_SECONDS = 60.0
 
 
 @dataclass(frozen=True)
@@ -63,6 +68,7 @@ class Options:
     verbose: bool
     config_file: Path | None = None
     excludes: tuple[str, ...] = ()
+    health_path: Path | None = None
 
 
 def drain_command(options: Options) -> list[str]:
@@ -83,6 +89,102 @@ class Ticker(Protocol):
     def tick(self, now: float) -> None: ...
 
     def shutdown(self) -> None: ...
+
+
+@dataclass
+class Status:
+    """What the watcher knows of itself, shared by the loop, the supervisor and the heartbeat.
+
+    Times are wall-clock epoch seconds, as the reader of the health file is another process; the
+    settle loop keeps its own monotonic clock.
+    """
+
+    started_at: float
+    mode: str = "inotify"
+    last_event: float | None = None
+    last_drain: health.Drain | None = None
+    watch_missed: int = 0
+    wall: Callable[[], float] = field(default=time.time, repr=False, compare=False)
+
+    def heard(self) -> None:
+        """Note that a change was heard under music_root."""
+        self.last_event = self.wall()
+
+    def drained(self, exit_code: int, counts: dict[str, int]) -> None:
+        """Note the drain that just ended: its exit code and the counts it printed."""
+        self.last_drain = health.Drain(
+            at=self.wall(),
+            exit=exit_code,
+            drained=counts.get("drained", 0),
+            written=counts.get("written", 0),
+            waiting=counts.get("waiting", 0),
+        )
+
+
+class Heartbeat:
+    """Rewrite the health file every 30 seconds, and once more, stopped, when the watcher ends.
+
+    The first tick writes at once. The file holds times, counts and a mode, never a path. A write
+    that fails warns at most once a minute and never stops the watcher: the reader then sees a
+    stale file, which is the truth.
+    """
+
+    def __init__(
+        self,
+        path: Path,
+        spool_dir: Path,
+        status: Status,
+        warn: Callable[[str], None],
+    ) -> None:
+        self._path = path
+        self._spool_dir = spool_dir
+        self._status = status
+        self._warn = warn
+        self._due: float | None = None
+        self._last_warned: float | None = None
+        self._now = 0.0
+
+    def tick(self, now: float) -> None:
+        self._now = now
+        if self._due is None or now >= self._due:
+            self._due = now + _HEARTBEAT_SECONDS
+            self._write(stopped=False)
+
+    def shutdown(self) -> None:
+        self._write(stopped=True)
+
+    def _write(self, *, stopped: bool) -> None:
+        status = self._status
+        wall = status.wall()
+        oldest: float | None = None
+        try:
+            names = spool.entries(self._spool_dir)
+        except OSError:
+            names = []
+        depth = len(names)
+        stamps = [stamp for stamp in map(spool.queued_at, names) if stamp is not None]
+        if stamps:
+            oldest = max(0.0, wall - min(stamps))
+        snapshot = health.Snapshot(
+            heartbeat=wall,
+            started_at=status.started_at,
+            mode=status.mode,
+            stopped=stopped,
+            last_event=status.last_event,
+            queue_depth=depth,
+            oldest_entry_age=oldest,
+            last_drain=status.last_drain,
+            watch_missed=status.watch_missed,
+        )
+        try:
+            report.write(self._path, health.payload(snapshot), parents=True)
+        except OSError:
+            if self._last_warned is None or self._now - self._last_warned >= _HEALTH_WARN_SECONDS:
+                self._last_warned = self._now
+                self._warn(
+                    "plyrix: the watcher's health file beside state_db (PLYRIX_STATE_DB) can't "
+                    "be written, so plyrix health will call the watcher stale"
+                )
 
 
 def inotify_batches(
@@ -179,9 +281,13 @@ def run(
     stop: threading.Event,
     say: Callable[[str], None],
     warn: Callable[[str], None],
-    ticker: Ticker | None = None,
+    tickers: Sequence[Ticker] = (),
+    status: Status | None = None,
 ) -> None:
-    """Queue each folder that has had no change for the settle time, until stop is set."""
+    """Queue each folder that has had no change for the settle time, until stop is set.
+
+    Each ticker is ticked after every batch and shut down, in order, when the loop ends.
+    """
     settler = settle.Settler(options.settle, options.max_wait)
     # Folders to run whole, with no track list: a tree past the arrivals cap.
     trees: set[bytes] = set()
@@ -189,6 +295,8 @@ def run(
     try:
         for batch in events:
             now = clock()
+            if batch and status is not None:
+                status.heard()
             if options.verbose and not announced:
                 announced = True
                 say("plyrix: watching music_root (PLYRIX_MUSIC_ROOT)")
@@ -209,13 +317,22 @@ def run(
                         "plyrix: lidarr_spool (PLYRIX_LIDARR_SPOOL) can't be written, so an "
                         "album was not queued; the next daily run will cover it"
                     )
-            if ticker is not None:
+            for ticker in tickers:
                 ticker.tick(now)
             if stop.is_set():
                 break
     finally:
-        if ticker is not None:
-            ticker.shutdown()
+        _shut_down(tickers)
+
+
+def _shut_down(tickers: Sequence[Ticker]) -> None:
+    """Shut each ticker down in order, and the rest even when one raises."""
+    if not tickers:
+        return
+    try:
+        tickers[0].shutdown()
+    finally:
+        _shut_down(tickers[1:])
 
 
 def _queue(options: Options, folder: bytes, say: Callable[[str], None]) -> None:
@@ -269,12 +386,15 @@ class Supervisor:
         settle: float,
         say: Callable[[str], None],
         warn: Callable[[str], None],
+        *,
+        status: Status | None = None,
     ) -> None:
         self._launch = launch
         self._spool_dir = spool_dir
         self._settle = settle
         self._say = say
         self._warn = warn
+        self._status = status
         self._child: Child | None = None
         self._launched: frozenset[str] = frozenset()
         self._known: frozenset[str] = frozenset()
@@ -343,6 +463,9 @@ class Supervisor:
             if line.strip():
                 self._warn(line)
         counts = _counts(out)
+        if self._status is not None:
+            exit_code = child.poll()
+            self._status.drained(-1 if exit_code is None else exit_code, counts)
         if counts.get("drained", 0) >= 1 or counts.get("written", 0) >= 1:
             self._say(
                 f"plyrix: albums drained: {counts.get('drained', 0)}, "
@@ -416,7 +539,12 @@ def serve(options: Options, say: Callable[[str], None], warn: Callable[[str], No
             start_new_session=True,
         )
 
-    supervisor = Supervisor(launch, options.spool_dir, options.settle, say, warn)
+    status = Status(started_at=time.time())
+    supervisor = Supervisor(launch, options.spool_dir, options.settle, say, warn, status=status)
+    # The supervisor goes first, so the child is stopped before the last health write.
+    tickers: list[Ticker] = [supervisor]
+    if options.health_path is not None:
+        tickers.append(Heartbeat(options.health_path, options.spool_dir, status, warn))
     run(
         options,
         events=inotify_batches(options.root, stop, warn),
@@ -424,5 +552,6 @@ def serve(options: Options, say: Callable[[str], None], warn: Callable[[str], No
         stop=stop,
         say=say,
         warn=warn,
-        ticker=supervisor,
+        tickers=tickers,
+        status=status,
     )

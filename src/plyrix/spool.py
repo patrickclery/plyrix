@@ -68,6 +68,18 @@ def put(directory: Path, fields: Mapping[str, str]) -> Path:
     return path
 
 
+def queued_at(path: Path) -> float | None:
+    """Return when an entry was queued, as epoch seconds read from its name, or None.
+
+    The name starts with the UTC stamp put gives it, so no file is opened or stat'ed.
+    """
+    stamp = path.name.partition("-")[0]
+    try:
+        return datetime.strptime(stamp, "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC).timestamp()
+    except ValueError:
+        return None
+
+
 def entries(directory: Path) -> list[Path]:
     """Return the event files in directory, oldest name first, skipping temps and symlinks."""
     try:

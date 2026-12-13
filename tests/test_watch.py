@@ -80,7 +80,7 @@ def drive(
         stop=stop or threading.Event(),
         say=said.append,
         warn=warned.append,
-        ticker=ticker,
+        tickers=() if ticker is None else (ticker,),
     )
     return said, warned
 

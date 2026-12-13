@@ -537,3 +537,45 @@ def test_a_folder_that_never_goes_quiet_is_queued_after_max_wait(
         assert len(spool.entries(spool_dir)) == 1
         assert 4.0 <= waited < 7.0, waited
         writer.join(timeout=10)
+
+
+def test_a_running_watcher_is_healthy_and_a_stopped_one_is_not(
+    tmp_path: Path, stub_lrclib: StubLrclib, run_cli: RunCli, inotify_works: None
+) -> None:
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    env = {
+        "PLYRIX_MUSIC_ROOT": str(lib),
+        "PLYRIX_LRCLIB_URL": stub_lrclib.base_url,
+        "PLYRIX_WATCH_SETTLE": "1",
+        "PLYRIX_VERBOSE": "1",
+    }
+    health_file = state_db_path(tmp_path).parent / "watch-health.json"
+    proc = start_cli(tmp_path, ["watch"], env)
+    try:
+        lines = read_lines(proc)
+        assert wait_for(lines, lambda: WATCHING in lines, 20), lines
+        assert wait_for(lines, health_file.exists, 10), lines
+
+        running = run_cli(["health"], env)
+        assert running.returncode == 0, running.stdout
+        assert running.stderr == b""
+        out = running.stdout.decode().splitlines()
+        assert len(out) == 1
+        assert out[0].startswith("ok mode=inotify heartbeat=")
+        assert str(lib) not in health_file.read_text()
+
+        proc.send_signal(signal.SIGTERM)
+        assert proc.wait(timeout=30) == 0
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+    stopped = run_cli(["health"], env)
+    assert stopped.returncode == 1
+    out = stopped.stdout.decode().splitlines()
+    assert len(out) == 1
+    assert out[0].startswith("unhealthy")
+    assert out[0].endswith("(the watcher stopped)")
+    stderr = proc.stderr.read().decode() if proc.stderr else ""
+    assert stderr.splitlines() == [NOTICE]

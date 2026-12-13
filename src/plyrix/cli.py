@@ -617,6 +617,7 @@ def watch_command(
         verbose=settings.verbose,
         config_file=config_file,
         excludes=tuple(settings.excludes),
+        health_path=config.watch_health_file(settings),
     )
     try:
         watch.serve(options, typer.echo, lambda line: typer.echo(line, err=True))
