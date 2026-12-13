@@ -125,7 +125,7 @@ def parse(data: bytes) -> Snapshot | None:
     try:
         loaded = json.loads(data.decode("utf-8"), parse_constant=_refuse_constant)
         return _snapshot(loaded)
-    except (ValueError, _Untrusted):
+    except (ValueError, _Untrusted, OverflowError, RecursionError):
         return None
 
 
@@ -205,9 +205,13 @@ def _drain(loaded: object) -> Drain:
 def _number(value: object) -> float:
     if isinstance(value, bool) or not isinstance(value, int | float):
         raise _Untrusted
-    if not math.isfinite(value):
+    try:
+        number = float(value)
+    except OverflowError:
+        raise _Untrusted from None
+    if not math.isfinite(number):
         raise _Untrusted
-    return float(value)
+    return number
 
 
 def _time(fields: Mapping[str, object], name: str) -> float:

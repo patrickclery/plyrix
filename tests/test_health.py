@@ -120,6 +120,13 @@ def _with(**changes: object) -> bytes:
         _with(mode="telepathy"),
         _with(heartbeat="now"),
         _with(heartbeat=True),
+        b'{"health_version": 1, "mode": "poll", "started_at": 1, "heartbeat": 1'
+        + b"0" * 400
+        + b"}",
+        b'{"health_version": 1, "mode": "poll", "started_at": 1, "heartbeat": 1, "covered_until": 1'
+        + b"0" * 400
+        + b"}",
+        b"[" * 100000,
         b'{"health_version": 1, "mode": "poll", "started_at": 1, "heartbeat": NaN}',
         b'{"health_version": 1, "mode": "poll", "started_at": 1, "heartbeat": 1e999}',
         _with(queue_depth=-1),
