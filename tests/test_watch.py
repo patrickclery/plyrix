@@ -347,7 +347,10 @@ class WaitingStop(threading.Event):
         A wait is taken in ticks, so the ticks between two starts add up to the one wait.
         """
         bounds = [*self.marks, len(self.timeouts)]
-        sums = [sum(t or 0.0 for t in self.timeouts[a:b]) for a, b in zip(bounds, bounds[1:])]
+        sums = [
+            sum(t or 0.0 for t in self.timeouts[a:b])
+            for a, b in zip(bounds, bounds[1:], strict=False)
+        ]
         return [seconds for seconds in sums if seconds]
 
     def wait(self, timeout: float | None = None) -> bool:
