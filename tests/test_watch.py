@@ -2216,3 +2216,160 @@ def test_a_retag_that_restores_the_mtime_queues_nothing(tmp_path: Path) -> None:
     os.utime(track, (T0 - 3600, T0 - 3600))
     os.utime(track.parent, (T0 - 3600, T0 - 3600))
     assert Storm(tmp_path).play((0, [modified(track)])) == []
+
+
+# The storm breaker (CONTEXT [Storm], ARR-09): 201 folders settling at once open it.
+def storm_events(tmp_path: Path, count: int, prefix: str = "S") -> list[bytes]:
+    lib = lib_of(tmp_path)
+    return [os.fsencode(lib / f"{prefix}{n:03d}" / "Album" / "01.flac") for n in range(count)]
+
+
+def storm_options(tmp_path: Path) -> watch.Options:
+    lib_of(tmp_path)
+    return options(tmp_path)
+
+
+def test_while_the_breaker_is_open_nothing_is_queued_and_the_line_is_said_once(
+    tmp_path: Path,
+) -> None:
+    opts = storm_options(tmp_path)
+    lib = lib_of(tmp_path)
+    copy_track(lib, "Real/Album", "01.flac")
+    wave = storm_events(tmp_path, 201)
+    # A second wave while the breaker is open, and one more settle after it.
+    batches = [wave, *quiet(10), [os.fsencode(lib / "Real" / "Album" / "01.flac")], *quiet(30)]
+    _said, warned = drive(opts, batches)
+    assert queued(opts) == []
+    assert len([line for line in warned if "more than 200 folders" in line]) == 1
+    assert len(warned) == 1
+
+
+def test_events_are_not_walked_while_the_breaker_is_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    opts = storm_options(tmp_path)
+    walked: list[bytes] = []
+    real = arrivals.classify
+
+    def counting(
+        root: bytes, path: bytes, excludes: tuple[str, ...] = ()
+    ) -> list[arrivals.Arrival]:
+        walked.append(path)
+        return real(root, path, excludes)
+
+    monkeypatch.setattr(arrivals, "classify", counting)
+    first = storm_events(tmp_path, 201)
+    # The wave settles at t=10, which opens the breaker; the batch at t=11 is not walked.
+    drive(opts, [first, *quiet(10), storm_events(tmp_path, 50, "T"), *quiet(5)])
+    assert len(walked) == 201
+
+
+def test_a_quiet_breaker_closes_and_events_are_walked_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    opts = storm_options(tmp_path)
+    monkeypatch.setattr(watch, "_STORM_QUIET_SECONDS", 5.0)
+    monkeypatch.setattr(arrivals, "changed_dirs", lambda *a, **k: arrivals.Scan((), True))
+    lib = lib_of(tmp_path)
+    copy_track(lib, "Real/Album", "01.flac")
+    real = os.fsencode(lib / "Real" / "Album" / "01.flac")
+    _said, warned = drive(opts, [storm_events(tmp_path, 201), *quiet(20), [real], *quiet(15)])
+    assert [event.artist_path for event in queued(opts)] == [str(lib / "Real" / "Album")]
+    assert len(warned) == 1
+
+
+def test_after_a_storm_one_scan_queues_what_really_changed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    opts = storm_options(tmp_path)
+    monkeypatch.setattr(watch, "_STORM_QUIET_SECONDS", 5.0)
+    lib = lib_of(tmp_path)
+    found = [lib / f"Found {n}" / "Album" for n in range(3)]
+    for folder in found:
+        copy_track(lib, str(folder.relative_to(lib)), "01.flac")
+    calls: list[float] = []
+
+    def scan(root: bytes, since: float, *args: object, **kwargs: object) -> arrivals.Scan:
+        calls.append(since)
+        return arrivals.Scan(tuple(b(folder) for folder in found), True)
+
+    monkeypatch.setattr(arrivals, "changed_dirs", scan)
+    drive(opts, [storm_events(tmp_path, 201), *quiet(40)])
+    assert len(calls) == 1
+    assert sorted(event.artist_path for event in queued(opts)) == sorted(str(f) for f in found)
+
+
+def test_the_storm_scan_reaches_back_600_seconds_before_the_storm_started(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    opts = storm_options(tmp_path)
+    monkeypatch.setattr(watch, "_STORM_QUIET_SECONDS", 5.0)
+    since: list[float] = []
+
+    def scan(root: bytes, start: float, *args: object, **kwargs: object) -> arrivals.Scan:
+        since.append(start)
+        return arrivals.Scan((), True)
+
+    monkeypatch.setattr(arrivals, "changed_dirs", scan)
+    # The storm began at loop time 10 (the wave settled), and recovery came at 15: the scan starts
+    # 5 s plus 600 s before the wall time it runs at.
+    wall = Wall(T0)
+    status = watch.Status(started_at=T0, wall=wall)
+    moments = iter(float(n) for n in range(10_000))
+
+    def events() -> Iterator[list[watch.Event]]:
+        for batch in added([storm_events(tmp_path, 201), *quiet(30)]):
+            wall.at += 1
+            yield batch
+
+    watch.run(
+        opts,
+        events=events(),
+        clock=lambda: next(moments),
+        stop=threading.Event(),
+        say=lambda line: None,
+        warn=lambda line: None,
+        status=status,
+    )
+    assert len(since) == 1
+    # Recovery ran on batch 16 (wall T0 + 16); the storm began 5 batches earlier, at wall T0 + 11.
+    assert since[0] == pytest.approx(T0 + 11 - 600, abs=1.5)
+    assert status.breaker == "closed"
+
+
+def test_after_a_storm_more_than_200_changed_folders_become_one_tree_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    opts = storm_options(tmp_path)
+    monkeypatch.setattr(watch, "_STORM_QUIET_SECONDS", 5.0)
+    lib = lib_of(tmp_path)
+    folders = tuple(os.fsencode(lib / f"F{n:03d}") for n in range(201))
+    monkeypatch.setattr(arrivals, "changed_dirs", lambda *a, **k: arrivals.Scan(folders, True))
+    drive(opts, [storm_events(tmp_path, 201), *quiet(40)])
+    assert [event.artist_path for event in queued(opts)] == [str(lib)]
+
+
+def test_a_storm_scan_that_is_stopped_part_way_queues_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    opts = storm_options(tmp_path)
+    monkeypatch.setattr(watch, "_STORM_QUIET_SECONDS", 5.0)
+    lib = lib_of(tmp_path)
+    folder = copy_track(lib, "Found/Album", "01.flac").parent
+    monkeypatch.setattr(
+        arrivals, "changed_dirs", lambda *a, **k: arrivals.Scan((b(folder),), False)
+    )
+    drive(opts, [storm_events(tmp_path, 201), *quiet(40)])
+    assert queued(opts) == []
+
+
+def test_the_health_file_says_when_the_breaker_is_open(tmp_path: Path) -> None:
+    opts = health_options(tmp_path)
+    assert opts.health_path is not None
+    status = watch.Status(started_at=time.time())
+    heartbeat = watch.Heartbeat(opts.health_path, opts.spool_dir, status, lambda line: None)
+    heartbeat.tick(0.0)
+    assert stored(opts.health_path)["breaker"] == "closed"
+    status.breaker = "open"
+    heartbeat.tick(31.0)
+    assert stored(opts.health_path)["breaker"] == "open"

@@ -287,10 +287,11 @@ Plex answers many requests without checking the token, so a token can only be pr
 - Lyric files and plyrix's own temp files never trigger it.
 - A tree with more than 200 audio folders moved in at once is queued as one whole-folder run.
 - A change only to owners, permissions, access times or extended attributes (`chown`, `chmod`, `touch -a`) never queues an album, however many folders it touches. A file added, removed or renamed in a folder, or an audio file or folder whose modification time moved, does.
+- A burst of more than 200 folders changing within 10 minutes (a bulk `chown` or `chmod`) pauses queuing. Once changes stop for a minute, the watcher scans folder times and queues only the folders that gained or lost files, or one whole-library run when there are more than 200.
 
 ### Output
 
-It is quiet. One line per drain that finished an album or wrote a lyric file says how many albums were drained and how many lyric files were written. Problems go to stderr. `verbose` (`PLYRIX_VERBOSE`) adds a watching line and one `queued` line per folder.
+It is quiet. One line per drain that finished an album or wrote a lyric file says how many albums were drained and how many lyric files were written. Problems go to stderr, including the one line that says queuing is paused for a burst of more than 200 changed folders. `verbose` (`PLYRIX_VERBOSE`) adds a watching line and one `queued` line per folder.
 
 With Plex configured, each drain refreshes Plex once, as described under [Plex and the hook](#plex-and-the-hook).
 

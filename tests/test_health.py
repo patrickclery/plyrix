@@ -126,6 +126,8 @@ def _with(**changes: object) -> bytes:
         _with(queue_depth=True),
         _with(watch_missed=1.5),
         _with(stopped="yes"),
+        _with(breaker="half"),
+        _with(breaker=1),
         _with(last_drain={"at": 1.0, "exit": 0, "drained": 1, "written": 1}),
         _with(last_drain=[]),
     ],
@@ -153,6 +155,7 @@ def test_the_payload_round_trips_through_parse() -> None:
         oldest_entry_age=7.5,
         last_drain=health.Drain(at=8.0, exit=75, drained=2, written=3, waiting=1),
         watch_missed=6,
+        breaker="open",
     )
 
     assert health.parse(json.dumps(health.payload(snapshot)).encode()) == snapshot
