@@ -10,12 +10,14 @@ import socket
 import sqlite3
 import subprocess
 import sys
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import pytest
 import responses
+import typer
 
 from conftest import (
     RunCli,
@@ -35,7 +37,7 @@ from conftest import (
     state_db_path,
     tripwired_plex_refresh,
 )
-from plyrix import cli, plex, refresh, spool
+from plyrix import cli, guard, hook, plex, refresh, spool
 from plyrix.config import Settings
 from plyrix.state import db
 
@@ -798,6 +800,47 @@ def test_drain_refresh_only_refreshes_every_pending_album_and_leaves_the_spool_a
     assert set(flags_by_folder(tmp_path, paths).values()) == {0}
     assert entry.read_bytes() == before
     assert spool.entries(entry.parent) == [entry]
+
+
+def test_the_watcher_retry_stops_sending_at_its_deadline(
+    tmp_path: Path, stub_plex: StubPlex, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lib, env, paths = queued(tmp_path, stub_plex)
+    seen: dict[str, object] = {}
+    real_refresh_pending = hook.refresh_pending
+
+    def fake_refresh_pending(
+        settings: Settings, *, deadline: float | None = None
+    ) -> tuple[plex.Reply, refresh.RefreshCounts]:
+        seen["deadline"] = deadline
+        return plex.Reply.OK, refresh.RefreshCounts()
+
+    monkeypatch.setattr(hook, "refresh_pending", fake_refresh_pending)
+    monkeypatch.setattr(hook, "RETRY_SECONDS", 0.0)
+    monkeypatch.setattr(guard, "install", lambda *args, **kwargs: None)
+    settings = Settings(
+        music_root=lib,
+        lrclib_url=DUMMY_LRCLIB,
+        state_db=state_db_path(tmp_path),
+        plex_url=stub_plex.base_url,
+        plex_section=SECTION,
+        plex_pace=0,
+    )
+
+    with pytest.raises(typer.Exit):
+        cli._refresh_only(settings)
+
+    # A deadline that is already past: the retry has none of the backlog's time to itself.
+    assert isinstance(seen["deadline"], float)
+    assert seen["deadline"] <= time.monotonic()
+
+    # And the drain it reaches sends nothing past that deadline, leaving the rows queued.
+    reply, counts = real_refresh_pending(settings, deadline=time.monotonic() - 1)
+    assert reply is plex.Reply.OK
+    assert counts.left_by_limit == len(ALBUMS)
+    assert counts.refreshed == 0
+    assert stub_plex.put_keys() == []
+    assert set(flags_by_folder(tmp_path, paths).values()) == {1}
 
 
 def test_drain_refresh_only_exits_75_without_a_line_when_the_state_database_is_busy(

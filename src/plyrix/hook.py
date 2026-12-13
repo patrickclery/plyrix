@@ -127,6 +127,12 @@ def handle(
     )
 
 
+# How long the watcher's Plex retry may keep sending, in seconds. The retry holds the ledger's lock
+# and the watcher starts one child at a time, so an album that lands during a retry waits for it
+# to end; a backlog is left to the next slot or the cron plex-refresh.
+RETRY_SECONDS = 60.0
+
+
 def _refresh_plex(
     settings: Settings, folders: tuple[bytes, ...], deadline: float | None
 ) -> tuple[plex.Reply | None, refresh.RefreshCounts | None, bool]:
@@ -155,16 +161,20 @@ def _refresh_plex(
     return reply, counts, False
 
 
-def refresh_pending(settings: Settings) -> tuple[plex.Reply, refresh.RefreshCounts]:
+def refresh_pending(
+    settings: Settings, *, deadline: float | None = None
+) -> tuple[plex.Reply, refresh.RefreshCounts]:
     """Ask Plex to refresh every album with a pending sidecar: the watcher's Plex retry.
 
     One batched refresh of every pending row, with no spool work and no folder scope, so the
-    cron plex-refresh stays only the backstop. A db.StateError is the caller's to map.
+    cron plex-refresh stays only the backstop. With deadline, the retry stops sending at it and
+    counts the rest left_by_limit, so it can't hold the ledger's lock, and the watcher's one
+    child at a time, for a whole backlog. A db.StateError is the caller's to map.
     """
     token = settings.plex_token.get_secret_value() if settings.plex_token else None
     conn = db.connect(settings.state_db)
     try:
-        return refresh.drain(conn, plex.new_session(token), settings)
+        return refresh.drain(conn, plex.new_session(token), settings, deadline=deadline)
     finally:
         conn.close()
 

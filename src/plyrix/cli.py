@@ -581,7 +581,9 @@ def _refresh_only(settings: config.Settings) -> NoReturn:
     if not os.path.exists(settings.state_db):
         _finish_refresh(settings, None, started_at, plex.Reply.OK, refresh.RefreshCounts())
     try:
-        reply, counts = hook.refresh_pending(settings)
+        reply, counts = hook.refresh_pending(
+            settings, deadline=time.monotonic() + hook.RETRY_SECONDS
+        )
     except db.StateError as error:
         if error.exit_code == 75:
             raise typer.Exit(75) from None
