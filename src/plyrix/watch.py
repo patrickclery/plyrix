@@ -399,7 +399,7 @@ def inotify_batches(
                 if any(_root_deleted(root, event) for event in batch):
                     # The watch of a deleted root stays silent for good, even once it is back.
                     gap()
-                    _wait_for_root(root, stop, warn)
+                    yield from _wait_for_root(root, stop, warn)
                     break
         except RuntimeError as error:
             if _is_limit(error):
@@ -415,16 +415,16 @@ def inotify_batches(
                 )
             else:
                 notice("plyrix: the watch stopped on an error; restarting")
-            stop.wait(delay)
+            yield from _pause(stop, delay)
             delay = min(delay * 2, _RESTART_LONGEST_SECONDS)
         except FileNotFoundError:
             # A subfolder deleted while the watches are added raises this too, with the root there.
             gap()
             if os.path.isdir(root):
-                stop.wait(delay)
+                yield from _pause(stop, delay)
                 delay = min(delay * 2, _RESTART_LONGEST_SECONDS)
             else:
-                _wait_for_root(root, stop, warn)
+                yield from _wait_for_root(root, stop, warn)
         except OSError as error:
             if _is_limit(error):
                 degrade()
@@ -439,7 +439,7 @@ def inotify_batches(
                 "plyrix: the watch could not be started (a folder's permissions or a system "
                 "limit); retrying"
             )
-            stop.wait(delay)
+            yield from _pause(stop, delay)
             delay = min(delay * 2, _RESTART_LONGEST_SECONDS)
 
 
@@ -466,10 +466,35 @@ def _root_deleted(root: bytes, event: Event) -> bool:
     return event.kind == _DELETED and event.path.rstrip(b"/") == root.rstrip(b"/")
 
 
-def _wait_for_root(root: bytes, stop: threading.Event, warn: Callable[[str], None]) -> None:
+class _Waiting(list[Event]):
+    """The empty batch of a tick while the watch is down.
+
+    The loop still ticks its heartbeat and supervisor on it, but runs no catch-up scan or audit:
+    a scan now would end before the watch is back, and what changed after it would be missed.
+    """
+
+
+def _pause(stop: threading.Event, seconds: float) -> Iterator[list[Event]]:
+    """Wait up to seconds, or until stop, yielding a waiting batch every tick.
+
+    The loop that reads the batches ticks the heartbeat and the supervisor, so a restart wait or
+    a wait for a missing root must not block it: a drain child still has to be collected and its
+    ceiling enforced, and the health file must keep saying why nothing is happening.
+    """
+    left = seconds
+    while left > 0 and not stop.is_set():
+        step = min(left, _TICK_MS / 1000)
+        stop.wait(step)
+        left -= step
+        yield _Waiting()
+
+
+def _wait_for_root(
+    root: bytes, stop: threading.Event, warn: Callable[[str], None]
+) -> Iterator[list[Event]]:
     warn("plyrix: music_root (PLYRIX_MUSIC_ROOT) is gone; waiting for it to come back")
     while not stop.is_set() and not os.path.isdir(root):
-        stop.wait(_ROOT_POLL_SECONDS)
+        yield from _pause(stop, _ROOT_POLL_SECONDS)
 
 
 def run(
@@ -522,6 +547,7 @@ def run(
                 announced = True
                 say("plyrix: watching music_root (PLYRIX_MUSIC_ROOT)")
             polling = status is not None and status.mode in _SCANNING_MODES
+            down = isinstance(batch, _Waiting)
             if breaker.is_open:
                 # A storm: events are not walked, and only the quiet time matters.
                 if batch:
@@ -537,7 +563,12 @@ def run(
                             really.add(arrival.folder)
                         if arrival.tree:
                             trees.add(arrival.folder)
-                if status is not None and status.scan_from is not None and not stop.is_set():
+                if (
+                    status is not None
+                    and status.scan_from is not None
+                    and not stop.is_set()
+                    and not down
+                ):
                     for arrival in _catch_up(options, status, stop, clock, tickers):
                         audit.hear(arrival)
                         settler.changed(arrival.folder, clock())
@@ -557,6 +588,7 @@ def run(
                     status is not None
                     and status.mode == "inotify"
                     and not stop.is_set()
+                    and not down
                     and audit.due(now)
                 ):
                     for arrival in _audit(options, status, audit, stop, clock, tickers, now):

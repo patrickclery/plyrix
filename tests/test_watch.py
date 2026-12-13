@@ -338,6 +338,17 @@ class WaitingStop(threading.Event):
         super().__init__()
         self.bring_back = bring_back
         self.timeouts: list[float | None] = []
+        # How many waits had passed when each watch started.
+        self.marks: list[int] = []
+
+    def waits(self) -> list[float]:
+        """Return the seconds waited before each watch start that waited at all.
+
+        A wait is taken in ticks, so the ticks between two starts add up to the one wait.
+        """
+        bounds = [*self.marks, len(self.timeouts)]
+        sums = [sum(t or 0.0 for t in self.timeouts[a:b]) for a, b in zip(bounds, bounds[1:])]
+        return [seconds for seconds in sums if seconds]
 
     def wait(self, timeout: float | None = None) -> bool:
         self.timeouts.append(timeout)
@@ -359,6 +370,8 @@ class Fake:
     def __call__(self, root: str, **kwargs: object) -> Iterator[set[tuple[object, str]]]:
         assert kwargs["watch_filter"] is None
         self.calls += 1
+        if isinstance(self.stop, WaitingStop):
+            self.stop.marks.append(len(self.stop.timeouts))
         if not self.scripts:
             self.stop.set()
             return iter(())
@@ -395,7 +408,7 @@ def test_a_non_utf8_name_restarts_the_watch_with_one_warning(tmp_path: Path) -> 
 
     fake = Fake(stop, bad, later, much_later)
     batches = list(watch.inotify_batches(root, stop, warned.append, watch_fn=fake, clock=clock))
-    assert batches == [[watch.Event(root + b"/a.flac", "added")]]
+    assert [batch for batch in batches if batch] == [[watch.Event(root + b"/a.flac", "added")]]
     assert fake.calls == 4
     assert len(warned) == 2
     assert all("UTF-8" in line for line in warned)
@@ -627,7 +640,7 @@ def test_a_dying_watch_restarts_after_a_doubling_wait_that_a_clean_batch_resets(
 
     fake = Fake(stop, broken, broken, broken, works_then_breaks)
     list(watch.inotify_batches(root, stop, lambda line: None, watch_fn=fake))
-    assert stop.timeouts == [1.0, 2.0, 4.0, 1.0]
+    assert stop.waits() == [1.0, 2.0, 4.0, 1.0]
 
 
 def test_a_quiet_tick_right_after_a_restart_does_not_reset_the_wait(tmp_path: Path) -> None:
@@ -644,7 +657,7 @@ def test_a_quiet_tick_right_after_a_restart_does_not_reset_the_wait(tmp_path: Pa
             b(lib_of(tmp_path)), stop, lambda line: None, watch_fn=fake, clock=clock
         )
     )
-    assert stop.timeouts == [1.0, 2.0, 4.0, 8.0]
+    assert stop.waits() == [1.0, 2.0, 4.0, 8.0]
 
 
 def test_a_watch_that_has_run_for_a_while_resets_the_wait_on_a_quiet_tick(tmp_path: Path) -> None:
@@ -667,7 +680,7 @@ def test_a_watch_that_has_run_for_a_while_resets_the_wait_on_a_quiet_tick(tmp_pa
             b(lib_of(tmp_path)), stop, lambda line: None, watch_fn=fake, clock=clock
         )
     )
-    assert stop.timeouts == [1.0, 2.0, 1.0]
+    assert stop.waits() == [1.0, 2.0, 1.0]
 
 
 def test_the_wait_between_restarts_stops_doubling_at_a_minute(tmp_path: Path) -> None:
@@ -679,7 +692,7 @@ def test_the_wait_between_restarts_stops_doubling_at_a_minute(tmp_path: Path) ->
 
     fake = Fake(stop, *[broken] * 9)
     list(watch.inotify_batches(b(lib_of(tmp_path)), stop, lambda line: None, watch_fn=fake))
-    assert stop.timeouts == [1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 60.0, 60.0, 60.0]
+    assert stop.waits() == [1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 60.0, 60.0, 60.0]
 
 
 def test_a_folder_deleted_mid_setup_restarts_without_saying_the_root_is_gone(
@@ -696,7 +709,7 @@ def test_a_folder_deleted_mid_setup_restarts_without_saying_the_root_is_gone(
     list(watch.inotify_batches(b(lib_of(tmp_path)), stop, warned.append, watch_fn=fake))
     assert fake.calls == 2
     assert warned == []
-    assert stop.timeouts == [1.0]
+    assert stop.waits() == [1.0]
 
 
 def test_a_deleted_root_waits_and_restarts_the_watch(tmp_path: Path) -> None:
@@ -714,10 +727,10 @@ def test_a_deleted_root_waits_and_restarts_the_watch(tmp_path: Path) -> None:
 
     fake = Fake(stop, dies, back)
     batches = list(watch.inotify_batches(b(root), stop, warned.append, watch_fn=fake))
-    assert batches == [[watch.Event(b(root), "deleted")], []]
+    # The deleted event, a tick for each half second of the 2 second wait, then the quiet tick.
+    assert batches == [[watch.Event(b(root), "deleted")], *[[]] * 4, []]
     assert fake.calls == 3
-    assert len(stop.timeouts) == 2
-    assert set(stop.timeouts) == {2.0}
+    assert stop.waits() == [2.0]
     assert len(warned) == 1
     assert "music_root (PLYRIX_MUSIC_ROOT)" in warned[0]
     assert str(root) not in warned[0]
@@ -737,7 +750,7 @@ def test_a_missing_root_at_start_waits_too(tmp_path: Path) -> None:
 
     fake = Fake(stop, missing, back)
     batches = list(watch.inotify_batches(b(root), stop, warned.append, watch_fn=fake))
-    assert batches == [[]]
+    assert batches == [[]] * 5
     assert root.is_dir()
     assert len(warned) == 1
     assert "music_root (PLYRIX_MUSIC_ROOT)" in warned[0]
@@ -837,6 +850,44 @@ def test_a_watch_restart_freezes_covered_until_and_scans_again(tmp_path: Path) -
     covered_after = written["covered_until"]
     assert isinstance(covered_after, float) and covered_after > covered
     assert written["caught_up"] is True
+
+
+def test_the_tickers_keep_ticking_while_the_watch_waits_to_restart(tmp_path: Path) -> None:
+    lib = lib_of(tmp_path)
+    opts = health_options(tmp_path)
+    recorder = Recorder()
+    status = watch.Status(started_at=time.time(), covered_until=time.time() - 3600)
+    stop = WaitingStop(None)
+    seen: dict[str, object] = {}
+
+    def first() -> Iterator[set[tuple[object, str]]]:
+        raise RuntimeError("error in underlying watcher")
+        yield set()
+
+    def second() -> Iterator[set[tuple[object, str]]]:
+        seen["ticks"] = len(recorder.ticks)
+        seen["scan_from"] = status.scan_from
+        yield set()
+
+    # One second of wait is two half-second ticks, and the scan waits for the watch to be back.
+    fake = Fake(stop, first, second)
+    ticks = iter(float(n) for n in range(100_000))
+    watch.run(
+        opts,
+        events=watch.inotify_batches(
+            b(lib), stop, lambda line: None, watch_fn=fake, on_gap=status.gap
+        ),
+        clock=lambda: next(ticks),
+        stop=stop,
+        say=lambda line: None,
+        warn=lambda line: None,
+        tickers=(recorder,),
+        status=status,
+    )
+
+    assert seen["ticks"] == 2
+    assert seen["scan_from"] is not None
+    assert recorder.shut == 1
 
 
 IDLE = b"drained=0\nwaiting=0\nwritten=0\n"
