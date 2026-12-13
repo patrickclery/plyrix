@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from conftest import (
+    CANARY,
     RunCli,
     StubLrclib,
     StubPlex,
@@ -868,3 +869,197 @@ def test_doctor_refuses_a_partial_set_of_update_sizes(
     assert proc.returncode == 2
     lines = (proc.stdout + proc.stderr).decode().strip().splitlines()
     assert len(lines) >= 1
+
+
+# The watcher's checks at their edges. Every mount, limit and clock here is injected.
+
+ROOT = b"/srv/library"
+
+
+def _mount(fstype: str) -> str:
+    return f"40 22 0:40 / /srv rw - {fstype} fixture rw\n"
+
+
+def test_music_root_mount_warns_on_a_network_filesystem_and_names_the_scan() -> None:
+    check = doctor.music_root_mount_check(ROOT, _mount("nfs4"), "auto")
+    assert check.name == "music_root_mount"
+    assert (check.level, check.exit_code) == (Level.WARN, 0)
+    assert "nfs4" in check.message
+    assert "watch_poll_interval (PLYRIX_WATCH_POLL_INTERVAL)" in check.message
+    assert "changes made from another machine" not in check.message
+
+
+def test_music_root_mount_warns_when_inotify_mode_is_forced_on_a_network_filesystem() -> None:
+    for fstype in ("cifs", "fuse.mergerfs"):
+        check = doctor.music_root_mount_check(ROOT, _mount(fstype), "inotify")
+        assert check.level is Level.WARN
+        assert "watch_mode (PLYRIX_WATCH_MODE) is inotify" in check.message
+        assert "audit" in check.message
+        assert "watch_poll_interval" not in check.message
+
+
+def test_music_root_mount_is_ok_on_a_local_filesystem_and_warns_when_unknown() -> None:
+    for fstype in ("ext4", "zfs", "btrfs", "fuseblk"):
+        check = doctor.music_root_mount_check(ROOT, _mount(fstype), "auto")
+        assert check.level is Level.OK, fstype
+        assert check.message == (
+            f"music_root (PLYRIX_MUSIC_ROOT) is on {fstype}, where file events arrive"
+        )
+    unknown = doctor.music_root_mount_check(ROOT, "", "auto")
+    assert unknown.level is Level.WARN
+    assert unknown.message == (
+        "the filesystem under music_root (PLYRIX_MUSIC_ROOT) couldn't be identified"
+    )
+
+
+def _limit(folders: int, limit: int | None) -> doctor.Check:
+    return doctor.inotify_limit_check(ROOT, limit, lambda root: folders)
+
+
+@pytest.mark.parametrize(
+    ("folders", "limit", "level"),
+    [
+        (499, 1000, Level.OK),
+        (500, 1000, Level.WARN),
+        (501, 1000, Level.WARN),
+        (500, 1001, Level.OK),
+        (501, 1001, Level.WARN),
+    ],
+)
+def test_inotify_limit_check_warns_from_half_the_limit(
+    folders: int, limit: int, level: Level
+) -> None:
+    check = _limit(folders, limit)
+    assert check.level is level
+    assert check.exit_code == 0
+    if level is Level.WARN:
+        assert "reach half of max_user_watches" in check.message
+        assert "fs.inotify.max_user_watches" in check.message
+        assert "only scan" not in check.message
+    else:
+        assert check.message == (
+            f"{folders} folders under music_root (PLYRIX_MUSIC_ROOT) "
+            f"against max_user_watches {limit}"
+        )
+
+
+@pytest.mark.parametrize(
+    ("folders", "limit", "only_scans"),
+    [(900, 1000, False), (901, 1000, True), (900, 1001, False), (901, 1001, True)],
+)
+def test_inotify_limit_check_says_the_watcher_only_scans_past_nine_tenths(
+    folders: int, limit: int, only_scans: bool
+) -> None:
+    check = _limit(folders, limit)
+    assert check.level is Level.WARN
+    assert ("will only scan" in check.message) is only_scans
+    assert ("pass nine tenths" in check.message) is only_scans
+    assert ("reach half" in check.message) is not only_scans
+    assert "fs.inotify.max_user_watches" in check.message
+
+
+def test_inotify_limit_check_warns_when_the_limit_cant_be_read() -> None:
+    check = _limit(5, None)
+    assert (check.level, check.exit_code) == (Level.WARN, 0)
+    assert "max_user_watches couldn't be read" in check.message
+
+
+def test_inotify_limit_check_counts_the_real_folders(tmp_path: Path) -> None:
+    (tmp_path / "a" / "b").mkdir(parents=True)
+    check = doctor.inotify_limit_check(os.fsencode(tmp_path), 1000)
+    assert check.message.startswith("3 folders under music_root")
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can write anywhere")
+def test_spool_check_warns_when_the_nearest_folder_cant_be_written(tmp_path: Path) -> None:
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    locked.chmod(0o500)
+    try:
+        check = doctor.spool_check(locked / "deep" / "spool")
+    finally:
+        locked.chmod(0o700)
+    assert (check.name, check.level, check.exit_code) == ("spool", Level.WARN, 0)
+    assert "lidarr_spool (PLYRIX_LIDARR_SPOOL) can't be written" in check.message
+
+
+def test_spool_check_creates_nothing(tmp_path: Path) -> None:
+    before = sorted(tmp_path.rglob("*"))
+    check = doctor.spool_check(tmp_path / "missing" / "spool")
+    assert check.level is Level.OK
+    assert check.message == "lidarr_spool (PLYRIX_LIDARR_SPOOL) can be written"
+    assert not (tmp_path / "missing").exists()
+    assert sorted(tmp_path.rglob("*")) == before
+
+
+def _heartbeat_file(tmp_path: Path, content: bytes | None) -> Path:
+    path = tmp_path / "watch-health.json"
+    if content is not None:
+        path.write_bytes(content)
+    return path
+
+
+def _beat(heartbeat: float, *, stopped: bool = False) -> bytes:
+    snapshot = health.Snapshot(
+        heartbeat=heartbeat, started_at=heartbeat - 5, mode="inotify", stopped=stopped
+    )
+    return json.dumps(health.payload(snapshot)).encode()
+
+
+@pytest.mark.parametrize(
+    ("kind", "level", "words"),
+    [
+        ("absent", Level.OK, "no plyrix watch has run with this state_db (PLYRIX_STATE_DB)"),
+        ("age119", Level.OK, "plyrix watch's heartbeat is 119 seconds old"),
+        ("age120", Level.WARN, "plyrix watch's heartbeat is 120 seconds old, so it is not running"),
+        ("stopped", Level.OK, "plyrix watch stopped cleanly"),
+        ("junk", Level.WARN, "health file beside state_db (PLYRIX_STATE_DB) can't be read"),
+        ("future", Level.OK, "plyrix watch's heartbeat is 0 seconds old"),
+    ],
+)
+def test_heartbeat_check_states(tmp_path: Path, kind: str, level: Level, words: str) -> None:
+    now = 1_000_000.0
+    content = {
+        "absent": None,
+        "age119": _beat(now - 119.9),
+        "age120": _beat(now - 120.0),
+        "stopped": _beat(now - 9999, stopped=True),
+        "junk": b"not json",
+        "future": _beat(now + 50),
+    }[kind]
+    check = doctor.heartbeat_check(_heartbeat_file(tmp_path, content), now)
+    assert (check.name, check.level, check.exit_code) == ("watch_heartbeat", level, 0)
+    assert words in check.message
+
+
+def test_heartbeat_check_warns_on_a_symlink_and_a_folder(tmp_path: Path) -> None:
+    target = tmp_path / "real.json"
+    target.write_bytes(_beat(1_000_000.0))
+    link = tmp_path / "link.json"
+    link.symlink_to(target)
+    assert doctor.heartbeat_check(link, 1_000_000.0).level is Level.WARN
+    assert doctor.heartbeat_check(tmp_path, 1_000_000.0).level is Level.WARN
+
+
+def test_doctor_lines_never_hold_a_path(
+    run_cli: RunCli, tmp_path: Path, stub_lrclib: StubLrclib
+) -> None:
+    home = tmp_path / CANARY
+    library = home / "library"
+    library.mkdir(parents=True)
+    state = home / "state" / "state.db"
+    env = {
+        "PLYRIX_MUSIC_ROOT": str(library),
+        "PLYRIX_LRCLIB_URL": stub_lrclib.base_url,
+        "PLYRIX_STATE_DB": str(state),
+        "PLYRIX_LIDARR_SPOOL": str(home / "spool"),
+    }
+    for health_file in (None, b"not json"):
+        if health_file is not None:
+            state.parent.mkdir(parents=True)
+            (state.parent / "watch-health.json").write_bytes(health_file)
+        proc = run_cli(["doctor"], env=env)
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert CANARY.encode() not in proc.stdout
+        assert str(tmp_path).encode() not in proc.stdout
+        assert "watch_heartbeat" in [name for _, name, _ in lines(proc.stdout)]

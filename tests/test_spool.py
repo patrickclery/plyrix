@@ -372,3 +372,12 @@ def test_queued_at_reads_the_utc_stamp_in_an_entry_name(tmp_path: Path) -> None:
     assert abs(queued - spool.now()) < 2
     assert spool.queued_at(Path("no-stamp.event")) is None
     assert spool.queued_at(Path("20269999T000000Z-abcd1234.event")) is None
+
+
+def test_can_create_looks_at_the_nearest_folder_that_exists(tmp_path: Path) -> None:
+    assert spool.can_create(tmp_path / "a" / "b" / "spool")
+    assert not (tmp_path / "a").exists()
+    assert spool.can_create(tmp_path)
+    plain = tmp_path / "plain"
+    plain.write_text("x")
+    assert not spool.can_create(plain / "spool")
