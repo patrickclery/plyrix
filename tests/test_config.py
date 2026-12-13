@@ -2103,3 +2103,51 @@ def test_watch_max_wait_rejects_zero_negative_nan_inf_and_booleans(
         config.Settings.load(lib, {"lrclib_url": DEAD_URL})
 
     assert "watch_max_wait (PLYRIX_WATCH_MAX_WAIT)" in caught.value.message
+
+
+@pytest.mark.parametrize("value", ["auto", "inotify", "poll"])
+def test_watch_mode_takes_auto_inotify_or_poll_and_refuses_others(
+    clean_env: Path, monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    monkeypatch.setenv("PLYRIX_WATCH_MODE", value)
+    assert plex_settings(clean_env).watch_mode == value
+
+    monkeypatch.setenv("PLYRIX_WATCH_MODE", "force_polling")
+    lib = clean_env / "lib"
+    with pytest.raises(config.ConfigError) as caught:
+        config.Settings.load(lib, {"lrclib_url": DEAD_URL})
+
+    assert "watch_mode (PLYRIX_WATCH_MODE)" in caught.value.message
+    assert "force_polling" not in caught.value.message
+
+
+def test_watch_mode_defaults_to_auto(clean_env: Path) -> None:
+    assert plex_settings(clean_env).watch_mode == "auto"
+
+
+@pytest.mark.parametrize(("value", "expected"), [(None, 60.0), ("0.5", 0.5), ("90", 90.0)])
+def test_watch_poll_interval_defaults_to_60_and_accepts_a_fraction(
+    clean_env: Path, monkeypatch: pytest.MonkeyPatch, value: str | None, expected: float
+) -> None:
+    if value is not None:
+        monkeypatch.setenv("PLYRIX_WATCH_POLL_INTERVAL", value)
+
+    assert plex_settings(clean_env).watch_poll_interval == expected
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "nan", "inf", "true"])
+def test_watch_poll_interval_defaults_to_60_and_rejects_zero_negative_nan_inf_and_booleans(
+    clean_env: Path, monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    lib = clean_env / "lib"
+    lib.mkdir(exist_ok=True)
+    assert plex_settings(clean_env).watch_poll_interval == 60.0
+    if value == "true":
+        write_toml(default_toml(clean_env), watch_poll_interval=True)
+    else:
+        monkeypatch.setenv("PLYRIX_WATCH_POLL_INTERVAL", value)
+
+    with pytest.raises(config.ConfigError) as caught:
+        config.Settings.load(lib, {"lrclib_url": DEAD_URL})
+
+    assert "watch_poll_interval (PLYRIX_WATCH_POLL_INTERVAL)" in caught.value.message

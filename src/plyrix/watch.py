@@ -63,6 +63,10 @@ _SKEW_SECONDS = 600.0
 # intervals if longer, because NFS attribute caching can hold a folder's new mtime back for a
 # while (RESEARCH A6), and a change held back that long is still seen by a later scan.
 _POLL_MARGIN_SECONDS = 120.0
+# A drain's own lyric files move a folder's time, so the watcher remembers each folder it queued
+# while the poll scan is on, and skips a later change that only adds sidecars. A day outlasts any
+# drain, and the daily run covers whatever is forgotten.
+_QUEUED_MEMORY_SECONDS = 86400.0
 # The modes in which the folder scan runs beside inotify.
 _SCANNING_MODES = ("poll", "degraded")
 _FIRST_START = (
@@ -425,9 +429,11 @@ def _catch_up(
 
 @dataclass(frozen=True)
 class _Queued:
-    """What the watcher saw of a folder when it queued it."""
+    """What the watcher saw of a folder when it queued it, and when."""
 
     mtime: float
+    listing: arrivals.Listing
+    at: float
 
 
 class _Poll:
@@ -435,7 +441,8 @@ class _Poll:
 
     A scan's window overlaps the last one's, so a folder found twice must not be queued twice
     (RESEARCH Pitfall 3): a folder whose mtime is the one it was queued or fed to the settler
-    with is skipped.
+    with is skipped. A folder whose mtime moved only because plyrix's own drain wrote lyric files
+    beside its audio is skipped too, as that drain would find nothing to do.
     """
 
     def __init__(self) -> None:
@@ -453,11 +460,21 @@ class _Poll:
         self.fed.pop(folder, None)
 
     def remember(self, folder: bytes, wall: float) -> None:
+        """Note the folder as queued now: stat it first and list it second, so a name added in
+        between is in the listing. A folder that can't be stat-ed or listed is not remembered."""
         try:
             mtime = os.lstat(folder).st_mtime
         except OSError:
             return
-        self.queued[folder] = _Queued(mtime)
+        now = arrivals.listing(folder)
+        if now is not None:
+            self.queued[folder] = _Queued(mtime, now, wall)
+
+    def forget(self, wall: float) -> None:
+        """Drop the folders queued more than a day ago."""
+        old = [f for f, known in self.queued.items() if wall - known.at > _QUEUED_MEMORY_SECONDS]
+        for folder in old:
+            del self.queued[folder]
 
     def fresh(self, scan: arrivals.Scan) -> list[bytes]:
         """Return the scan's folders that are not already queued or waiting with that mtime."""
@@ -467,13 +484,26 @@ class _Poll:
             if aligned:
                 mtime = scan.mtimes[index]
                 known = self.queued.get(folder)
-                if known is not None and known.mtime == mtime:
+                if known is not None and self._unchanged(folder, known, mtime):
                     continue
                 if self.fed.get(folder) == mtime:
                     continue
                 self.fed[folder] = mtime
             found.append(folder)
         return found
+
+    def _unchanged(self, folder: bytes, known: _Queued, mtime: float) -> bool:
+        """Say whether a found folder is as queued, or changed only by plyrix's lyric files.
+
+        In the second case the new mtime and names are remembered, with the queue time kept.
+        """
+        if known.mtime == mtime:
+            return True
+        now = arrivals.listing(folder)
+        if now is None or not arrivals.only_sidecars_added(known.listing, now):
+            return False
+        self.queued[folder] = _Queued(mtime, now, known.at)
+        return True
 
 
 def _poll_scan(
@@ -492,6 +522,7 @@ def _poll_scan(
     """
     poll.last_at = now
     start = status.wall()
+    poll.forget(start)
     previous = status.started_at if poll.last_start is None else poll.last_start
     since = previous - max(_POLL_MARGIN_SECONDS, 2 * options.poll_interval)
 

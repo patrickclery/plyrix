@@ -407,3 +407,127 @@ def test_more_than_200_found_folders_become_one_tree_arrival(tmp_path: Path) -> 
     assert arrivals.capped(root, many) == [Arrival(root, True)]
     assert arrivals.capped(root, many[:200]) == [Arrival(folder, False) for folder in many[:200]]
     assert arrivals.capped(root, []) == []
+
+
+def listed(folder: Path) -> arrivals.Listing:
+    found = arrivals.listing(os.fsencode(folder))
+    assert found is not None
+    return found
+
+
+def test_listing_leaves_out_hidden_files_and_keeps_hidden_folders(tmp_path: Path) -> None:
+    make(tmp_path, "01.flac", ".plyrix-0123abcd.part", ".DS_Store", "01.lrc")
+    (tmp_path / "...And Justice for All").mkdir()
+
+    found = listed(tmp_path)
+
+    assert found.names == frozenset({b"01.flac", b"01.lrc", b"...And Justice for All"})
+    assert found.audio_ctime == os.lstat(tmp_path / "01.flac").st_ctime
+
+
+def test_listing_of_a_folder_that_cannot_be_listed_is_none(tmp_path: Path) -> None:
+    assert arrivals.listing(os.fsencode(tmp_path / "gone")) is None
+
+
+def test_listing_audio_ctime_is_zero_with_no_audio_and_ignores_a_symlink(tmp_path: Path) -> None:
+    make(tmp_path, "cover.jpg")
+    (tmp_path / "link.flac").symlink_to(tmp_path / "cover.jpg")
+
+    assert listed(tmp_path).audio_ctime == 0.0
+
+
+@pytest.mark.parametrize(("audio", "sidecar"), [("a.flac", "a.lrc"), ("b.MP3", "b.txt")])
+def test_only_sidecars_added_is_true_for_lrc_and_txt_beside_audio_already_there(
+    tmp_path: Path, audio: str, sidecar: str
+) -> None:
+    make(tmp_path, audio)
+    before = listed(tmp_path)
+
+    make(tmp_path, sidecar)
+
+    assert arrivals.only_sidecars_added(before, listed(tmp_path))
+
+
+def test_only_sidecars_added_is_true_for_both_sidecars_of_one_track_at_once(
+    tmp_path: Path,
+) -> None:
+    make(tmp_path, "a.flac")
+    before = listed(tmp_path)
+
+    make(tmp_path, "a.lrc", "a.txt")
+
+    assert arrivals.only_sidecars_added(before, listed(tmp_path))
+
+
+def _new_audio(folder: Path) -> None:
+    make(folder, "b.flac")
+
+
+def _a_cover(folder: Path) -> None:
+    make(folder, "cover.jpg")
+
+
+def _an_orphan_sidecar(folder: Path) -> None:
+    make(folder, "orphan.lrc")
+
+
+def _a_name_gone(folder: Path) -> None:
+    os.unlink(folder / "gone.jpg")
+    make(folder, "a.lrc")
+
+
+def _nothing_new(folder: Path) -> None:
+    return None
+
+
+def _a_sub_folder(folder: Path) -> None:
+    (folder / "Disc 2").mkdir()
+
+
+def _an_audio_file_touched(folder: Path) -> None:
+    time.sleep(0.05)
+    make(folder, "a.lrc")
+    os.utime(folder / "a.flac")
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        _new_audio,
+        _a_cover,
+        _an_orphan_sidecar,
+        _a_name_gone,
+        _nothing_new,
+        _a_sub_folder,
+        _an_audio_file_touched,
+    ],
+)
+def test_only_sidecars_added_is_false_for_any_other_change(tmp_path: Path, change: object) -> None:
+    make(tmp_path, "a.flac", "gone.jpg")
+    before = listed(tmp_path)
+    time.sleep(0.05)
+
+    assert callable(change)
+    change(tmp_path)
+
+    assert not arrivals.only_sidecars_added(before, listed(tmp_path))
+
+
+def test_a_sidecar_with_an_odd_suffix_case_is_not_one_of_plyrix_s(tmp_path: Path) -> None:
+    make(tmp_path, "a.flac")
+    before = listed(tmp_path)
+
+    make(tmp_path, "a.LRC")
+
+    assert not arrivals.only_sidecars_added(before, listed(tmp_path))
+
+
+def test_changed_dirs_reports_each_found_folder_s_mtime(tmp_path: Path) -> None:
+    make(tmp_path, "A/01.flac", "B/01.flac")
+    since = after()
+    make(tmp_path, "C/01.flac")
+
+    found = scan(tmp_path, since)
+
+    assert found.folders == (os.fsencode(tmp_path / "C"),)
+    assert found.mtimes == (os.lstat(tmp_path / "C").st_mtime,)

@@ -6,7 +6,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from plyrix import walker
-from plyrix.domain import AUDIO_SUFFIXES
+from plyrix.domain import AUDIO_SUFFIXES, Kind
 
 # NAS thumbnail folders and recycle bins hold files with audio suffixes (RESEARCH Pattern 3).
 _IGNORED_NAMES = frozenset({b"@eaDir", b"#recycle"})
@@ -44,6 +44,15 @@ class Scan:
     folders: tuple[bytes, ...]
     complete: bool
     mtimes: tuple[float, ...] = ()
+
+
+@dataclass(frozen=True)
+class Listing:
+    """What a folder held at one moment: its visible names and how new its newest audio is."""
+
+    names: frozenset[bytes]
+    # The newest st_ctime among its plain audio files, 0.0 with none.
+    audio_ctime: float
 
 
 def is_audio(name: bytes) -> bool:
@@ -107,6 +116,52 @@ def holds_audio(root: bytes, folder: bytes, excludes: Sequence[str] = ()) -> boo
             )
     except OSError:
         return False
+
+
+def listing(folder: bytes) -> Listing | None:
+    """List folder once, or return None when it can't be listed.
+
+    A hidden file is left out, which also leaves out plyrix's temp names; a hidden folder is kept,
+    as an album can be named "...And Justice for All". Audio files are stat-ed without following
+    a symlink. Nothing is written.
+    """
+    names: set[bytes] = set()
+    newest = 0.0
+    try:
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                try:
+                    is_folder = entry.is_dir(follow_symlinks=False)
+                    if entry.name.startswith(b".") and not is_folder:
+                        continue
+                    names.add(entry.name)
+                    if is_audio(entry.name) and entry.is_file(follow_symlinks=False):
+                        newest = max(newest, entry.stat(follow_symlinks=False).st_ctime)
+                except OSError:
+                    continue
+    except OSError:
+        return None
+    return Listing(frozenset(names), newest)
+
+
+def only_sidecars_added(before: Listing, now: Listing) -> bool:
+    """Say whether the only change from before to now is `.lrc` or `.txt` files for audio there.
+
+    That is what plyrix's own drain does to a folder it has just run. It is true only when no name
+    is gone, at least one is new, every new name is a sidecar suffix plyrix writes on the stem of
+    an audio file now in the folder, and no audio file changed (its ctime moves on an in-place
+    tag edit or a rename over it). Any other change is false, so the rule errs toward queuing.
+    """
+    if not before.names <= now.names:
+        return False
+    added = now.names - before.names
+    if not added or now.audio_ctime > before.audio_ctime:
+        return False
+    stems = {os.path.splitext(name)[0] for name in now.names if is_audio(name)}
+    suffixes = {kind.value for kind in Kind}
+    return all(
+        (parts := os.path.splitext(name))[1] in suffixes and parts[0] in stems for name in added
+    )
 
 
 def changed_dirs(

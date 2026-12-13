@@ -1504,3 +1504,279 @@ def test_with_no_file_events_poll_mode_queues_an_arriving_album(tmp_path: Path) 
         runner.join(timeout=10)
 
     assert [event.artist_path for event in found] == [str(lib / "Artist" / "Album")]
+
+
+Step = tuple[float, Callable[[], None] | None, list[bytes]]
+
+
+def at(moment: float, action: Callable[[], None] | None = None, *paths: Path) -> Step:
+    """One batch at this many seconds in: the action runs first, then the paths are heard."""
+    return moment, action, [b(path) for path in paths]
+
+
+class PollRig:
+    """A poll-mode loop over a real tmp library with the folder scan replaced by a script.
+
+    One batch is played per step, at the loop time and wall time it names. Each scan returns the
+    next entry of scans, or finds nothing once they run out.
+    """
+
+    def __init__(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, interval: float = 60.0
+    ) -> None:
+        self.lib = lib_of(tmp_path)
+        self.opts = replace(options(tmp_path, settle=1), poll_interval=interval)
+        self.start = 1_000_000.0
+        self.wall = Wall(at=self.start)
+        self.status = watch.Status(started_at=self.start, mode="poll", wall=self.wall)
+        self.now = 0.0
+        self.since: list[float] = []
+        self.stop = threading.Event()
+        self.scans: list[Callable[[], arrivals.Scan]] = []
+        monkeypatch.setattr(arrivals, "changed_dirs", self._scan)
+
+    def _scan(self, root: bytes, since: float, *args: object, **kwargs: object) -> arrivals.Scan:
+        self.since.append(since)
+        return self.scans.pop(0)() if self.scans else arrivals.Scan((), True)
+
+    def found(self, *folders: Path, complete: bool = True) -> Callable[[], arrivals.Scan]:
+        """Return a scan result for these folders, with their mtimes at the moment of the scan."""
+
+        def scan() -> arrivals.Scan:
+            names = tuple(sorted(b(folder) for folder in folders))
+            mtimes = tuple(os.lstat(name).st_mtime for name in names)
+            return arrivals.Scan(names, complete, mtimes)
+
+        return scan
+
+    def play(self, *steps: Step) -> None:
+        def events() -> Iterator[Batch]:
+            for moment, action, paths in steps:
+                self.now = moment
+                self.wall.at = self.start + moment
+                if action is not None:
+                    action()
+                yield paths
+
+        watch.run(
+            self.opts,
+            events=events(),
+            clock=lambda: self.now,
+            stop=self.stop,
+            say=lambda line: None,
+            warn=lambda line: None,
+            status=self.status,
+        )
+
+    def entries(self) -> list[str]:
+        # Sorted, as entries queued in the same second have no order.
+        return sorted(str(event.artist_path) for event in queued(self.opts))
+
+
+def bump(folder: Path, by: float) -> None:
+    """Give a folder a distinct, later mtime, as a write into it would."""
+    stamp = os.lstat(folder).st_mtime + by
+    os.utime(folder, (stamp, stamp))
+
+
+def lyrics_written(track: Path, folder: Path, suffix: str = ".lrc") -> Callable[[], None]:
+    """Return an action that writes the track's lyric file, which moves the folder's time."""
+
+    def write() -> None:
+        track.with_suffix(suffix).write_text("[00:01.00]x\n")
+        bump(folder, 100)
+
+    return write
+
+
+def test_a_poll_scan_does_not_queue_a_folder_again_while_its_mtime_is_unchanged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig = PollRig(tmp_path, monkeypatch)
+    album = rig.lib / "A" / "B"
+    copy_track(rig.lib, "A/B")
+    rig.scans = [rig.found(album)] * 3
+
+    rig.play(at(0), at(2), at(60), at(62), at(120), at(122))
+
+    assert len(rig.since) == 3
+    assert rig.entries() == [str(album)]
+
+
+def test_a_folder_whose_mtime_moved_is_queued_again_by_the_next_poll_scan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig = PollRig(tmp_path, monkeypatch)
+    album = rig.lib / "A" / "B"
+    copy_track(rig.lib, "A/B", "1.flac")
+    rig.scans = [rig.found(album), rig.found(album)]
+
+    def second_track() -> None:
+        copy_track(rig.lib, "A/B", "2.flac")
+        bump(album, 100)
+
+    rig.play(at(0), at(2), at(60, second_track), at(62))
+
+    assert rig.entries() == [str(album), str(album)]
+
+
+def test_a_poll_scan_ignores_a_folder_whose_only_new_names_are_plyrix_sidecars(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig = PollRig(tmp_path, monkeypatch)
+    album = rig.lib / "A" / "B"
+    track = copy_track(rig.lib, "A/B", "1.flac")
+    rig.scans = [rig.found(album)] * 3
+    listed: list[bytes] = []
+    real = arrivals.listing
+
+    def counting(folder: bytes) -> arrivals.Listing | None:
+        listed.append(folder)
+        return real(folder)
+
+    monkeypatch.setattr(arrivals, "listing", counting)
+
+    rig.play(at(0), at(2), at(60, lyrics_written(track, album)), at(62), at(120), at(122))
+
+    assert rig.entries() == [str(album)]
+    # One listing when it was queued and one for the new mtime; the third scan found that
+    # mtime remembered, so it listed nothing.
+    assert listed == [b(album)] * 2
+
+
+def test_an_album_queued_by_inotify_is_not_queued_again_by_the_poll_scan_after_its_drain(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig = PollRig(tmp_path, monkeypatch)
+    album = rig.lib / "A" / "B"
+    track = copy_track(rig.lib, "A/B", "1.flac")
+    rig.scans = [rig.found(), rig.found(album)]
+
+    rig.play(at(0, None, track), at(2), at(60, lyrics_written(track, album)), at(62))
+
+    assert rig.entries() == [str(album)]
+    assert len(rig.since) == 2
+
+
+@pytest.mark.parametrize(("interval", "reach"), [(60.0, 120.0), (90.0, 180.0)])
+def test_the_poll_window_reaches_back_120_seconds_or_two_intervals(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, interval: float, reach: float
+) -> None:
+    rig = PollRig(tmp_path, monkeypatch, interval)
+
+    rig.play(at(0), at(interval), at(2 * interval))
+
+    assert rig.since == [
+        rig.start - reach,
+        rig.start - reach,
+        rig.start + interval - reach,
+    ]
+
+
+def test_remembered_folders_are_forgotten_after_a_day(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig = PollRig(tmp_path, monkeypatch)
+    album = rig.lib / "A" / "B"
+    track = copy_track(rig.lib, "A/B", "1.flac")
+    rig.scans = [rig.found(album)] * 3
+
+    rig.play(
+        at(0),
+        at(2),
+        at(3600, lyrics_written(track, album)),
+        at(3602),
+        at(86_500, lyrics_written(track, album, ".txt")),
+        at(86_502),
+    )
+
+    assert rig.entries() == [str(album), str(album)]
+
+
+def test_folders_a_whole_tree_drain_gave_lyrics_can_be_queued_once_more(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The accepted limit: a whole-tree entry remembers no folder, so the next scan can queue an
+    # album its drain wrote lyrics into, and that drain writes nothing.
+    monkeypatch.setattr(arrivals, "_TREE_CAP", 1)
+    rig = PollRig(tmp_path, monkeypatch)
+    one = rig.lib / "A" / "One"
+    two = rig.lib / "A" / "Two"
+    track = copy_track(rig.lib, "A/One", "1.flac")
+    copy_track(rig.lib, "A/Two", "1.flac")
+    rig.scans = [rig.found(one, two), rig.found(one), rig.found(one)]
+
+    rig.play(at(0), at(2), at(60, lyrics_written(track, one)), at(62), at(120), at(122))
+
+    assert rig.entries() == [str(rig.lib), str(one)]
+
+
+def test_a_poll_scan_cut_short_by_stop_queues_nothing_more(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig = PollRig(tmp_path, monkeypatch)
+    album = rig.lib / "A" / "B"
+    copy_track(rig.lib, "A/B")
+    before = rig.status.covered_until
+
+    def cut() -> arrivals.Scan:
+        rig.stop.set()
+        return rig.found(album, complete=False)()
+
+    rig.scans = [cut]
+    rig.play(at(0), at(2), at(4))
+
+    assert rig.entries() == []
+    assert rig.status.covered_until == before
+    assert len(rig.since) == 1
+
+
+def test_an_incomplete_poll_scan_leaves_the_next_one_reaching_back_as_far(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig = PollRig(tmp_path, monkeypatch)
+    rig.scans = [rig.found(complete=False)]
+
+    rig.play(at(0), at(60))
+
+    assert rig.since == [rig.start - 120, rig.start - 120]
+
+
+def test_inotify_mode_runs_no_poll_scan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    rig = PollRig(tmp_path, monkeypatch)
+    rig.status.mode = "inotify"
+
+    rig.play(at(0), at(60), at(120))
+
+    assert rig.since == []
+
+
+def test_a_complete_poll_scan_moves_covered_until_to_its_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig = PollRig(tmp_path, monkeypatch)
+    rig.status.covered_until = rig.start - 5
+    seen: list[float | None] = []
+
+    rig.play(at(0), at(60, lambda: seen.append(rig.status.covered_until)))
+
+    assert seen == [rig.start]
+    assert rig.status.covered_until == rig.start + 60
+
+
+def test_a_poll_scan_leaves_covered_until_while_a_catch_up_is_still_pending(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig = PollRig(tmp_path, monkeypatch)
+    old = rig.start - 7200
+    rig.status.covered_until = old
+    rig.status.scan_from = old
+    rig.status.caught_up = False
+    # The catch-up's scan is cut short, so it is still pending when the poll scan runs.
+    rig.scans = [lambda: arrivals.Scan((), False), lambda: arrivals.Scan((), True)]
+
+    rig.play(at(0))
+
+    assert len(rig.since) == 2
+    assert rig.status.scan_from == old
+    assert rig.status.covered_until == old
