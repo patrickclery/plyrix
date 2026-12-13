@@ -673,8 +673,9 @@ def _audit(
 ) -> list[arrivals.Arrival]:
     """Audit folder times, queue the changed folders no event reached, and count them as missed.
 
-    A complete audit records its count, moves coverage to its start through Status.cover, and
-    starts a new period. One cut short by stop records nothing and leaves everything as it was.
+    A complete audit records its count (new folders, plus those it found again that the watch
+    still has not heard), moves coverage to its start through Status.cover, and starts a new
+    period. One cut short by stop records nothing and leaves everything as it was.
     The folders it finds skip the storm rule: it found them by their folder times.
     """
     audit.next_at = now + audit.interval

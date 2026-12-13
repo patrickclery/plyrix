@@ -130,6 +130,10 @@ def _with(**changes: object) -> bytes:
         _with(breaker=1),
         _with(last_drain={"at": 1.0, "exit": 0, "drained": 1, "written": 1}),
         _with(last_drain=[]),
+        _with(last_audit=[]),
+        _with(last_audit={"at": 1.0}),
+        _with(last_audit={"at": 1.0, "missed": -1}),
+        _with(last_audit={"at": 1.0, "missed": True}),
     ],
 )
 def test_parse_refuses_what_it_cannot_trust(data: bytes) -> None:
@@ -238,3 +242,51 @@ def test_an_ok_line_says_catching_up_until_the_scan_finishes() -> None:
     stale = health.Snapshot(heartbeat=NOW - 500, started_at=NOW, mode="inotify", caught_up=False)
     healthy, line = health.judge(stale, NOW)
     assert not healthy and "catching up" not in line
+
+
+def test_inotify_mode_with_a_missed_folder_in_the_last_audit_is_unhealthy() -> None:
+    audit = health.Audit(at=NOW - 30, missed=3)
+    snapshot = _snapshot(5.0, watch_missed=3, last_audit=audit)
+
+    healthy, line = health.judge(snapshot, NOW)
+
+    assert not healthy
+    assert line.startswith("unhealthy mode=inotify ")
+    assert "watch_missed=3" in line
+    assert "the last audit found changed folders the watch missed: 3" in line
+    assert "watch_mode (PLYRIX_WATCH_MODE)" in line
+    assert "\n" not in line
+
+
+def test_a_clean_last_audit_is_healthy_whatever_the_count_so_far() -> None:
+    snapshot = _snapshot(5.0, watch_missed=3, last_audit=health.Audit(at=NOW - 30, missed=0))
+
+    assert health.judge(snapshot, NOW)[0] is True
+
+
+def test_a_stale_or_stopped_watcher_names_that_before_the_audit() -> None:
+    audit = health.Audit(at=NOW - 30, missed=2)
+
+    assert health.judge(_snapshot(500.0, last_audit=audit), NOW)[1].endswith("(heartbeat is stale)")
+    stopped = _snapshot(5.0, stopped=True, last_audit=audit)
+    assert health.judge(stopped, NOW)[1].endswith("(the watcher stopped)")
+
+
+@pytest.mark.parametrize("mode", ["poll", "degraded"])
+def test_poll_mode_ignores_the_audit_count(mode: str) -> None:
+    audit = health.Audit(at=NOW - 30, missed=4)
+
+    healthy, line = health.judge(_snapshot(5.0, mode=mode, watch_missed=4, last_audit=audit), NOW)
+
+    assert healthy
+    assert line.startswith(f"ok mode={mode} ")
+
+
+def test_the_last_audit_round_trips_through_parse() -> None:
+    snapshot = _snapshot(5.0, last_audit=health.Audit(at=NOW - 30.5, missed=2))
+
+    parsed = health.parse(json.dumps(health.payload(snapshot)).encode())
+
+    assert parsed == snapshot
+    assert parsed is not None and parsed.last_audit == health.Audit(at=NOW - 30.5, missed=2)
+    assert health.parse(json.dumps(health.payload(_snapshot(5.0))).encode()) == _snapshot(5.0)

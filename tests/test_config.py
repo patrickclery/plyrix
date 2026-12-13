@@ -2105,6 +2105,33 @@ def test_watch_max_wait_rejects_zero_negative_nan_inf_and_booleans(
     assert "watch_max_wait (PLYRIX_WATCH_MAX_WAIT)" in caught.value.message
 
 
+@pytest.mark.parametrize(("value", "expected"), [(None, 3600.0), ("0.5", 0.5)])
+def test_watch_audit_interval_defaults_to_3600_and_accepts_a_fraction(
+    clean_env: Path, monkeypatch: pytest.MonkeyPatch, value: str | None, expected: float
+) -> None:
+    if value is not None:
+        monkeypatch.setenv("PLYRIX_WATCH_AUDIT_INTERVAL", value)
+
+    assert plex_settings(clean_env).watch_audit_interval == expected
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "nan", "inf", "true"])
+def test_watch_audit_interval_defaults_to_3600_and_rejects_zero_negative_nan_inf_and_booleans(
+    clean_env: Path, monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    lib = clean_env / "lib"
+    lib.mkdir(exist_ok=True)
+    if value == "true":
+        write_toml(default_toml(clean_env), watch_audit_interval=True)
+    else:
+        monkeypatch.setenv("PLYRIX_WATCH_AUDIT_INTERVAL", value)
+
+    with pytest.raises(config.ConfigError) as caught:
+        config.Settings.load(lib, {"lrclib_url": DEAD_URL})
+
+    assert "watch_audit_interval (PLYRIX_WATCH_AUDIT_INTERVAL)" in caught.value.message
+
+
 @pytest.mark.parametrize("value", ["auto", "inotify", "poll"])
 def test_watch_mode_takes_auto_inotify_or_poll_and_refuses_others(
     clean_env: Path, monkeypatch: pytest.MonkeyPatch, value: str

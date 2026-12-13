@@ -2431,3 +2431,229 @@ def test_a_deaf_watcher_queues_the_missed_album_and_plyrix_health_says_so(
     finally:
         stop.set()
         thread.join(timeout=10)
+
+
+class AuditRig(PollRig):
+    """An inotify-mode loop over a real tmp library, with the folder scan replaced by a script.
+
+    The wall clock starts at the real time, so folders made by the test are inside the audit's
+    window. An audit runs once 100 seconds of loop time have passed.
+    """
+
+    def __init__(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, interval: float = 100.0
+    ) -> None:
+        super().__init__(tmp_path, monkeypatch)
+        self.start = time.time()
+        self.wall.at = self.start
+        self.status = watch.Status(
+            started_at=self.start, mode="inotify", covered_until=self.start, wall=self.wall
+        )
+        self.opts = replace(self.opts, audit_interval=interval)
+
+    def plain(self, *folders: Path, complete: bool = True) -> Callable[[], arrivals.Scan]:
+        """Return a scan result for these folders that carries no mtimes."""
+        return lambda: arrivals.Scan(tuple(sorted(b(f) for f in folders)), complete)
+
+
+def ticks(first: int, last: int) -> list[Step]:
+    """Quiet batches one second apart, from first to last."""
+    return [at(float(n)) for n in range(first, last + 1)]
+
+
+def audited_album(tmp_path: Path, name: str = "Artist/Album") -> Path:
+    return copy_track(lib_of(tmp_path), name, "01.flac").parent
+
+
+def test_the_audit_counts_a_folder_the_watch_never_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig = AuditRig(tmp_path, monkeypatch)
+    album = audited_album(tmp_path)
+    rig.scans = [rig.found(album)]
+
+    rig.play(at(0), at(5), at(100), *ticks(101, 105))
+
+    assert rig.entries() == [str(album)]
+    assert len(rig.since) == 1
+    assert rig.status.watch_missed == 1
+    assert rig.status.last_audit == health.Audit(at=rig.start + 100, missed=1)
+
+
+def test_the_audit_reaches_back_past_the_watchs_start_by_60_seconds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig = AuditRig(tmp_path, monkeypatch)
+
+    rig.play(at(0), at(100), at(200))
+
+    assert rig.since[0] == rig.start - 60
+    # The second audit reaches back from the first one's start.
+    assert rig.since[1] == rig.start + 100 - 60
+
+
+def test_the_audit_does_not_count_the_drains_own_lyric_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig = AuditRig(tmp_path, monkeypatch)
+    album = audited_album(tmp_path)
+    rig.scans = [rig.found(album)]
+
+    # Only the drain's .lrc was heard in this period: it moved the folder's time.
+    rig.play(at(0), at(50, None, album / "01.lrc"), at(100), *ticks(101, 105))
+
+    assert rig.entries() == []
+    assert rig.status.watch_missed == 0
+    assert rig.status.last_audit == health.Audit(at=rig.start + 100, missed=0)
+
+
+def test_a_folder_heard_in_the_previous_period_is_not_missed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig = AuditRig(tmp_path, monkeypatch)
+    album = audited_album(tmp_path)
+    rig.scans = [rig.plain(album), rig.plain(album), rig.plain(album)]
+
+    seen: list[tuple[list[str], int]] = []
+
+    def look() -> None:
+        seen.append((rig.entries(), rig.status.watch_missed))
+
+    # Heard at 50, found at 100 and 200, and forgotten by the audit at 300.
+    rig.play(
+        at(0),
+        at(50, None, album / "01.lrc"),
+        at(100),
+        at(200),
+        at(250, look),
+        at(300),
+        *ticks(301, 305),
+    )
+
+    assert seen == [([], 0)]
+    assert rig.entries() == [str(album)]
+    assert rig.status.watch_missed == 1
+
+
+def test_folders_the_catch_up_queued_count_as_heard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig = AuditRig(tmp_path, monkeypatch)
+    album = audited_album(tmp_path)
+    rig.status.scan_from = rig.start - 1000
+    rig.status.covered_until = rig.start - 1000
+    rig.status.caught_up = False
+    rig.scans = [rig.found(album), rig.found(album)]
+
+    rig.play(at(0), at(100), *ticks(101, 105))
+
+    assert len(rig.since) == 2
+    assert rig.entries() == [str(album)]
+    assert rig.status.watch_missed == 0
+
+
+def test_a_folder_the_audit_found_is_not_counted_again_while_its_mtime_stands(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig = AuditRig(tmp_path, monkeypatch, interval=10.0)
+    album = audited_album(tmp_path)
+    seen: list[tuple[int, health.Audit | None]] = []
+
+    def look() -> None:
+        seen.append((rig.status.watch_missed, rig.status.last_audit))
+
+    rig.scans = [rig.found(album), rig.found(album), rig.found(album)]
+    # Audits at 10, 20 and 30: the folder's mtime moves, with no event, only before the third.
+    rig.play(
+        at(0),
+        at(10),
+        at(20),
+        at(21, look),
+        at(25, lambda: bump(album, 5)),
+        at(30),
+        *ticks(31, 35),
+    )
+
+    # The second audit found it again with the same mtime: still said, not counted twice.
+    assert seen == [(1, health.Audit(at=rig.start + 20, missed=1))]
+    assert rig.status.watch_missed == 2
+
+
+@pytest.mark.parametrize("mode", ["poll", "degraded"])
+def test_no_audit_runs_in_poll_or_degraded_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    rig = AuditRig(tmp_path, monkeypatch)
+    rig.status.mode = mode
+    album = audited_album(tmp_path)
+    rig.scans = [rig.found(album)]
+
+    rig.play(at(0), at(100), at(200), *ticks(201, 205))
+
+    assert rig.status.last_audit is None
+    assert rig.status.watch_missed == 0
+
+
+def test_no_audit_runs_while_the_breaker_is_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig = AuditRig(tmp_path, monkeypatch, interval=30.0)
+    seen: list[tuple[int, health.Audit | None, str]] = []
+
+    def look() -> None:
+        seen.append((len(rig.since), rig.status.last_audit, rig.status.breaker))
+
+    # 201 folders settle at t=2 and open the breaker, which stays open for 60 quiet seconds.
+    rig.play(
+        at(0),
+        at(1, None, *[Path(os.fsdecode(path)) for path in storm_events(tmp_path, 201)]),
+        *ticks(2, 40),
+        at(41, look),
+        at(50, look),
+    )
+
+    assert seen == [(0, None, "open"), (0, None, "open")]
+
+
+def test_an_audit_cut_short_by_stop_records_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig = AuditRig(tmp_path, monkeypatch)
+    album = audited_album(tmp_path)
+    rig.scans = [lambda: arrivals.Scan((b(album),), False)]
+
+    rig.play(at(0), at(100), *ticks(101, 105))
+
+    assert rig.entries() == []
+    assert rig.status.watch_missed == 0
+    assert rig.status.last_audit is None
+    assert rig.status.covered_until == rig.start
+
+
+def test_a_complete_audit_moves_covered_until_to_its_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig = AuditRig(tmp_path, monkeypatch)
+    seen: list[float | None] = []
+
+    def look() -> None:
+        seen.append(rig.status.covered_until)
+
+    rig.play(at(0), at(99, look), at(100), at(103, look), *ticks(104, 105))
+
+    assert seen == [rig.start, rig.start + 100]
+    assert rig.status.covered_until == rig.start + 100
+
+
+def test_the_audit_leaves_covered_until_while_a_catch_up_is_still_pending(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig = AuditRig(tmp_path, monkeypatch)
+    old = rig.start - 5000
+    rig.status.covered_until = old
+    # The catch-up scan is cut short, so the span before the audit's reach is still unlooked at.
+    rig.scans = [lambda: arrivals.Scan((), False), lambda: arrivals.Scan((), True)]
+
+    rig.play(at(0), at(100), *ticks(101, 103))
+
+    assert rig.status.covered_until == old
