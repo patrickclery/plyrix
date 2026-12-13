@@ -302,7 +302,7 @@ STDLIB_ALLOWED = {
     "plyrix.cli": {"dataclasses", "os", "pathlib", "time", "typing"},
     "plyrix.config": {"collections", "os", "pathlib", "re", "sys", "tomllib", "typing"},
     "plyrix.dbupdate": {"dataclasses", "datetime", "os", "urllib"},
-    "plyrix.doctor": {"dataclasses", "enum", "os", "pathlib", "re"},
+    "plyrix.doctor": {"collections", "dataclasses", "enum", "os", "pathlib", "re", "time"},
     "plyrix.domain": {"collections", "dataclasses", "enum", "hashlib", "json"},
     "plyrix.dumps": {"dataclasses", "datetime", "json", "zlib"},
     "plyrix.health": {"collections", "dataclasses", "json", "math"},

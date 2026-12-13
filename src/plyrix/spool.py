@@ -96,6 +96,18 @@ def entries(directory: Path) -> list[Path]:
     return [directory / name for name in sorted(names)]
 
 
+def can_create(folder: Path) -> bool:
+    """Say whether a spool folder can be written, or made: the nearest folder above it that exists.
+
+    It creates nothing. A folder not made yet is fine when the nearest one above it that exists
+    can be written and entered, as the first queued event makes it.
+    """
+    found = Path(os.path.abspath(folder))
+    while not os.path.lexists(found) and found != found.parent:
+        found = found.parent
+    return os.path.isdir(found) and os.access(found, os.W_OK | os.X_OK)
+
+
 def read_capped(path: Path, limit: int) -> bytes:
     """Return a file's bytes, at most limit of them. Raises SpoolError, or OSError.
 

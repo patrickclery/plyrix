@@ -300,7 +300,7 @@ def deadline(settings: Settings) -> float:
 
 def spool_folder(settings: Settings) -> Path:
     """Return the spool folder, which load resolves, and settings made directly may leave out."""
-    return settings.lidarr_spool or settings.state_db.parent / "lidarr-spool"
+    return config.spool_folder(settings)
 
 
 def check_setup(settings: Settings) -> str | None:
@@ -311,8 +311,4 @@ def check_setup(settings: Settings) -> str | None:
     """
     if not os.path.isdir(settings.music_root):
         return ROOT_NOT_A_FOLDER
-    folder = Path(os.path.abspath(spool_folder(settings)))
-    while not os.path.lexists(folder) and folder != folder.parent:
-        folder = folder.parent
-    usable = os.path.isdir(folder) and os.access(folder, os.W_OK | os.X_OK)
-    return None if usable else SPOOL_NOT_WRITABLE
+    return None if spool.can_create(spool_folder(settings)) else SPOOL_NOT_WRITABLE

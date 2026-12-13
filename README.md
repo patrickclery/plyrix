@@ -248,6 +248,10 @@ It holds no paths or tags. `counts` holds every count above, and `end_reason` is
 - the config loads
 - `music_root` exists and this user can write in it
 - the state database is on a local disk, not a network or FUSE filesystem, where SQLite's locking can fail, tmpfs, which a reboot empties, or a container's overlay layer, which is lost with the container
+- the mount type of `music_root`, and whether file events arrive there or `plyrix watch` will also scan its folders on a timer
+- the folder count under `music_root` against `fs.inotify.max_user_watches`: a warning from half of it, since other programs of the same user share it, and past nine tenths `plyrix watch` only scans
+- whether the queue folder can be written (`lidarr_spool`)
+- how old the watcher's heartbeat is, when a watcher has run
 - LRCLIB answers, its search index is ready and it holds tracks
 - when `plex_url` is set, the server answers, `plex_section` is a music library, and one of its folders matches `plex_music_root`
 

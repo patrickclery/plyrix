@@ -8,10 +8,12 @@ never their values, so a line can be pasted into an issue.
 import enum
 import os
 import re
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from plyrix import config, lrclib, plex
+from plyrix import config, health, lrclib, mounts, plex, spool
 
 # The mount table code lives in mounts, so the watcher can read it without importing doctor;
 # these names stay here for callers that already use them.
@@ -177,6 +179,121 @@ def music_root_check(root: Path) -> Check:
     return Check("music_root", Level.OK, f"{setting} is a folder this user can write in")
 
 
+def music_root_mount_check(root: bytes, mountinfo: str, watch_mode: str) -> Check:
+    """Say whether file events arrive on music_root's filesystem, or plyrix watch must scan too."""
+    setting = _setting("music_root")
+    found = mounts.mount_of(root, mountinfo)
+    if found is None:
+        return Check(
+            "music_root_mount",
+            Level.WARN,
+            f"the filesystem under {setting} couldn't be identified",
+        )
+    fstype = found[1]
+    if mounts.events_arrive(fstype):
+        return Check(
+            "music_root_mount",
+            Level.OK,
+            f"{setting} is on {fstype}, where file events arrive",
+        )
+    start = f"{setting} is on {fstype}, where file events may not arrive"
+    if watch_mode == "inotify":
+        tail = (
+            f"and {_setting('watch_mode')} is inotify, so changes made from another machine "
+            "wait for the watcher's audit"
+        )
+    else:
+        tail = (
+            f"so plyrix watch also scans its folders every {_setting('watch_poll_interval')} "
+            "seconds"
+        )
+    return Check("music_root_mount", Level.WARN, f"{start}, {tail}")
+
+
+def inotify_limit_check(
+    root: bytes,
+    limit: int | None,
+    count: Callable[[bytes], int] = mounts.count_folders,
+) -> Check:
+    """Say whether music_root's folders fit in the inotify watches this user may hold.
+
+    It warns from half the limit, as the limit is shared with the user's other programs, and says
+    the watcher only scans where the watcher itself degrades. Both points come from plyrix.mounts.
+    """
+    if limit is None:
+        return Check(
+            "inotify_limit",
+            Level.WARN,
+            "max_user_watches couldn't be read, so the folder count can't be checked against it",
+        )
+    setting = _setting("music_root")
+    folders = count(root)
+    if mounts.must_degrade(folders, limit):
+        return Check(
+            "inotify_limit",
+            Level.WARN,
+            f"{folders} folders under {setting} pass nine tenths of max_user_watches {limit}, "
+            "so plyrix watch will only scan; raise fs.inotify.max_user_watches",
+        )
+    if mounts.near_limit(folders, limit):
+        return Check(
+            "inotify_limit",
+            Level.WARN,
+            f"{folders} folders under {setting} reach half of max_user_watches {limit}, which "
+            "other programs of this user share; raise fs.inotify.max_user_watches",
+        )
+    return Check(
+        "inotify_limit",
+        Level.OK,
+        f"{folders} folders under {setting} against max_user_watches {limit}",
+    )
+
+
+def spool_check(folder: Path) -> Check:
+    """Say whether the queue folder can be written, or made. It creates nothing."""
+    setting = _setting("lidarr_spool")
+    if spool.can_create(folder):
+        return Check("spool", Level.OK, f"{setting} can be written")
+    return Check(
+        "spool",
+        Level.WARN,
+        f"{setting} can't be written, so neither plyrix watch nor the Lidarr hook can queue "
+        "an album",
+    )
+
+
+def heartbeat_check(path: Path, now: float) -> Check:
+    """Say how old the watcher's heartbeat is, when a watcher has run. Never more than a warning."""
+    state = _setting("state_db")
+    try:
+        data = spool.read_capped(path, health.MAX_BYTES)
+    except FileNotFoundError:
+        return Check("watch_heartbeat", Level.OK, f"no plyrix watch has run with this {state}")
+    except (OSError, spool.SpoolError):
+        return _unreadable_heartbeat(state)
+    snapshot = health.parse(data)
+    if snapshot is None:
+        return _unreadable_heartbeat(state)
+    if snapshot.stopped:
+        return Check("watch_heartbeat", Level.OK, "plyrix watch stopped cleanly")
+    age = max(0.0, now - snapshot.heartbeat)
+    if age >= health.STALE_SECONDS:
+        return Check(
+            "watch_heartbeat",
+            Level.WARN,
+            f"plyrix watch's heartbeat is {int(age)} seconds old, so it is not running or is stuck",
+        )
+    return Check("watch_heartbeat", Level.OK, f"plyrix watch's heartbeat is {int(age)} seconds old")
+
+
+def _unreadable_heartbeat(state: str) -> Check:
+    return Check(
+        "watch_heartbeat",
+        Level.WARN,
+        f"plyrix watch's health file beside {state} can't be read",
+    )
+
+
 def lrclib_check(result: lrclib.Preflight) -> Check:
     """Map LRCLIB's preflight to a line. Anything but READY would stop a run with exit 1."""
     setting = _setting("lrclib_url")
@@ -231,10 +348,20 @@ def plex_checks(
 
 
 def checks_for(settings: config.Settings) -> list[Check]:
-    """Run every check after the config's, in order: library, state database, LRCLIB, Plex."""
+    """Run every check after the config's, in order.
+
+    The order is library, its mount, inotify limit, state database, queue folder, watcher heartbeat,
+    LRCLIB, then Plex.
+    """
+    mountinfo = read_mountinfo()
+    real_root = os.path.realpath(os.fsencode(settings.music_root))
     checks = [
         music_root_check(settings.music_root),
-        filesystem_check("state_db", os.fsencode(settings.state_db), read_mountinfo()),
+        music_root_mount_check(real_root, mountinfo, settings.watch_mode),
+        inotify_limit_check(real_root, mounts.inotify_limit()),
+        filesystem_check("state_db", os.fsencode(settings.state_db), mountinfo),
+        spool_check(config.spool_folder(settings)),
+        heartbeat_check(config.watch_health_file(settings), time.time()),
         lrclib_check(lrclib.preflight(lrclib.new_session(), str(settings.lrclib_url))),
     ]
     if settings.plex_url is None:

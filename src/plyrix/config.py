@@ -384,6 +384,11 @@ class Settings(BaseSettings):
         return cls(**overrides, music_root=Path(path)), True  # type: ignore[arg-type]
 
 
+def spool_folder(settings: Settings) -> Path:
+    """Return the spool folder, which load resolves, and settings made directly may leave out."""
+    return settings.lidarr_spool or settings.state_db.parent / "lidarr-spool"
+
+
 def watch_health_file(settings: Settings) -> Path:
     """Return the watcher's health file, beside the state database.
 

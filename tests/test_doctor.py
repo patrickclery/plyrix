@@ -5,13 +5,22 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from conftest import RunCli, StubLrclib, StubPlex, cli_env, plex_section_dir, snap
-from plyrix import doctor, lrclib, plex
+from conftest import (
+    RunCli,
+    StubLrclib,
+    StubPlex,
+    cli_env,
+    plex_section_dir,
+    snap,
+    state_db_path,
+)
+from plyrix import doctor, health, lrclib, mounts, plex, report
 from plyrix.doctor import DOWNLOAD_BYTES, FIRST_LOAD_BYTES, Level
 
 GB = 10**9
@@ -418,23 +427,72 @@ def host_state_level(tmp_path: Path) -> str:
     return doctor.filesystem_check("state_db", state, doctor.read_mountinfo()).level.value
 
 
+def host_mount_level(env: dict[str, str]) -> str:
+    """Return the level doctor should give music_root's filesystem on this host."""
+    root = os.path.realpath(os.fsencode(env["PLYRIX_MUSIC_ROOT"]))
+    return doctor.music_root_mount_check(root, doctor.read_mountinfo(), "auto").level.value
+
+
+def host_limit_level(env: dict[str, str]) -> str:
+    """Return the level doctor should give the folder count against this host's inotify limit."""
+    root = os.path.realpath(os.fsencode(env["PLYRIX_MUSIC_ROOT"]))
+    return doctor.inotify_limit_check(root, mounts.inotify_limit()).level.value
+
+
 def test_doctor_passes_a_healthy_setup(
     run_cli: RunCli, tmp_path: Path, stub_lrclib: StubLrclib
 ) -> None:
-    proc = run_cli(["doctor"], env=healthy_env(tmp_path, stub_lrclib))
+    env = healthy_env(tmp_path, stub_lrclib)
+    proc = run_cli(["doctor"], env=env)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert [name for _, name, _ in lines(proc.stdout)] == [
         "config",
         "music_root",
+        "music_root_mount",
+        "inotify_limit",
         "state_db",
+        "spool",
+        "watch_heartbeat",
         "lrclib",
         "plex",
     ]
     found = levels(proc.stdout)
     assert found["config"] == found["music_root"] == found["lrclib"] == found["plex"] == ["ok"]
+    assert found["spool"] == found["watch_heartbeat"] == ["ok"]
     assert found["state_db"] == [host_state_level(tmp_path)]
+    assert found["music_root_mount"] == [host_mount_level(env)]
+    assert found["inotify_limit"] == [host_limit_level(env)]
     assert b"pre-release" not in proc.stderr
     assert stub_lrclib.probes, "doctor never asked LRCLIB"
+
+
+def _write_heartbeat(tmp_path: Path, heartbeat: float) -> None:
+    snapshot = health.Snapshot(heartbeat=heartbeat, started_at=heartbeat - 60, mode="inotify")
+    report.write(
+        state_db_path(tmp_path).parent / "watch-health.json",
+        health.payload(snapshot),
+        parents=True,
+    )
+
+
+def test_doctor_reports_the_watcher_checks(
+    run_cli: RunCli, tmp_path: Path, stub_lrclib: StubLrclib
+) -> None:
+    env = healthy_env(tmp_path, stub_lrclib)
+    _write_heartbeat(tmp_path, time.time() - 30)
+    proc = run_cli(["doctor"], env=env)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    [beat] = [line for line in lines(proc.stdout) if line[1] == "watch_heartbeat"]
+    assert beat[0] == "ok"
+    assert re.fullmatch(r"plyrix watch's heartbeat is \d+ seconds old", beat[2])
+    assert 30 <= int(beat[2].split()[4]) < 120
+
+    _write_heartbeat(tmp_path, time.time() - 300)
+    proc = run_cli(["doctor"], env=env)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    [beat] = [line for line in lines(proc.stdout) if line[1] == "watch_heartbeat"]
+    assert beat[0] == "warning"
+    assert "not running or is stuck" in beat[2]
 
 
 def test_lrclib_down_exits_1(run_cli: RunCli, tmp_path: Path, stub_lrclib: StubLrclib) -> None:
