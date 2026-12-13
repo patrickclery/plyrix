@@ -6,7 +6,9 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Callable, Iterable, Iterator
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -536,6 +538,101 @@ def test_a_missing_root_at_start_waits_too(tmp_path: Path) -> None:
     assert len(warned) == 1
     assert "music_root (PLYRIX_MUSIC_ROOT)" in warned[0]
     assert str(root) not in warned[0]
+
+
+def health_options(tmp_path: Path, settle: float = 10, max_wait: float = 600) -> watch.Options:
+    """Options with a health file under tmp_path, in the state folder's usual place."""
+    return replace(
+        options(tmp_path, settle, max_wait),
+        health_path=tmp_path / "state" / "plyrix" / "watch-health.json",
+    )
+
+
+def write_health(path: Path, covered_until: float, *, caught_up: bool = True) -> None:
+    snapshot = health.Snapshot(
+        heartbeat=covered_until,
+        started_at=covered_until,
+        mode="inotify",
+        covered_until=covered_until,
+        caught_up=caught_up,
+    )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(health.payload(snapshot)))
+
+
+def stored(path: Path) -> dict[str, object]:
+    loaded = json.loads(path.read_text())
+    assert isinstance(loaded, dict)
+    return loaded
+
+
+class AlbumLandsOnWait(WaitingStop):
+    """A stop whose first wait is the watch being down: an album lands during it."""
+
+    def __init__(self, land: Callable[[], None]) -> None:
+        super().__init__(None)
+        self.land = land
+
+    def wait(self, timeout: float | None = None) -> bool:
+        if not self.timeouts:
+            self.land()
+        return super().wait(timeout)
+
+
+def test_a_watch_restart_freezes_covered_until_and_scans_again(tmp_path: Path) -> None:
+    lib = lib_of(tmp_path)
+    opts = health_options(tmp_path)
+    assert opts.health_path is not None
+    covered = time.time() - 3600
+    write_health(opts.health_path, covered)
+    status = watch.Status(started_at=time.time(), covered_until=covered)
+    seen: dict[str, object] = {}
+
+    def land() -> None:
+        copy_track(lib, "A/B", "1.flac")
+
+    stop = AlbumLandsOnWait(land)
+
+    def first() -> Iterator[set[tuple[object, str]]]:
+        yield set()
+        raise RuntimeError("Unable to decode path")
+
+    def second() -> Iterator[set[tuple[object, str]]]:
+        # The watch is back and no batch was processed yet: the stored coverage is untouched.
+        seen["file"] = stored(opts.health_path or Path())["covered_until"]
+        seen["memory"] = status.covered_until
+        seen["scan_from"] = status.scan_from
+        seen["caught_up"] = status.caught_up
+        for _ in range(6):
+            yield set()
+
+    fake = Fake(stop, first, second)
+    said: list[str] = []
+    warned: list[str] = []
+    ticks = iter(float(n) * 31 for n in range(100_000))
+    watch.run(
+        opts,
+        events=watch.inotify_batches(b(lib), stop, warned.append, watch_fn=fake, on_gap=status.gap),
+        clock=lambda: next(ticks),
+        stop=stop,
+        say=said.append,
+        warn=warned.append,
+        tickers=(watch.Heartbeat(opts.health_path, opts.spool_dir, status, warned.append),),
+        status=status,
+    )
+
+    assert seen == {
+        "file": covered,
+        "memory": covered,
+        "scan_from": covered,
+        "caught_up": False,
+    }
+    assert [event.artist_path for event in queued(opts)] == [str(lib / "A" / "B")]
+    assert any("scans what changed meanwhile" in line for line in warned)
+    written = stored(opts.health_path)
+    covered_after = written["covered_until"]
+    assert isinstance(covered_after, float) and covered_after > covered
+    assert written["caught_up"] is True
 
 
 IDLE = b"drained=0\nwaiting=0\nwritten=0\n"

@@ -227,6 +227,7 @@ def inotify_batches(
     *,
     watch_fn: Callable[..., Iterable[Iterable[tuple[object, str]]]] = watchfiles.watch,
     clock: Callable[[], float] = time.monotonic,
+    on_gap: Callable[[], None] | None = None,
 ) -> Iterator[list[bytes]]:
     """Yield each batch of changed paths under root, sorted, and an empty list on a quiet tick.
 
@@ -235,9 +236,16 @@ def inotify_batches(
     when it dies: for a file name that is not UTF-8, which watchfiles raises as a plain
     RuntimeError, for any other watcher error, and for a root that was deleted or is not there
     yet. A message names a setting, never a file.
+
+    on_gap is called each time the watch stops hearing, before the wait to start it again: what
+    changed meanwhile is never reported, so the caller must scan for it.
     """
     last_notice: float | None = None
     delay = _RESTART_FIRST_SECONDS
+
+    def gap() -> None:
+        if on_gap is not None:
+            on_gap()
 
     def notice(message: str) -> None:
         nonlocal last_notice
@@ -265,15 +273,17 @@ def inotify_batches(
                 yield sorted(path for _, path in batch)
                 if any(_root_deleted(root, kind, path) for kind, path in batch):
                     # The watch of a deleted root stays silent for good, even once it is back.
+                    gap()
                     _wait_for_root(root, stop, warn)
                     break
         except RuntimeError as error:
             # watchfiles raises the same type for every error in its watcher thread, and puts the
             # file name in the message of the one it raises for a name that isn't UTF-8.
+            gap()
             if "Unable to decode path" in str(error):
                 notice(
                     "plyrix: a file name that is not UTF-8 stopped the watch for a moment; "
-                    "restarting, and the next daily run will cover anything missed"
+                    "restarting, and the watcher scans what changed meanwhile"
                 )
             else:
                 notice("plyrix: the watch stopped on an error; restarting")
@@ -281,6 +291,7 @@ def inotify_batches(
             delay = min(delay * 2, _RESTART_LONGEST_SECONDS)
         except FileNotFoundError:
             # A subfolder deleted while the watches are added raises this too, with the root there.
+            gap()
             if os.path.isdir(root):
                 stop.wait(delay)
                 delay = min(delay * 2, _RESTART_LONGEST_SECONDS)
@@ -288,6 +299,7 @@ def inotify_batches(
                 _wait_for_root(root, stop, warn)
         except OSError:
             # The inotify watch limit, or a folder that can't be watched.
+            gap()
             notice(
                 "plyrix: the watch could not be started (the inotify watch limit or a "
                 "folder's permissions); retrying"
@@ -640,7 +652,7 @@ def serve(options: Options, say: Callable[[str], None], warn: Callable[[str], No
         tickers.append(Heartbeat(options.health_path, options.spool_dir, status, warn))
     run(
         options,
-        events=inotify_batches(options.root, stop, warn),
+        events=inotify_batches(options.root, stop, warn, on_gap=status.gap),
         clock=time.monotonic,
         stop=stop,
         say=say,
