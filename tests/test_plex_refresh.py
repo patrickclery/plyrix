@@ -800,6 +800,84 @@ def test_drain_refresh_only_refreshes_every_pending_album_and_leaves_the_spool_a
     assert spool.entries(entry.parent) == [entry]
 
 
+def test_drain_refresh_only_exits_75_without_a_line_when_the_state_database_is_busy(
+    tmp_path: Path, stub_plex: StubPlex, run_cli: RunCli
+) -> None:
+    _, env, paths = queued(tmp_path, stub_plex)
+    holder = db.connect(state_db_path(tmp_path))
+    try:
+        proc = run_cli(["drain", "--refresh-only"], env=env)
+    finally:
+        holder.close()
+
+    assert proc.returncode == 75, proc.stderr
+    assert proc.stdout == b""
+    assert proc.stderr == b""
+    assert stub_plex.requests == []
+    assert set(flags_by_folder(tmp_path, paths).values()) == {1}
+
+
+def test_drain_refresh_only_without_plex_settings_prints_nothing(
+    tmp_path: Path, stub_plex: StubPlex, run_cli: RunCli
+) -> None:
+    _, env, paths = queued(tmp_path, stub_plex)
+    del env["PLYRIX_PLEX_URL"]
+
+    proc = run_cli(["drain", "--refresh-only"], env=env)
+
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout == b""
+    assert proc.stderr == b""
+    assert stub_plex.requests == []
+    assert set(flags_by_folder(tmp_path, paths).values()) == {1}
+
+
+def test_drain_refresh_only_in_a_dry_run_prints_nothing(
+    tmp_path: Path, stub_plex: StubPlex, run_cli: RunCli
+) -> None:
+    _, env, paths = queued(tmp_path, stub_plex)
+    env["PLYRIX_DRY_RUN"] = "true"
+
+    proc = run_cli(["drain", "--refresh-only"], env=env)
+
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout == b""
+    assert proc.stderr == b""
+    assert stub_plex.requests == []
+    assert set(flags_by_folder(tmp_path, paths).values()) == {1}
+
+
+def test_drain_refresh_only_without_a_state_database_prints_zero_counts(
+    tmp_path: Path, stub_plex: StubPlex, run_cli: RunCli
+) -> None:
+    _, env, _ = queued(tmp_path, stub_plex)
+    state_db_path(tmp_path).unlink()
+
+    proc = run_cli(["drain", "--refresh-only"], env=env)
+
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stderr == b""
+    assert parse_counts(proc.stdout) == {
+        f.name: 0 for f in dataclasses.fields(refresh.RefreshCounts)
+    }
+    assert stub_plex.requests == []
+    assert not state_db_path(tmp_path).exists()
+
+
+def test_drain_refresh_only_with_plex_down_exits_1_with_one_line_and_no_token(
+    tmp_path: Path, stub_plex: StubPlex, run_cli: RunCli
+) -> None:
+    _, env, paths = queued(tmp_path, stub_plex)
+    env["PLYRIX_PLEX_URL"] = dead_url()
+
+    proc = run_cli(["drain", "--refresh-only"], env=env)
+
+    assert proc.returncode == 1, proc.stderr
+    assert len(proc.stderr.splitlines()) == 1
+    assert DUMMY_TOKEN.encode() not in proc.stderr + proc.stdout
+    assert set(flags_by_folder(tmp_path, paths).values()) == {1}
+
+
 def test_run_never_refreshes_plex(
     tmp_path: Path, stub_lrclib: StubLrclib, stub_plex: StubPlex, run_cli: RunCli
 ) -> None:
