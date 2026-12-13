@@ -1978,7 +1978,7 @@ def test_auto_mode_also_scans_on_a_network_filesystem(tmp_path: Path) -> None:
     assert [event.artist_path for event in queued(opts)] == [str(lib / "Artist" / "Album")]
 
 
-# The storm rule (CONTEXT [Storm rule], ARR-09): the wall clock and the files' times are set by hand.
+# The storm rule (CONTEXT [Storm rule], ARR-09): the wall clock and file times are set by hand.
 T0 = 1_000_000.0
 Step2 = tuple[float, list[watch.Event]]
 
