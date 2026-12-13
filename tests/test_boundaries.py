@@ -307,6 +307,7 @@ STDLIB_ALLOWED = {
     "plyrix.lidarr": {"collections", "dataclasses", "os"},
     "plyrix.lrc": {"re"},
     "plyrix.lrclib": {"enum", "unicodedata"},
+    "plyrix.mounts": {"os", "pathlib", "re"},
     "plyrix.matching": {"collections", "dataclasses", "hashlib", "math", "re", "unicodedata"},
     "plyrix.plex": {"collections", "dataclasses", "enum", "json", "os"},
     "plyrix.pipeline": {

@@ -20,7 +20,7 @@ from typing import Protocol
 
 import watchfiles
 
-from plyrix import arrivals, health, lidarr, report, settle, spool
+from plyrix import arrivals, health, lidarr, mounts, report, settle, spool
 from plyrix.domain import show
 
 # A tick at least this often, in milliseconds, so the settle rule is checked on a quiet tree.
@@ -755,6 +755,24 @@ def resume(options: Options, status: Status, say: Callable[[str], None]) -> None
     status.covered_until = status.wall()
 
 
+def start_mode(options: Options, *, mountinfo: str) -> tuple[str, str | None]:
+    """Return the watch mode to start in and, when auto picked poll, the line that says why.
+
+    Only auto looks at the filesystem under music_root: a mode set by hand is never changed, so
+    inotify never scans. A filesystem that can't be identified stays inotify.
+    """
+    found = mounts.mount_of(options.root, mountinfo)
+    fstype = None if found is None else found[1]
+    mode = mounts.resolve_mode(options.watch_mode, fstype)
+    if options.watch_mode == "auto" and mode == "poll":
+        return mode, (
+            f"plyrix: music_root (PLYRIX_MUSIC_ROOT) is on {fstype}, where file events may not "
+            "arrive, so the watcher also scans its folders every watch_poll_interval "
+            "(PLYRIX_WATCH_POLL_INTERVAL) seconds"
+        )
+    return mode, None
+
+
 def serve(options: Options, say: Callable[[str], None], warn: Callable[[str], None]) -> None:
     """Watch until SIGTERM or SIGINT, draining what arrives with one child at a time."""
     stop = threading.Event()
@@ -778,9 +796,10 @@ def serve(options: Options, say: Callable[[str], None], warn: Callable[[str], No
             start_new_session=True,
         )
 
-    status = Status(
-        started_at=time.time(), mode="poll" if options.watch_mode == "poll" else "inotify"
-    )
+    mode, line = start_mode(options, mountinfo=mounts.read_mountinfo())
+    if line is not None:
+        say(line)
+    status = Status(started_at=time.time(), mode=mode)
     resume(options, status, say)
     supervisor = Supervisor(launch, options.spool_dir, options.settle, say, warn, status=status)
     # The supervisor goes first, so the child is stopped before the last health write.

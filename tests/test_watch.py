@@ -1780,3 +1780,42 @@ def test_a_poll_scan_leaves_covered_until_while_a_catch_up_is_still_pending(
     assert len(rig.since) == 2
     assert rig.status.scan_from == old
     assert rig.status.covered_until == old
+
+
+def mountinfo_for(folder: Path, fstype: str) -> str:
+    real = os.path.realpath(folder)
+    return (
+        f"22 1 0:21 / / rw - ext4 /dev/fixture rw\n30 22 0:30 / {real} rw - {fstype} fixture rw\n"
+    )
+
+
+def test_auto_mode_also_scans_on_a_network_filesystem(tmp_path: Path) -> None:
+    lib = lib_of(tmp_path)
+    opts = replace(options(tmp_path, settle=2), poll_interval=60.0)
+
+    mode, line = watch.start_mode(opts, mountinfo=mountinfo_for(lib, "nfs4"))
+    assert mode == "poll"
+    assert line is not None
+    assert "nfs4" in line
+    assert "watch_poll_interval (PLYRIX_WATCH_POLL_INTERVAL)" in line
+    assert str(tmp_path) not in line
+
+    assert watch.start_mode(opts, mountinfo=mountinfo_for(lib, "ext4")) == ("inotify", None)
+    assert watch.start_mode(opts, mountinfo="") == ("inotify", None)
+    by_hand = replace(opts, watch_mode="inotify")
+    assert watch.start_mode(by_hand, mountinfo=mountinfo_for(lib, "nfs4")) == ("inotify", None)
+
+    # With that mode and no file event ever arriving, the scan queues a copied album.
+    copy_track(lib, "Artist/Album")
+    status = watch.Status(started_at=time.time(), mode=mode)
+    ticks = iter(float(n) for n in range(1000))
+    watch.run(
+        opts,
+        events=quiet(8),
+        clock=lambda: next(ticks),
+        stop=threading.Event(),
+        say=lambda line: None,
+        warn=lambda line: None,
+        status=status,
+    )
+    assert [event.artist_path for event in queued(opts)] == [str(lib / "Artist" / "Album")]

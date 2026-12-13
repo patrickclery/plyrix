@@ -199,6 +199,7 @@ source_modules = [
   "plyrix.settle",
   "plyrix.arrivals",
   "plyrix.health",
+  "plyrix.mounts",
   "plyrix.__main__",
 ]
 forbidden_modules = ["tinytag"]
@@ -249,6 +250,7 @@ source_modules = [
   "plyrix.settle",
   "plyrix.arrivals",
   "plyrix.health",
+  "plyrix.mounts",
   "plyrix.__main__",
 ]
 forbidden_modules = ["plyrix.sidecars"]
@@ -286,7 +288,13 @@ allow_indirect_imports = false
 id = "watch-only-queues"
 name = "the watcher only queues; it never reaches the writer, the ledger, Plex or the hook"
 type = "forbidden"
-source_modules = ["plyrix.watch", "plyrix.settle", "plyrix.arrivals", "plyrix.health"]
+source_modules = [
+  "plyrix.watch",
+  "plyrix.settle",
+  "plyrix.arrivals",
+  "plyrix.health",
+  "plyrix.mounts",
+]
 forbidden_modules = [
   "plyrix.pipeline",
   "plyrix.sidecars",
@@ -333,6 +341,7 @@ source_modules = [
   "plyrix.settle",
   "plyrix.arrivals",
   "plyrix.health",
+  "plyrix.mounts",
   "plyrix.__main__",
 ]
 forbidden_modules = ["watchfiles"]

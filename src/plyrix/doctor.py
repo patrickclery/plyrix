@@ -13,7 +13,12 @@ from pathlib import Path
 
 from plyrix import config, lrclib, plex
 
-MOUNTINFO = "/proc/self/mountinfo"
+# The mount table code lives in mounts, so the watcher can read it without importing doctor;
+# these names stay here for callers that already use them.
+from plyrix.mounts import MOUNTINFO as MOUNTINFO
+from plyrix.mounts import mount_of as mount_of
+from plyrix.mounts import read_mountinfo as read_mountinfo
+
 # Measured on one install on 2026-11-11: a first load peaked at 319.8 GB apparent, with the
 # 49.3 GB download kept until LRCLIB was ready and its search index built, rounded up here. On
 # ZFS with lz4 the same peak took 129.6 GB on disk. DOWNLOAD_BYTES caps what a download already
@@ -33,7 +38,6 @@ UPDATE_NEED = (
 )
 # The setup script takes the same names, so a name can't reach outside dl.
 DUMP_NAME = re.compile(r"lrclib-db-dump-[0-9]{8}T[0-9]{6}Z\.sqlite3\.gz")
-_OCTAL = re.compile(rb"\\([0-7]{3})")
 _LOCAL = frozenset({"btrfs", "ext2", "ext3", "ext4", "xfs", "zfs", "f2fs", "bcachefs", "jfs"})
 _SHARED = frozenset(
     {"nfs", "nfs4", "cifs", "smb3", "smbfs", "ceph", "glusterfs", "9p", "afs", "lustre"}
@@ -62,34 +66,6 @@ class Check:
 def worst(checks: list[Check]) -> int:
     """Return the exit code the checks add up to, where 2 beats 1 and 1 beats 0."""
     return max((check.exit_code for check in checks), default=0)
-
-
-def read_mountinfo(path: str | os.PathLike[str] = MOUNTINFO) -> str:
-    """Return the mount table's text, or nothing if it can't be read. Bytes survive as escapes."""
-    try:
-        return Path(path).read_text(encoding="utf-8", errors="surrogateescape")
-    except OSError:
-        return ""
-
-
-def mount_of(path: bytes, mountinfo: str) -> tuple[bytes, str] | None:
-    """Return the mount point a path is on and its filesystem type, or None if none matches.
-
-    The path is resolved at its nearest existing ancestor, so a state database that doesn't exist
-    yet is found where it will be. Device numbers aren't compared, as btrfs subvolumes report
-    anonymous ones. A line this can't read is skipped.
-    """
-    real = _resolved(path)
-    best: tuple[bytes, str] | None = None
-    for line in mountinfo.splitlines():
-        left, separator, right = line.partition(" - ")
-        fields, types = left.split(), right.split()
-        if not separator or len(fields) < 5 or not types:
-            continue
-        point = _OCTAL.sub(lambda m: bytes([int(m.group(1), 8)]), os.fsencode(fields[4]))
-        if _inside(real, point) and (best is None or len(point) > len(best[0])):
-            best = (point, types[0])
-    return best
 
 
 def filesystem_check(name: str, path: bytes, mountinfo: str, what: str | None = None) -> Check:
@@ -271,19 +247,6 @@ def checks_for(settings: config.Settings) -> list[Check]:
     )
     root = settings.plex_music_root or settings.music_root
     return checks + plex_checks(reply, info, root)
-
-
-def _resolved(path: bytes) -> bytes:
-    """Return a path's real form, resolved at its nearest existing ancestor."""
-    absolute = os.path.abspath(path)
-    head, tail = absolute, b""
-    while not os.path.exists(head):
-        parent, name = os.path.split(head)
-        if parent == head:
-            break
-        head, tail = parent, os.path.join(name, tail) if tail else name
-    real = os.path.realpath(head)
-    return os.path.join(real, tail) if tail else real
 
 
 def _inside(path: bytes, root: bytes) -> bool:
