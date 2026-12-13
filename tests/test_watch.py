@@ -1,5 +1,6 @@
 """The watcher core with fake events and a fake clock: no inotify, no child, no guard."""
 
+import json
 import os
 import shutil
 import subprocess
@@ -11,8 +12,8 @@ from pathlib import Path
 import pytest
 import watchfiles
 
-from conftest import RunCli, copy_track
-from plyrix import cli, lidarr, spool, watch
+from conftest import CANARY, RunCli, copy_track
+from plyrix import cli, health, lidarr, spool, watch
 
 Batch = list[bytes]
 
@@ -929,3 +930,186 @@ def test_importing_the_cli_does_not_load_watchfiles() -> None:
         [sys.executable, "-c", code], capture_output=True, check=False, timeout=60
     )
     assert proc.returncode == 0, proc.stderr.decode()
+
+
+class Wall:
+    """A wall clock the test moves by hand."""
+
+    def __init__(self, at: float = 1_000_000.0) -> None:
+        self.at = at
+
+    def __call__(self) -> float:
+        return self.at
+
+
+def beat(tmp_path: Path, wall: Wall, warned: list[str]) -> tuple[watch.Heartbeat, Path, Path]:
+    health_file = tmp_path / "state" / "plyrix" / "watch-health.json"
+    spool_dir = tmp_path / "spool"
+    status = watch.Status(started_at=wall.at, wall=wall)
+    return watch.Heartbeat(health_file, spool_dir, status, warned.append), health_file, spool_dir
+
+
+def test_the_heartbeat_writes_at_once_then_every_30_seconds_and_says_stopped_on_shutdown(
+    tmp_path: Path,
+) -> None:
+    wall = Wall()
+    heart, health_file, _ = beat(tmp_path, wall, [])
+
+    heart.tick(0.0)
+    assert json.loads(health_file.read_text())["heartbeat"] == 1_000_000.0
+    assert json.loads(health_file.read_text())["stopped"] is False
+
+    wall.at += 29
+    heart.tick(29.0)
+    assert json.loads(health_file.read_text())["heartbeat"] == 1_000_000.0
+
+    wall.at += 1
+    heart.tick(30.0)
+    assert json.loads(health_file.read_text())["heartbeat"] == 1_000_030.0
+
+    wall.at += 5
+    heart.shutdown()
+    written = json.loads(health_file.read_text())
+    assert written["stopped"] is True
+    assert written["heartbeat"] == 1_000_035.0
+    assert written["mode"] == "inotify"
+    assert oct(health_file.parent.stat().st_mode & 0o777) == "0o700"
+
+
+def test_a_health_write_failure_warns_once_a_minute_and_the_watch_goes_on(
+    tmp_path: Path,
+) -> None:
+    wall = Wall()
+    warned: list[str] = []
+    blocker = tmp_path / "blocker"
+    blocker.write_text("a file, not a folder")
+    status = watch.Status(started_at=wall.at, wall=wall)
+    heart = watch.Heartbeat(
+        blocker / "watch-health.json", tmp_path / "spool", status, warned.append
+    )
+
+    for now in (0.0, 30.0, 59.0, 60.0, 90.0, 120.0):
+        heart.tick(now)
+    heart.shutdown()
+
+    assert len(warned) == 3
+    assert "state_db (PLYRIX_STATE_DB)" in warned[0]
+    assert str(tmp_path) not in warned[0]
+
+
+def test_the_heartbeat_keeps_the_watch_going_when_it_cannot_write(tmp_path: Path) -> None:
+    blocker = tmp_path / "blocker"
+    blocker.write_text("a file, not a folder")
+    wall = Wall()
+    status = watch.Status(started_at=wall.at, wall=wall)
+    warned: list[str] = []
+    heart = watch.Heartbeat(blocker / "h.json", tmp_path / "spool", status, warned.append)
+    opts = options(tmp_path, settle=1)
+    track = lib_of(tmp_path) / "Artist" / "Album" / "01.flac"
+    track.parent.mkdir(parents=True)
+    track.write_bytes(b"x")
+    batches: list[Batch] = [[b(track)], *quiet(4)]
+    moments = iter(float(n) for n in range(100))
+
+    watch.run(
+        opts,
+        events=batches,
+        clock=lambda: next(moments),
+        stop=threading.Event(),
+        say=lambda _: None,
+        warn=warned.append,
+        tickers=(heart,),
+        status=status,
+    )
+
+    assert len(queued(opts)) == 1
+    assert len(warned) >= 1
+
+
+def test_the_heartbeat_reports_queue_depth_and_oldest_entry_age(tmp_path: Path) -> None:
+    wall = Wall(spool.now())
+    heart, health_file, spool_dir = beat(tmp_path, wall, [])
+    first = spool.put(spool_dir, lidarr.arrival_event("/lib/a"))
+    spool.put(spool_dir, lidarr.arrival_event("/lib/b"))
+    old = first.with_name("20200101T000000Z-" + first.name.partition("-")[2])
+    first.rename(old)
+
+    heart.tick(0.0)
+
+    written = json.loads(health_file.read_text())
+    assert written["queue_depth"] == 2
+    assert written["oldest_entry_age"] > 5 * 365 * 86400
+
+    for path in spool.entries(spool_dir):
+        path.unlink()
+    heart.shutdown()
+    written = json.loads(health_file.read_text())
+    assert written["queue_depth"] == 0
+    assert written["oldest_entry_age"] is None
+
+
+def test_the_last_drain_is_recorded_with_its_exit_code_and_counts(tmp_path: Path) -> None:
+    wall = Wall()
+    status = watch.Status(started_at=wall.at, wall=wall)
+    rig = Rig(tmp_path)
+    rig.supervisor = watch.Supervisor(
+        rig.launch, rig.spool_dir, 10, rig.said.append, rig.warned.append, status=status
+    )
+    rig.out = b"drained=2\nwaiting=1\nwritten=7\n"
+    entry = rig.put()
+    rig.tick(0)
+    assert status.last_drain is None
+
+    wall.at += 12
+    rig.finish(5, remove=[entry])
+
+    assert status.last_drain == health.Drain(
+        at=1_000_012.0, exit=0, drained=2, written=7, waiting=1
+    )
+    heart = watch.Heartbeat(tmp_path / "h" / "watch-health.json", rig.spool_dir, status, print)
+    heart.tick(0.0)
+    written = json.loads((tmp_path / "h" / "watch-health.json").read_text())
+    assert written["last_drain"] == {
+        "at": 1_000_012.0,
+        "exit": 0,
+        "drained": 2,
+        "written": 7,
+        "waiting": 1,
+    }
+
+
+def test_the_heartbeat_holds_no_path_tag_or_lyric_text(tmp_path: Path) -> None:
+    wall = Wall()
+    lib = tmp_path / f"lib-{CANARY}"
+    album = lib / f"Album {CANARY}"
+    album.mkdir(parents=True)
+    track = album / "01.flac"
+    track.write_bytes(b"x")
+    opts = watch.Options(
+        root=b(lib),
+        spool_dir=tmp_path / "spool",
+        settle=1,
+        max_wait=60,
+        verbose=False,
+    )
+    status = watch.Status(started_at=wall.at, wall=wall)
+    health_file = tmp_path / "state" / "watch-health.json"
+    heart = watch.Heartbeat(health_file, opts.spool_dir, status, print)
+    moments = iter(float(n) for n in range(100))
+
+    watch.run(
+        opts,
+        events=[[b(track)], *quiet(4)],
+        clock=lambda: next(moments),
+        stop=threading.Event(),
+        say=lambda _: None,
+        warn=lambda _: None,
+        tickers=(heart,),
+        status=status,
+    )
+
+    data = health_file.read_bytes()
+    assert queued(opts)
+    assert CANARY.encode() not in data
+    assert str(tmp_path).encode() not in data
+    assert json.loads(data)["stopped"] is True

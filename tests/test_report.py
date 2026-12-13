@@ -764,3 +764,16 @@ def test_readme_names_every_count() -> None:
     missing = {name for name in ALL_COUNTS if f"`{name}`" not in section}
     assert missing == set()
     assert "no_match_doubtful_version" in section
+
+
+def test_write_with_parents_makes_each_missing_folder_private(tmp_path: Path) -> None:
+    target = tmp_path / "a" / "b" / "report.json"
+
+    report.write(target, {"x": 1}, parents=True)
+
+    assert json.loads(target.read_text()) == {"x": 1}
+    for folder in (tmp_path / "a", tmp_path / "a" / "b"):
+        assert oct(folder.stat().st_mode & 0o777) == "0o700"
+    with pytest.raises(FileNotFoundError):
+        report.write(tmp_path / "c" / "report.json", {"x": 1})
+    assert not (tmp_path / "c").exists()

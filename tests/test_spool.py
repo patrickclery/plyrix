@@ -362,3 +362,13 @@ def test_read_capped_refuses_a_symlink_a_fifo_and_a_file_past_the_limit(tmp_path
         spool.read_capped(fifo, 4)
     with pytest.raises(FileNotFoundError):
         spool.read_capped(tmp_path / "missing", 4)
+
+
+def test_queued_at_reads_the_utc_stamp_in_an_entry_name(tmp_path: Path) -> None:
+    path = spool.put(tmp_path / "spool", fields())
+    queued = spool.queued_at(path)
+
+    assert queued is not None
+    assert abs(queued - spool.now()) < 2
+    assert spool.queued_at(Path("no-stamp.event")) is None
+    assert spool.queued_at(Path("20269999T000000Z-abcd1234.event")) is None
