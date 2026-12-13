@@ -1976,3 +1976,243 @@ def test_auto_mode_also_scans_on_a_network_filesystem(tmp_path: Path) -> None:
         status=status,
     )
     assert [event.artist_path for event in queued(opts)] == [str(lib / "Artist" / "Album")]
+
+
+# The storm rule (CONTEXT [Storm rule], ARR-09): the wall clock and the files' times are set by hand.
+T0 = 1_000_000.0
+Step2 = tuple[float, list[watch.Event]]
+
+
+class Storm:
+    """Replay timed batches through the loop, with a wall clock and a loop clock moved by hand."""
+
+    def __init__(self, tmp_path: Path, status: watch.Status | None = None) -> None:
+        self.opts = options(tmp_path)
+        self.wall = Wall(T0)
+        self.now = 0.0
+        self.status = status or watch.Status(started_at=T0, wall=self.wall)
+        self.status.wall = self.wall
+
+    def play(
+        self, *steps: Step2, before: dict[float, Callable[[], None]] | None = None
+    ) -> list[str]:
+        """Run the steps, then 15 quiet seconds, and return the folders queued.
+
+        before maps a step's time to something done just ahead of its batch.
+        """
+        last = steps[-1][0]
+        tail: list[Step2] = [(last + n, []) for n in range(1, 16)]
+
+        def events() -> Iterator[list[watch.Event]]:
+            for at, batch in (*steps, *tail):
+                self.now = at
+                self.wall.at = T0 + at
+                if before is not None and at in before:
+                    before[at]()
+                yield batch
+
+        watch.run(
+            self.opts,
+            events=events(),
+            clock=lambda: self.now,
+            stop=threading.Event(),
+            say=lambda line: None,
+            warn=lambda line: None,
+            status=self.status,
+        )
+        return sorted(str(event.artist_path) for event in queued(self.opts))
+
+
+def album_with(tmp_path: Path, track_mtime: float, folder_mtime: float | None = None) -> Path:
+    """An album whose audio file and folder carry the given times, not the real clock's."""
+    track = copy_track(lib_of(tmp_path), "Artist/Album", "01.flac")
+    os.utime(track, (track_mtime, track_mtime))
+    folder_mtime = T0 - 1000 if folder_mtime is None else folder_mtime
+    os.utime(track.parent, (folder_mtime, folder_mtime))
+    return track
+
+
+def modified(path: Path) -> watch.Event:
+    return watch.Event(b(path), "modified")
+
+
+def test_inotify_batches_keep_the_change_kind(tmp_path: Path) -> None:
+    root = b(lib_of(tmp_path))
+    stop = threading.Event()
+    base = os.fsdecode(root)
+
+    def changes() -> Iterator[set[tuple[object, str]]]:
+        yield {
+            (watchfiles.Change.added, base + "/a.flac"),
+            (watchfiles.Change.modified, base + "/b.flac"),
+            (watchfiles.Change.deleted, base + "/c.flac"),
+        }
+
+    fake = Fake(stop, changes)
+    batches = list(watch.inotify_batches(root, stop, lambda line: None, watch_fn=fake))
+    assert batches == [
+        [
+            watch.Event(root + b"/a.flac", "added"),
+            watch.Event(root + b"/b.flac", "modified"),
+            watch.Event(root + b"/c.flac", "deleted"),
+        ]
+    ]
+
+
+def test_a_modified_event_with_old_times_queues_nothing(tmp_path: Path) -> None:
+    track = album_with(tmp_path, T0 - 3600)
+    assert Storm(tmp_path).play((0, [modified(track), modified(track.parent)])) == []
+
+
+def test_an_added_event_queues_even_with_old_times(tmp_path: Path) -> None:
+    track = album_with(tmp_path, T0 - 3600)
+    found = Storm(tmp_path).play((0, [watch.Event(b(track), "added")]))
+    assert found == [str(track.parent)]
+
+
+def test_a_deleted_audio_file_queues_its_folder(tmp_path: Path) -> None:
+    track = album_with(tmp_path, T0 - 3600)
+    gone = track.parent / "02.flac"
+    found = Storm(tmp_path).play((0, [watch.Event(b(gone), "deleted")]))
+    assert found == [str(track.parent)]
+
+
+def test_a_modified_audio_file_with_a_new_mtime_queues_its_folder(tmp_path: Path) -> None:
+    track = album_with(tmp_path, T0 + 0.2)
+    assert Storm(tmp_path).play((0, [modified(track)])) == [str(track.parent)]
+
+
+def test_a_new_folder_mtime_alone_queues_a_modified_folder(tmp_path: Path) -> None:
+    track = album_with(tmp_path, T0 - 3600, folder_mtime=T0)
+    assert Storm(tmp_path).play((0, [modified(track.parent)])) == [str(track.parent)]
+
+
+def test_the_change_floor_allows_5_seconds_of_skew_and_no_more(tmp_path: Path) -> None:
+    track = album_with(tmp_path, T0 - 4.9)
+    assert Storm(tmp_path).play((0, [modified(track)])) == [str(track.parent)]
+    for entry in spool.entries(options(tmp_path).spool_dir):
+        entry.unlink()
+    os.utime(track, (T0 - 5.1, T0 - 5.1))
+    assert Storm(tmp_path).play((0, [modified(track)])) == []
+
+
+def test_the_floor_is_the_folders_first_event_in_its_window(tmp_path: Path) -> None:
+    track = album_with(tmp_path, T0 - 5.1)
+    assert Storm(tmp_path).play((0, [modified(track)]), (0.4, [modified(track)])) == []
+    # 4.9 s before the first event is inside its margin but 5.3 s before the second: only a floor
+    # that stayed at the first event queues it.
+    os.utime(track, (T0 - 4.9, T0 - 4.9))
+    assert Storm(tmp_path).play((0, [modified(track)]), (0.4, [modified(track)])) == [
+        str(track.parent)
+    ]
+
+
+def test_a_new_settle_window_takes_a_new_floor(tmp_path: Path) -> None:
+    def touch(track: Path, when: float) -> Callable[[], None]:
+        return lambda: os.utime(track, (when, when))
+
+    # The first window drops the folder; the file then changes 4 s before a modified event at 30.
+    first = tmp_path / "first"
+    first.mkdir()
+    track = album_with(first, T0 - 3600)
+    found = Storm(first).play(
+        (0, [modified(track)]),
+        (15, []),
+        (30, [modified(track)]),
+        before={30: touch(track, T0 + 26)},
+    )
+    assert found == [str(track.parent)]
+
+    # A change 10 s before it is outside the new floor, whatever the first window's was.
+    second = tmp_path / "second"
+    second.mkdir()
+    track = album_with(second, T0 - 3600)
+    found = Storm(second).play(
+        (0, [modified(track)]),
+        (15, []),
+        (30, [modified(track)]),
+        before={30: touch(track, T0 + 20)},
+    )
+    assert found == []
+
+
+def scan_taking(wall: Wall, seconds: float, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Replace the folder-time scan with one that finds nothing and takes seconds of wall time."""
+
+    def scan(root: bytes, since: float, *args: object, **kwargs: object) -> arrivals.Scan:
+        wall.at += seconds
+        return arrivals.Scan((), True)
+
+    monkeypatch.setattr(arrivals, "changed_dirs", scan)
+
+
+def pending_scan(storm: Storm) -> None:
+    storm.status.scan_from = T0 - 1000
+    storm.status.caught_up = False
+
+
+def test_a_change_made_in_place_during_a_long_scan_is_still_queued(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    track = album_with(tmp_path, T0 + 1)
+    storm = Storm(tmp_path)
+    pending_scan(storm)
+    scan_taking(storm.wall, 8, monkeypatch)
+    found = storm.play((0, []), (8.3, [modified(track)]))
+    assert found == [str(track.parent)]
+
+
+def test_a_busy_stretch_of_1_second_or_less_keeps_the_receipt_floor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    storm = Storm(tmp_path)
+    pending_scan(storm)
+    scan_taking(storm.wall, 0.9, monkeypatch)
+    track = album_with(tmp_path, T0 + 1.2 - 5.1)
+    assert storm.play((0, []), (1.2, [modified(track)])) == []
+
+
+def test_after_a_busy_stretch_an_attribute_change_can_queue_an_album_changed_during_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    track = album_with(tmp_path, T0 + 0.5)
+    storm = Storm(tmp_path)
+    pending_scan(storm)
+    scan_taking(storm.wall, 8, monkeypatch)
+    # The event is an attribute change, but the batch is judged from when the loop went busy, so
+    # an album whose audio changed during the scan queues, and its drain writes nothing.
+    assert storm.play((0, []), (8.3, [modified(track)])) == [str(track.parent)]
+
+
+def test_folders_found_by_a_scan_skip_the_storm_rule(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lib = lib_of(tmp_path)
+    caught = copy_track(lib, "Caught/Album", "01.flac")
+    polled = copy_track(lib, "Polled/Album", "01.flac")
+    for track in (caught, polled):
+        os.utime(track, (T0 - 3600, T0 - 3600))
+        os.utime(track.parent, (T0 - 3600, T0 - 3600))
+    found_by = {"catch-up": caught.parent, "poll": polled.parent}
+    calls: list[str] = []
+
+    def scan(root: bytes, since: float, *args: object, **kwargs: object) -> arrivals.Scan:
+        calls.append("scan")
+        folder = found_by["catch-up" if len(calls) == 1 else "poll"]
+        return arrivals.Scan((b(folder),), True, (T0 - 3600,))
+
+    monkeypatch.setattr(arrivals, "changed_dirs", scan)
+    storm = Storm(tmp_path)
+    storm.status.mode = "poll"
+    pending_scan(storm)
+    found = storm.play((0, []))
+    assert found == sorted(str(folder) for folder in found_by.values())
+
+
+def test_a_retag_that_restores_the_mtime_queues_nothing(tmp_path: Path) -> None:
+    # The documented limit: a tagger that puts the old mtime back is not seen as a change.
+    track = album_with(tmp_path, T0 - 3600)
+    track.write_bytes(track.read_bytes() + b"x")
+    os.utime(track, (T0 - 3600, T0 - 3600))
+    os.utime(track.parent, (T0 - 3600, T0 - 3600))
+    assert Storm(tmp_path).play((0, [modified(track)])) == []

@@ -531,3 +531,58 @@ def test_changed_dirs_reports_each_found_folder_s_mtime(tmp_path: Path) -> None:
 
     assert found.folders == (os.fsencode(tmp_path / "C"),)
     assert found.mtimes == (os.lstat(tmp_path / "C").st_mtime,)
+
+
+def stamp(path: Path, when: float) -> None:
+    os.utime(path, (when, when))
+
+
+def test_changed_since_sees_a_new_folder_or_audio_mtime_and_nothing_else(tmp_path: Path) -> None:
+    make(tmp_path, "A/B/01.flac", "A/B/01.lrc", "A/B/cover.jpg")
+    folder = tmp_path / "A" / "B"
+    root, found = os.fsencode(tmp_path), os.fsencode(folder)
+    since = 1000.0
+    for name in ("01.flac", "01.lrc", "cover.jpg"):
+        stamp(folder / name, since - 100)
+    stamp(folder, since - 100)
+    assert arrivals.changed_since(root, found, since) is False
+
+    # Only a lyric file or a cover newer than since: not a change to the music.
+    stamp(folder / "01.lrc", since + 100)
+    stamp(folder / "cover.jpg", since + 100)
+    stamp(folder, since - 100)
+    assert arrivals.changed_since(root, found, since) is False
+
+    stamp(folder / "01.flac", since)
+    assert arrivals.changed_since(root, found, since) is True
+
+    stamp(folder / "01.flac", since - 100)
+    stamp(folder, since)
+    assert arrivals.changed_since(root, found, since) is True
+
+
+def test_changed_since_ignores_excluded_and_hidden_audio(tmp_path: Path) -> None:
+    make(tmp_path, "A/B/01.flac", "A/B/.hidden.flac", "A/B/skip.flac")
+    folder = tmp_path / "A" / "B"
+    root, found = os.fsencode(tmp_path), os.fsencode(folder)
+    since = 1000.0
+    for path in (folder, *folder.iterdir()):
+        stamp(path, since - 100)
+    stamp(folder / ".hidden.flac", since + 100)
+    stamp(folder / "skip.flac", since + 100)
+    assert arrivals.changed_since(root, found, since, ("A/B/skip.flac",)) is False
+    assert arrivals.changed_since(root, found, since) is True
+
+
+def test_changed_since_counts_a_folder_it_cannot_read_and_follows_no_symlink(
+    tmp_path: Path,
+) -> None:
+    root = os.fsencode(tmp_path)
+    assert arrivals.changed_since(root, os.fsencode(tmp_path / "gone"), 1000.0) is True
+    make(tmp_path, "elsewhere/01.flac", "A/B/note.txt")
+    stamp(tmp_path / "elsewhere" / "01.flac", 5000.0)
+    folder = tmp_path / "A" / "B"
+    (folder / "01.flac").symlink_to(tmp_path / "elsewhere" / "01.flac")
+    stamp(folder / "note.txt", 500.0)
+    stamp(folder, 500.0)
+    assert arrivals.changed_since(root, os.fsencode(folder), 1000.0) is False

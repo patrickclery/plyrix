@@ -286,6 +286,7 @@ Plex answers many requests without checking the token, so a token can only be pr
 - Hidden system folders (`.Trash*`, `.stfolder`, `.stversions`, `.AppleDouble`, `.git`, `.svn`, `.thumbnails`, `.sync`), hidden files, `@eaDir`, `#recycle` and anything the `excludes` setting matches are ignored. Other folders whose names start with a dot, such as `...And Justice for All`, arrive like any other.
 - Lyric files and plyrix's own temp files never trigger it.
 - A tree with more than 200 audio folders moved in at once is queued as one whole-folder run.
+- A change only to owners, permissions, access times or extended attributes (`chown`, `chmod`, `touch -a`) never queues an album, however many folders it touches. A file added, removed or renamed in a folder, or an audio file or folder whose modification time moved, does.
 
 ### Output
 
@@ -324,6 +325,8 @@ It never exits 2, which Docker reserves in a healthcheck.
 - On NFS, SMB and FUSE filesystems such as mergerfs and unRAID's user shares, file events may not arrive, so in `auto` mode the watcher also scans folder times every `watch_poll_interval` seconds, and a change made from another machine shows up after the next scan. The daily run is the safety net.
 - When the folder count under `music_root` passes nine tenths of `fs.inotify.max_user_watches`, or the watch can't add its watches, the watcher says so once and only scans; raise the limit with `sysctl` and restart it. `plyrix doctor` warns from half, since other programs of the same user share the limit.
 - After a change too big to list folder by folder (more than 200 album folders at once) drains, the next folder scan can queue the albums it gave lyrics once more, and that drain writes nothing.
+- A tag edit that puts the file's old modification time back, which some taggers can be set to do, does not look like a change to the watcher, and the daily run picks it up.
+- The watcher cannot tell when a change happened, only when it read it. After it has been busy for more than a second (scanning folders, for example), it judges what it reads next from when it became busy, so a permissions change read then can queue an album that changed during that time, and that drain writes nothing.
 - Two watchers on one state folder are not supported: both would queue, and both would write the one health file.
 - A `lidarr_path_map` entry whose FROM folder contains `music_root` would remap the watcher's paths too.
 
