@@ -70,18 +70,31 @@ dump_init() {
 
   command -v gzip >/dev/null || dump_fail "gzip is needed to check and unpack the dump" 2
 
-  # The checkout is the one holding the script that was run, whose compose.yaml is beside scripts/.
-  repo=$(cd "$(dirname "${BASH_SOURCE[${#BASH_SOURCE[@]} - 1]}")/.." && pwd -P)
-  # Compose checks every service's variables for any command, and only plyrix's service uses
-  # MUSIC_ROOT and STATE_DIR, so a placeholder stands in for each one that isn't set. The lrclib
-  # commands below never create plyrix's container or its mounts.
-  # LRCLIB_DATA, and LRCLIB_USER and LRCLIB_PORT when set, are named too, so the start command
-  # printed if LRCLIB won't start runs the same start when pasted into a shell without them.
-  compose_env=("LRCLIB_DATA=$LRCLIB_DATA" "MUSIC_ROOT=${MUSIC_ROOT:-/nonexistent}"
-    "STATE_DIR=${STATE_DIR:-/nonexistent}")
+  # LRCLIB_DATA, and LRCLIB_USER and LRCLIB_PORT when set, are named to compose, so the start
+  # command printed if LRCLIB won't start runs the same start when pasted into a shell without
+  # them.
+  compose_env=("LRCLIB_DATA=$LRCLIB_DATA")
+  if [ -n "${LRCLIB_COMPOSE_DIR:-}" ]; then
+    # A one-file install's folder: its own compose.yaml and its own .env, which compose reads from
+    # the project directory, so LRCLIB is stopped and started with that install's pin, user and
+    # port, never the checkout's.
+    [ -f "$LRCLIB_COMPOSE_DIR/compose.yaml" ] ||
+      dump_fail "LRCLIB_COMPOSE_DIR must be the folder holding the install's compose.yaml" 2
+    compose_dir=$(cd "$LRCLIB_COMPOSE_DIR" && pwd -P)
+    compose_where=(--project-directory "$compose_dir")
+  else
+    # The checkout is the one holding the script that was run, whose compose.yaml is beside
+    # scripts/. Compose checks every service's variables for any command, and only the
+    # plyrix-image services use MUSIC_ROOT and STATE_DIR, so a placeholder stands in for each one
+    # that isn't set. The lrclib commands below never create those containers or their mounts.
+    compose_dir=$(cd "$(dirname "${BASH_SOURCE[${#BASH_SOURCE[@]} - 1]}")/.." && pwd -P)
+    compose_env+=("MUSIC_ROOT=${MUSIC_ROOT:-/nonexistent}" "STATE_DIR=${STATE_DIR:-/nonexistent}")
+    compose_where=()
+  fi
   [ -z "${LRCLIB_USER:-}" ] || compose_env+=("LRCLIB_USER=$LRCLIB_USER")
   [ -z "${LRCLIB_PORT:-}" ] || compose_env+=("LRCLIB_PORT=$LRCLIB_PORT")
-  compose=(env "${compose_env[@]}" docker compose -f "$repo/compose.yaml")
+  compose=(env "${compose_env[@]}" docker compose ${compose_where[@]+"${compose_where[@]}"}
+    -f "$compose_dir/compose.yaml")
   read -ra plyrix_cmd <<<"${PLYRIX:-plyrix}"
   if [ "$container" -eq 1 ]; then
     stop_cmd=(true)
@@ -106,7 +119,7 @@ dump_init() {
     # The swap runs compose only after hours of work, so check now that it can read the file.
     if [ -z "${LRCLIB_STOP:-}" ] || [ -z "${LRCLIB_START:-}" ]; then
       "${compose[@]}" config -q lrclib >/dev/null ||
-        dump_fail "docker compose can't read $repo/compose.yaml; fix that, or set LRCLIB_STOP and LRCLIB_START" 2
+        dump_fail "docker compose can't read $compose_dir/compose.yaml; fix that, or set LRCLIB_STOP and LRCLIB_START" 2
     fi
   fi
 

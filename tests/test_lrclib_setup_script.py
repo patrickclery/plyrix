@@ -1056,6 +1056,67 @@ def test_the_host_start_never_starts_lrclib_setup(tmp_path: Path) -> None:
     assert depends["lrclib-setup"]["condition"] == "service_completed_successfully"
 
 
+@pytest.mark.skipif(shutil.which("docker") is None, reason="docker is not on PATH")
+def test_a_one_file_installs_folder_starts_lrclib_with_that_folders_env(
+    setup: Setup, tmp_path: Path
+) -> None:
+    # The update route for the Quickstart: the install's own compose.yaml and .env, so LRCLIB keeps
+    # that install's user and port, never the checkout's defaults.
+    folder = tmp_path / "one-file install"
+    folder.mkdir()
+    shutil.copy2(ROOT / "compose.yaml", folder / "compose.yaml")
+    (folder / ".env").write_text(
+        f"MUSIC_ROOT={tmp_path}/music\nLRCLIB_DATA={setup.data}\nSTATE_DIR={tmp_path}/state\n"
+        "LRCLIB_USER=4242:4343\nLRCLIB_PORT=13999\n",
+        encoding="utf-8",
+    )
+    setup.fake(
+        "docker",
+        'printf "docker %s\\n" "$*" >>"$EVENTS"\n'
+        'case " $* " in *" up "*) echo "docker: up failed" >&2; exit 1 ;; esac',
+    )
+    env = {k: v for k, v in setup.env.items() if k not in ("LRCLIB_STOP", "LRCLIB_START")}
+
+    proc = run_with(env, LRCLIB_COMPOSE_DIR=str(folder))
+
+    assert proc.returncode == 1
+    compose = f"compose --project-directory {folder} -f {folder}/compose.yaml"
+    docker = [line for line in setup.events() if line.startswith("docker ")]
+    assert docker and all(line.startswith(f"docker {compose} ") for line in docker), docker
+    shown = printed_start(proc.stderr)
+    suffix = " up -d --no-build --no-deps lrclib"
+    assert shown.rstrip().endswith(suffix)
+    check = shown.rstrip()[: -len(suffix)] + " config --format json lrclib"
+
+    result = subprocess.run(
+        ["bash", "-c", check],
+        env={
+            k: v
+            for k, v in without_compose_vars(dict(os.environ)).items()
+            if not k.startswith(("COMPOSE_", "LRCLIB_"))
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+
+    assert result.returncode == 0, result.stderr
+    lrclib = json.loads(result.stdout)["services"]["lrclib"]
+    assert lrclib["user"] == "4242:4343"
+    assert [port["published"] for port in lrclib["ports"]] == ["13999"]
+
+
+def test_a_compose_folder_without_compose_yaml_exits_2(setup: Setup, tmp_path: Path) -> None:
+    before = every_file(setup.data)
+
+    proc = setup.run(NAME, LRCLIB_COMPOSE_DIR=str(tmp_path))
+
+    assert proc.returncode == 2
+    assert "LRCLIB_COMPOSE_DIR" in proc.stderr
+    assert every_file(setup.data) == before
+
+
 def first_install(setup: Setup) -> None:
     """Remove the old install, so setup loads into an empty LRCLIB_DATA."""
     shutil.rmtree(setup.data / "db.sqlite3.tantivy")

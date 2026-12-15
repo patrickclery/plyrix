@@ -140,7 +140,7 @@ def test_the_image_loads_a_dump_with_its_own_setup_then_skips(tmp_path: Path) ->
         assert second.returncode == 0, second.stderr
         assert second.stdout.splitlines() == [
             "lrclib-setup: LRCLIB_DATA already holds a database, so nothing is loaded;"
-            " scripts/lrclib-update.sh loads newer dumps"
+            " for newer dumps, see Keeping LRCLIB current in plyrix's README"
         ]
         assert server.requests == requests
         assert files_under(data) == before

@@ -74,8 +74,13 @@
 #   LRCLIB_START          command that starts LRCLIB (default: docker compose up -d --no-build
 #                         --no-deps lrclib, after `docker compose build lrclib` before the
 #                         download; --no-deps keeps compose from starting the one-shot lrclib-setup)
-#   MUSIC_ROOT, STATE_DIR passed to compose if set; else a placeholder, as only plyrix's service
-#                         uses them
+#   LRCLIB_COMPOSE_DIR    a one-file install's folder, holding its compose.yaml and .env: compose
+#                         then runs with --project-directory there, so LRCLIB is stopped and
+#                         started with that install's pin, LRCLIB_USER and LRCLIB_PORT, not the
+#                         checkout's (default: unset, the checkout's compose.yaml). LRCLIB_DATA
+#                         must name the folder that .env names.
+#   MUSIC_ROOT, STATE_DIR passed to compose if set; else a placeholder, as only the plyrix-image
+#                         services use them. With LRCLIB_COMPOSE_DIR, the folder's .env sets them
 #   LRCLIB_URL            LRCLIB's API (default: http://127.0.0.1:${LRCLIB_PORT:-3300}/api)
 #   LRCLIB_DOWNLOAD_RETRIES  download attempts in a row that add no bytes before giving up
 #                         (default: 10); one that adds bytes starts the count again
@@ -119,7 +124,7 @@ db=$LRCLIB_DATA/db.sqlite3
 # record to make.
 if [ "$container" -eq 1 ] && [ -z "${dump_recovered_live:-}${dump_recovered_first:-}" ] &&
   [ -e "$db" ]; then
-  echo "lrclib-setup: LRCLIB_DATA already holds a database, so nothing is loaded; scripts/lrclib-update.sh loads newer dumps"
+  echo "lrclib-setup: LRCLIB_DATA already holds a database, so nothing is loaded; for newer dumps, see Keeping LRCLIB current in plyrix's README"
   exit 0
 fi
 

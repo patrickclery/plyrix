@@ -401,6 +401,12 @@ The schedule belongs to the host, because the script stops and starts LRCLIB wit
 
 With the container, set `PLYRIX="docker compose -f /srv/src/plyrix/compose.yaml run --rm --no-deps plyrix"`, with `MUSIC_ROOT` and `STATE_DIR` set as for compose. `--no-deps` matters, as LRCLIB is down for part of a swap.
 
+For the Quickstart's one-file install, run the script from a checkout of the same version, and point it at the install's folder with `LRCLIB_COMPOSE_DIR`. The script then stops and starts LRCLIB with that folder's `compose.yaml` and `.env`, so LRCLIB keeps that install's `LRCLIB_USER`, `LRCLIB_PORT` and pin; without it, the checkout's file would recreate LRCLIB with the checkout's defaults. `LRCLIB_DATA` must name the same folder as that `.env`. With the install in `/srv/plyrix`:
+
+```sh
+@daily cd /srv/src/plyrix && LRCLIB_COMPOSE_DIR=/srv/plyrix LRCLIB_DATA=/srv/lrclib PLYRIX="docker compose --project-directory /srv/plyrix run --rm --no-deps plyrix" scripts/lrclib-update.sh
+```
+
 "Never touches the music library" holds for the update steps: none of them opens a file in the library. The follow-up below, when it is on, is plyrix's normal scan, under the same write tripwire as any run.
 
 ### When something goes wrong
@@ -428,6 +434,7 @@ These are the script's own, read from its environment. The setup script reads th
 | `LRCLIB_DUMP_BASE` | Where dumps are fetched from; empty means the default | `https://db-dumps.lrclib.net` |
 | `LRCLIB_STOP` | The command that stops LRCLIB | `docker compose stop lrclib` |
 | `LRCLIB_START` | The command that starts LRCLIB | `docker compose up -d --no-build --no-deps lrclib` |
+| `LRCLIB_COMPOSE_DIR` | A one-file install's folder, whose `compose.yaml` and `.env` the stop, start and build use | unset: the checkout's `compose.yaml` |
 | `LRCLIB_CONTAINER` | `1` when the script runs in a container that compose starts before LRCLIB: no docker command runs, LRCLIB is never asked anything, and `lrclib-setup.sh` exits 0 at once when a database is in place | `0` |
 | `LRCLIB_URL` | LRCLIB's API, for the readiness waits | `http://127.0.0.1:3300/api` |
 | `LRCLIB_PORT` | The loopback port LRCLIB is published on | `3300` |
