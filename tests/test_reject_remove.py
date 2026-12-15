@@ -419,3 +419,55 @@ def test_explain_shows_the_rejected_ids_and_asks_with_them(
     assert " accepted" in candidates[1]
     assert "verdict synced 8" in lines
     assert lines.index("rejected 7") < lines.index("verdict synced 8")
+
+
+# TRU-04: plyrix remove takes plyrix's lyric files out from under a path
+
+
+def lib_of_two_tracks(tmp_path: Path, stub: StubLrclib, run_cli: RunCli) -> tuple[Path, Path, Path]:
+    """Run over one album of two tracks, and return the library and the two audio files."""
+    lib = tmp_path / "lib"
+    first = copy_track(lib, "Album", "t.flac")
+    second = copy_track(lib, "Album", "u.flac")
+    proc = run_lib(run_cli, stub, lib)
+    assert proc.returncode == 0, proc.stderr
+    assert first.with_suffix(".lrc").exists()
+    assert second.with_suffix(".lrc").exists()
+    return lib, first, second
+
+
+def test_remove_takes_plyrixs_files_out_of_a_folder(
+    tmp_path: Path, stub_lrclib: StubLrclib, run_cli: RunCli
+) -> None:
+    lib, first, second = lib_of_two_tracks(tmp_path, stub_lrclib, run_cli)
+    audio = {track: snap(track) for track in (first, second)}
+    tracks = ledger(tmp_path, "SELECT path FROM tracks ORDER BY 1")
+    assert len(tracks) == 2
+
+    proc = run_cli(["remove", lib / "Album"], env=explain_env(lib, stub_lrclib))
+
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.decode().splitlines() == [
+        "removed=2",
+        "left_edited=0",
+        "left_not_written=0",
+    ]
+    assert not first.with_suffix(".lrc").exists()
+    assert not second.with_suffix(".lrc").exists()
+    assert ledger_rows(tmp_path) == []
+    assert {track: snap(track) for track in audio} == audio
+    assert ledger(tmp_path, "SELECT path FROM tracks ORDER BY 1") == tracks
+
+    again = run_lib(run_cli, stub_lrclib, lib)
+
+    assert again.returncode == 0, again.stderr
+    assert first.with_suffix(".lrc").exists()
+    assert second.with_suffix(".lrc").exists()
+    assert len(ledger_rows(tmp_path)) == 2
+
+
+def test_remove_help_points_at_excludes(run_cli: RunCli) -> None:
+    proc = run_cli(["remove", "--help"])
+
+    assert proc.returncode == 0, proc.stderr
+    assert b"excludes" in proc.stdout

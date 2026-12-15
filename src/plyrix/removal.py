@@ -67,6 +67,16 @@ class Rejected:
     failed: list[bytes] = field(default_factory=list)
 
 
+@dataclass
+class Removed:
+    """What removing the sidecars under a path did, or in a dry run would do."""
+
+    removed: list[bytes] = field(default_factory=list)
+    left_edited: list[bytes] = field(default_factory=list)
+    left_not_written: list[bytes] = field(default_factory=list)
+    failed: list[bytes] = field(default_factory=list)
+
+
 def reap_orphans(conn: db.Connection, root: bytes, directory: bytes, dry_run: bool) -> Reaped:
     """Remove the sidecars plyrix wrote directly in a folder under names no audio file has.
 
@@ -209,6 +219,74 @@ def _remove_rejected(
             db.delete_row(conn, path)
         case sidecars.Removal.GONE:
             db.delete_row(conn, path)
+        case sidecars.Removal.CHANGED:
+            result.left_edited.append(path)
+        case sidecars.Removal.FAILED:
+            result.failed.append(path)
+
+
+def remove_under(conn: db.Connection, path: bytes, dry_run: bool) -> Removed:
+    """Remove the sidecars plyrix wrote at or under a path, and nothing else.
+
+    The path is a folder (every row under it, at any depth), an audio file (its `.lrc` and `.txt`)
+    or one lyric file. Rows drive the work, so a file plyrix has no row for is never seen. A file
+    is removed only when its origin is `written` and its bytes still hash as plyrix recorded them
+    just before the unlink; a changed one is left with its row, and a proved or timed one is left,
+    named as not written by plyrix. The `tracks` rows are kept, so the next run writes the files
+    again unless the folder is in excludes. Each removed path is queued for the next Plex refresh.
+    """
+    result = Removed()
+    for found, kind, owned in _rows_for(conn, path):
+        track = sidecar_track(os.path.dirname(found), os.path.basename(found), kind)
+        if track is None:
+            continue
+        if owned.origin not in REPLACEABLE_ORIGINS:
+            result.left_not_written.append(found)
+        elif dry_run:
+            _would_remove_owned(result, found, track, kind, owned.sha256)
+        else:
+            _remove_owned(conn, result, found, track, kind, owned.sha256)
+    return result
+
+
+def _rows_for(conn: db.Connection, path: bytes) -> list[tuple[bytes, Kind, db.OwnedRow]]:
+    """Return the published sidecar rows a path stands for, in path order."""
+    stem, suffix = os.path.splitext(path)
+    if suffix.lower() not in AUDIO_SUFFIXES or os.path.isdir(path):
+        return db.owned_under(conn, path)
+    rows = []
+    for kind in (Kind.LRC, Kind.TXT):
+        named = stem + kind.value
+        owned = db.owned_row(conn, named)
+        if owned is not None:
+            rows.append((named, kind, owned))
+    return rows
+
+
+def _would_remove_owned(
+    result: Removed, path: bytes, track: Track, kind: Kind, expected: str
+) -> None:
+    """Say what removing one file would do, hashing it and changing nothing."""
+    try:
+        digest = sidecars.read_sha256(track, kind)
+    except OSError:
+        result.failed.append(path)
+        return
+    if digest is None or digest == expected:
+        result.removed.append(path)
+    else:
+        result.left_edited.append(path)
+
+
+def _remove_owned(
+    conn: db.Connection, result: Removed, path: bytes, track: Track, kind: Kind, expected: str
+) -> None:
+    """Remove one file if it still has the hash plyrix gave it, forget its row and queue Plex."""
+    match sidecars.remove_checked(track, kind, expected):
+        case sidecars.Removal.REMOVED | sidecars.Removal.GONE:
+            result.removed.append(path)
+            db.delete_row(conn, path)
+            db.queue_refresh(conn, [path])
         case sidecars.Removal.CHANGED:
             result.left_edited.append(path)
         case sidecars.Removal.FAILED:

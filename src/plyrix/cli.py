@@ -1200,6 +1200,80 @@ def reject_track(
     raise typer.Exit(EXIT_UNFINISHED if rejected.failed else 0)
 
 
+@app.command("remove")
+def remove_sidecars(
+    # A str, because a Path would turn an empty argument into the working directory.
+    path: Annotated[
+        str,
+        typer.Argument(
+            metavar="PATH", help="A folder, a track, or a .lrc or .txt, inside the music root."
+        ),
+    ],
+    config_file: Annotated[
+        Path | None, typer.Option("--config", help="TOML config file to read.")
+    ] = None,
+    state_db: Annotated[
+        Path | None, typer.Option("--state-db", help="State database, outside the library.")
+    ] = None,
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="Say what would change, and change nothing.")
+    ] = False,
+) -> None:
+    """Remove the lyric files plyrix wrote under PATH.
+
+    The next run writes them again unless PATH is in excludes.
+    """
+    config.warn_unknown_env(os.environ)
+    overrides: dict[str, object] = {} if state_db is None else {"state_db": state_db}
+    try:
+        settings, _ = config.Settings.load(None, overrides, config_file)
+    except config.ConfigError as error:
+        _stop(error.message, 2)
+    given = _inside_music_root(settings, path, "remove")
+    guard.install([settings.music_root], read_only=dry_run)
+    target = _resolved_target(settings, given)
+    result = removal.Removed()
+    try:
+        # A ledger that was never made holds nothing to remove, and looking must not make one.
+        if settings.state_db.exists():
+            conn = db.connect(settings.state_db)
+            try:
+                result = removal.remove_under(conn, target, dry_run)
+            finally:
+                conn.close()
+    except db.StateError as error:
+        _stop_if_tripped()
+        _stop(error.message, error.exit_code)
+    except guard.GuardViolation as violation:
+        _stop(f"{TRIPPED}{violation}", EXIT_TRIPPED)
+    typer.echo(f"removed={len(result.removed)}")
+    typer.echo(f"left_edited={len(result.left_edited)}")
+    typer.echo(f"left_not_written={len(result.left_not_written)}")
+    if result.failed:
+        typer.echo(f"failed={len(result.failed)}")
+    root = os.path.realpath(os.fsencode(settings.music_root))
+    for verdict, paths in (
+        ("left_edited", result.left_edited),
+        ("left_not_written", result.left_not_written),
+        ("failed", result.failed),
+    ):
+        for found in paths:
+            typer.echo(f"{verdict} {show(os.path.relpath(found, root))}")
+    if dry_run:
+        typer.echo("dry run: nothing changed")
+    _stop_if_tripped()
+    raise typer.Exit(EXIT_UNFINISHED if result.failed else 0)
+
+
+def _resolved_target(settings: config.Settings, given: bytes) -> bytes:
+    """Return the path the ledger knows a name by: its folder resolved, a final link kept as is."""
+    inside = config.contain(settings, [given])[0] if os.path.isdir(given) else []
+    if inside:
+        return inside[0]
+    folder = config.contain(settings, [os.path.dirname(given) or b"."])[0]
+    return os.path.join(folder[0], os.path.basename(given)) if folder else given
+
+
 @app.command("doctor")
 def doctor_command(
     config_file: Annotated[
