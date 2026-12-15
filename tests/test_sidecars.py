@@ -676,20 +676,22 @@ def test_a_metadata_change_during_the_check_is_a_retry_not_an_edit(
     lrc = tmp_path / "t.lrc"
     lrc.write_bytes(PAYLOAD)
     expected = sha256(PAYLOAD)
-    real_sha256 = hashlib.sha256
+    real_read = os.read
     real_held = sidecars._hash_held
+    held_states: list[os.stat_result | None] = []
 
-    class ChmodOnceHashed:
-        def __init__(self) -> None:
-            self.inner = real_sha256()
-
-        def update(self, chunk: bytes) -> None:
-            self.inner.update(chunk)
-
-        def hexdigest(self) -> str:
+    # The chmod lands between the two fstats of _hash_held, so the hash itself says the file moved.
+    def chmod_on_first_read(descriptor: int, size: int) -> bytes:
+        if os.fstat(descriptor).st_ino == lrc.stat().st_ino:
+            monkeypatch.setattr(os, "read", real_read)
             lrc.chmod(0o640)
-            monkeypatch.setattr(hashlib, "sha256", real_sha256)
-            return self.inner.hexdigest()
+        return real_read(descriptor, size)
+
+    def spied_held(dest: bytes) -> tuple[str, os.stat_result | None] | None:
+        held = real_held(dest)
+        assert held is not None
+        held_states.append(held[1])
+        return held
 
     def chmod_once_held(dest: bytes) -> tuple[str, os.stat_result | None] | None:
         held = real_held(dest)
@@ -697,7 +699,8 @@ def test_a_metadata_change_during_the_check_is_a_retry_not_an_edit(
         return held
 
     if when == "while_read":
-        monkeypatch.setattr(hashlib, "sha256", ChmodOnceHashed)
+        monkeypatch.setattr(os, "read", chmod_on_first_read)
+        monkeypatch.setattr(sidecars, "_hash_held", spied_held)
     else:
         monkeypatch.setattr(sidecars, "_hash_held", chmod_once_held)
 
@@ -705,6 +708,9 @@ def test_a_metadata_change_during_the_check_is_a_retry_not_an_edit(
 
     assert result is sidecars.Removal.FAILED
     assert lrc.read_bytes() == PAYLOAD
+    if when == "while_read":
+        # Pins the change-during-read branch, not the lstat check that after_read covers.
+        assert held_states == [None]
 
 
 def test_remove_owned_never_matches_something_unhashable(tmp_path: Path) -> None:

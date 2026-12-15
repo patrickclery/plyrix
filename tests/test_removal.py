@@ -400,21 +400,25 @@ def test_a_chmod_during_the_check_keeps_the_row_and_reports_failed(
         "d",
         run_id,
     )
-    real = hashlib.sha256
+    real_read = os.read
+    real_held = sidecars._hash_held
+    held_states: list[os.stat_result | None] = []
 
-    class ChmodOnceHashed:
-        def __init__(self) -> None:
-            self.inner = real()
-
-        def update(self, chunk: bytes) -> None:
-            self.inner.update(chunk)
-
-        def hexdigest(self) -> str:
+    # The chmod lands while the file is read, so the hash itself says the file moved.
+    def chmod_on_first_read(descriptor: int, size: int) -> bytes:
+        if os.fstat(descriptor).st_ino == lrc.stat().st_ino:
+            monkeypatch.setattr(os, "read", real_read)
             lrc.chmod(0o640)
-            monkeypatch.setattr(hashlib, "sha256", real)
-            return self.inner.hexdigest()
+        return real_read(descriptor, size)
 
-    monkeypatch.setattr(hashlib, "sha256", ChmodOnceHashed)
+    def spied_held(dest: bytes) -> tuple[str, os.stat_result | None] | None:
+        held = real_held(dest)
+        if held is not None and dest == bytes(lrc):
+            held_states.append(held[1])
+        return held
+
+    monkeypatch.setattr(os, "read", chmod_on_first_read)
+    monkeypatch.setattr(sidecars, "_hash_held", spied_held)
 
     result = removal.remove_under(conn, os.fsencode(lib), os.fsencode(album), False)
 
@@ -422,6 +426,7 @@ def test_a_chmod_during_the_check_keeps_the_row_and_reports_failed(
     assert result.left_edited == []
     assert lrc.read_bytes() == data
     assert db.owned_row(conn, bytes(lrc)) is not None
+    assert held_states == [None]
 
 
 def test_a_second_run_after_cleanup_changes_nothing(
