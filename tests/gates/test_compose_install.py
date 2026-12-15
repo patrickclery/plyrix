@@ -33,7 +33,7 @@ from pathlib import Path
 import pytest
 
 import plyrix
-from conftest import copy_track
+from conftest import cli_env, copy_track
 from lrclib_fixture import gz_bytes, insert_tracks, listed, listing, make_db
 
 pytestmark = pytest.mark.compose_install
@@ -110,7 +110,11 @@ def bridge_address() -> str:
 
 
 def gate_env(base: Mapping[str, str]) -> dict[str, str]:
-    """Return base without the variables compose reads or sets, and with the gate's project."""
+    """Return base without the variables compose reads or sets, and with the gate's project.
+
+    base comes from conftest.cli_env, as every child's environment does, so no inherited PLYRIX_
+    name reaches a child either.
+    """
     kept = {
         name: value
         for name, value in base.items()
@@ -275,7 +279,7 @@ def run_block(block: str, cwd: Path, timeout: int = 600) -> subprocess.Completed
     """Run one Quickstart block as a bash script in cwd, under the gate's own compose project."""
     return subprocess.run(
         ["bash", "-e", "-c", from_working_tree(block)],
-        cwd=cwd, env=gate_env(os.environ), stdin=subprocess.DEVNULL,
+        cwd=cwd, env=gate_env(cli_env(cwd, {})), stdin=subprocess.DEVNULL,
         capture_output=True, text=True, check=False, timeout=timeout,
     )  # fmt: skip
 
@@ -284,7 +288,7 @@ def compose(*args: str, cwd: Path, timeout: int = 600) -> subprocess.CompletedPr
     """Run `docker compose` with no -f, in the folder the Quickstart made."""
     return subprocess.run(
         ["docker", "compose", *args],
-        cwd=cwd, env=gate_env(os.environ), stdin=subprocess.DEVNULL,
+        cwd=cwd, env=gate_env(cli_env(cwd, {})), stdin=subprocess.DEVNULL,
         capture_output=True, text=True, check=False, timeout=timeout,
     )  # fmt: skip
 
@@ -323,7 +327,7 @@ def audio_hashes(folder: Path) -> dict[str, str]:
 
 
 @pytest.fixture
-def run_folder() -> Iterator[Run]:
+def run_folder(tmp_path: Path) -> Iterator[Run]:
     """A fresh run folder, with a teardown that always runs and checks nothing else changed."""
     scratch = Path(os.environ[FLAG]).resolve()
     if not scratch.is_dir():
@@ -339,7 +343,7 @@ def run_folder() -> Iterator[Run]:
         if run.compose:
             subprocess.run(
                 [*run.compose, "down", "-v", "--remove-orphans"],
-                env=gate_env(os.environ),
+                env=gate_env(cli_env(tmp_path, {})),
                 cwd=run.cwd,
                 capture_output=True,
                 check=False,
@@ -380,7 +384,7 @@ def test_a_checkout_loads_a_dump_through_the_setup_service_then_skips(run_folder
         "-f", str(CHECKOUT / "compose.build.yaml"),
         "--env-file", str(path / "gate.env"),
     ]  # fmt: skip
-    env = gate_env(os.environ)
+    env = gate_env(cli_env(path, {}))
 
     # The first env file has no dump host yet; the build needs only the three paths.
     run_folder.env_file(
@@ -591,10 +595,11 @@ def test_the_folder_block_reads_the_paths_and_runs_no_line_of_env(tmp_path: Path
     (tools / "3").write_text(f'#!/bin/sh\ntouch "{ran}"\n', encoding="utf-8")
     (tools / "3").chmod(0o755)
     script = QUICKSTART_BLOCKS[1] + 'printf "%s" "${MUSIC_ROOT-unset}"\n'
+    base = cli_env(tmp_path, {})
 
     proc = subprocess.run(
         ["bash", "-e", "-c", script],
-        cwd=folder, env=gate_env(os.environ) | {"PATH": f"{tools}:{os.environ['PATH']}"},
+        cwd=folder, env=gate_env(base | {"PATH": f"{tools}:{base['PATH']}"}),
         capture_output=True, text=True, check=False, timeout=60,
     )  # fmt: skip
 
