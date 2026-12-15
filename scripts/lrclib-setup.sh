@@ -54,8 +54,8 @@
 #                         waiting for an LRCLIB that can't be healthy before its first load. The
 #                         plyrix service mounts LRCLIB_DATA at the same path, read-only, so doctor
 #                         measures the same folder.
-#   LRCLIB_DUMP_BASE      where dumps are fetched (default: https://db-dumps.lrclib.net; empty
-#                         means the default); tests point it at file:// or a local stub
+#   LRCLIB_DUMP_BASE      where dumps are fetched; unset or empty means LRCLIB's own host,
+#                         https://db-dumps.lrclib.net (tests point it at file:// or a local stub)
 #   LRCLIB_DUMP_LISTING   the dump listing lrclib-newest reads when no name is given (default: the
 #                         listing lrclib-update.sh reads; empty means the default)
 #   LRCLIB_STOP           command that stops LRCLIB (default: docker compose stop lrclib)

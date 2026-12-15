@@ -304,7 +304,8 @@ class DumpServer:
     """Serve GET /listing and HEAD or GET of each dump by name, logging every request.
 
     listing_status and listing_body answer /listing. dumps maps a name to its bytes, served with
-    206 for a Range. requests holds (method, path, Range header) in the order they came.
+    206 for a Range. requests holds (method, path, Range header) in the order they came, and
+    agents the User-Agent of each.
     """
 
     base_url: str = ""
@@ -315,6 +316,8 @@ class DumpServer:
     # A status that answers every request for a dump instead of its bytes, such as 503.
     dump_status: int | None = None
     requests: list[tuple[str, str, str]] = field(default_factory=list)
+    # The User-Agent of each request, in the same order as requests.
+    agents: list[str] = field(default_factory=list)
 
     @property
     def listing_url(self) -> str:
@@ -352,6 +355,7 @@ def running_dump_server() -> Iterator[DumpServer]:
         def answer(self, method: str) -> None:
             path = self.path.split("?", 1)[0]
             served.requests.append((method, path, self.headers.get("Range", "")))
+            served.agents.append(self.headers.get("User-Agent", ""))
             if path == "/listing":
                 body = served.listing_body
                 self.send_response(served.listing_status)

@@ -6,6 +6,7 @@
 # Functions:
 #   dump_init TAG          check LRCLIB_DATA and the settings, and set the compose, plyrix, stop
 #                          and start commands (plyrix_cmd, stop_cmd, start_cmd, start_shown)
+#                          and the curl_ua array every curl call carries, `-A plyrix/VERSION`
 #   dump_fail MSG [CODE]   print "TAG: MSG" on stderr and exit CODE (default 1)
 #   dump_build_lrclib      build LRCLIB's image, unless LRCLIB_START is set or LRCLIB_CONTAINER=1
 #   dump_download NAME     download DIR/dl/NAME, resuming, and check it; sets gz
@@ -30,6 +31,7 @@ dump_fail() {
 
 dump_init() {
   dump_tag=$1
+  local out ua_word ua_version ua_extra
   [ -n "${LRCLIB_DATA:-}" ] || dump_fail "set LRCLIB_DATA to LRCLIB's data directory" 2
   [ -d "$LRCLIB_DATA" ] || dump_fail "LRCLIB_DATA is not a folder" 2
   [ -w "$LRCLIB_DATA" ] || dump_fail "LRCLIB_DATA can't be written by this user" 2
@@ -103,6 +105,18 @@ dump_init() {
         dump_fail "docker compose can't read $repo/compose.yaml; fix that, or set LRCLIB_STOP and LRCLIB_START" 2
     fi
   fi
+
+  # Every curl call names plyrix and its version, as plyrix.dumps does, so LRCLIB's host sees one
+  # name for both. The version is read from plyrix and must look like one, so a garbled answer can
+  # never reach a header; then the agent is a bare plyrix.
+  curl_ua=(-A plyrix)
+  if out=$("${plyrix_cmd[@]}" --version 2>/dev/null </dev/null); then
+    read -r ua_word ua_version ua_extra <<<"$out" || true
+    if [ "${ua_word:-}" = plyrix ] && [ -z "${ua_extra:-}" ] &&
+      [[ ${ua_version:-} =~ ^[0-9]+\.[0-9]+\.[0-9]+[A-Za-z0-9.+-]*$ ]]; then
+      curl_ua=(-A "plyrix/$ua_version")
+    fi
+  fi
 }
 
 # Build LRCLIB's image now, from its pinned commit on GitHub, so that starting it after the swap
@@ -123,7 +137,7 @@ _dump_size_of() {
 # Anything but a positive whole number, such as 0 or "123, 123", prints nothing: no size is known.
 _dump_remote_size() {
   local n
-  n=$(curl -sIL --max-time 60 "$url" 2>/dev/null | tr -d '\r' |
+  n=$(curl -sIL --max-time 60 "${curl_ua[@]}" "$url" 2>/dev/null | tr -d '\r' |
     awk '/^HTTP\// { code = $2; n = "" } tolower($1) == "content-length:" { n = $2 }
       END { if (code == "" || code == 200) print n }') || true
   if [[ $n =~ ^[0-9]{1,18}$ ]] && ((10#$n > 0)); then echo "$((10#$n))"; fi
@@ -133,7 +147,7 @@ _dump_remote_size() {
 # some proxies honour only a bounded one: 206 means the server can resume. --max-filesize stops
 # the body, and curl still prints the status.
 _dump_range_probe() {
-  curl -sL -o /dev/null --max-time 60 --max-filesize 65536 -r "$1-" -w '%{http_code}' "$url" \
+  curl -sL "${curl_ua[@]}" -o /dev/null --max-time 60 --max-filesize 65536 -r "$1-" -w '%{http_code}' "$url" \
     2>/dev/null || true
 }
 
@@ -173,7 +187,7 @@ dump_download() {
   while [ -z "$length" ] || [ "$have" -lt "$length" ]; do
     attempts=$((attempts + 1))
     rc=0
-    code=$(curl -fL -C - --connect-timeout 30 --speed-limit 1024 --speed-time 120 \
+    code=$(curl -fL "${curl_ua[@]}" -C - --connect-timeout 30 --speed-limit 1024 --speed-time 120 \
       -w '%{http_code}' -o "$part" "$url") || rc=$?
     now=$(_dump_size_of "$part")
     if [ "$rc" -eq 0 ]; then
@@ -262,7 +276,7 @@ _dump_ready_search() {
   echo "$dump_tag: waiting for LRCLIB to build its search index, which can take hours"
   started=$SECONDS
   while :; do
-    answer=$(curl -s --max-time 60 -w '\n%{http_code}' "$probe" 2>/dev/null) || answer=
+    answer=$(curl -s "${curl_ua[@]}" --max-time 60 -w '\n%{http_code}' "$probe" 2>/dev/null) || answer=
     code=${answer##*$'\n'}
     body=${answer%$'\n'*}
     if [ "$code" = 200 ] && [ "${body:0:1}" = "[" ]; then
@@ -284,7 +298,7 @@ dump_wait_get() {
   probe="$(_dump_api)/get/$1"
   started=$SECONDS
   while :; do
-    answer=$(curl -s --max-time 60 -w '\n%{http_code}' "$probe" 2>/dev/null) || answer=
+    answer=$(curl -s "${curl_ua[@]}" --max-time 60 -w '\n%{http_code}' "$probe" 2>/dev/null) || answer=
     code=${answer##*$'\n'}
     body=${answer%$'\n'*}
     if [ "$code" = 200 ] && [ "${body:0:1}" = "{" ]; then

@@ -29,6 +29,7 @@ from lrclib_fixture import (  # noqa: F401
     lyric_pages,
     make_db,
 )
+from plyrix import __version__
 from plyrix.state import db, lrclib_db
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -817,3 +818,20 @@ def test_a_bad_state_wait_exits_2(update: Update) -> None:
 
     assert proc.returncode == 2
     assert "LRCLIB_STATE_WAIT" in proc.stderr
+
+
+def test_the_update_sends_plyrixs_user_agent_on_every_curl_call(update: Update) -> None:
+    log = update.tmp / "curl.log"
+    curl = shutil.which("curl")
+    update.fake("curl", f'printf "%s\\n" "$*" >>"{log}"\nexec "{curl}" "$@"')
+
+    proc = update.run()
+
+    assert proc.returncode == 0, proc.stderr
+    calls = log.read_text(encoding="utf-8").splitlines()
+    # The HEAD, the download and the polls of /api/get and /api/search all went through curl.
+    assert any(call.startswith("-sIL") for call in calls)
+    assert any(f"{NEW}.part" in call for call in calls)
+    assert any("/api/get/" in call for call in calls)
+    assert any("/api/search" in call for call in calls)
+    assert all(f" -A plyrix/{__version__} " in f" {call} " for call in calls)

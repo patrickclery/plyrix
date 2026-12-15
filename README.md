@@ -386,10 +386,11 @@ These are the script's own, read from its environment. The setup script reads th
 |---|---|---|
 | `LRCLIB_DATA` | LRCLIB's data folder | required |
 | `PLYRIX` | The plyrix command, configured as for a run | `plyrix` |
-| `LRCLIB_DUMP_LISTING` | The dump listing | the one LRCLIB's db-dumps page reads |
-| `LRCLIB_DUMP_BASE` | Where dumps are fetched from | `https://db-dumps.lrclib.net` |
+| `LRCLIB_DUMP_LISTING` | The dump listing; empty means the default | the one LRCLIB's db-dumps page reads |
+| `LRCLIB_DUMP_BASE` | Where dumps are fetched from; empty means the default | `https://db-dumps.lrclib.net` |
 | `LRCLIB_STOP` | The command that stops LRCLIB | `docker compose stop lrclib` |
 | `LRCLIB_START` | The command that starts LRCLIB | `docker compose up -d --no-build lrclib` |
+| `LRCLIB_CONTAINER` | `1` when the script runs in a container that compose starts before LRCLIB: no docker command runs, LRCLIB is never asked anything, and `lrclib-setup.sh` exits 0 at once when a database is in place | `0` |
 | `LRCLIB_URL` | LRCLIB's API, for the readiness waits | `http://127.0.0.1:3300/api` |
 | `LRCLIB_PORT` | The loopback port LRCLIB is published on | `3300` |
 | `LRCLIB_USER` | `uid:gid` LRCLIB runs as, passed to compose | `1000:1000` |

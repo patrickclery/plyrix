@@ -30,6 +30,7 @@ from lrclib_fixture import (  # noqa: F401
     listing,
     make_db,
 )
+from plyrix import __version__
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "lrclib-setup.sh"
@@ -37,6 +38,9 @@ NAME = "lrclib-db-dump-20261030T182259Z.sqlite3.gz"
 OLD_DB = b"the old database, which a failed run must leave alone"
 REAL_CURL = shutil.which("curl")
 REAL_GZIP = shutil.which("gzip")
+# A fake PLYRIX answers --version, wherever it comes among its arguments, without a log line, so
+# the event lists the tests assert on hold only what the script was asked to do.
+ANSWER_VERSION = f'case " $* " in *" --version "*) echo "plyrix {__version__}"; exit 0 ;; esac\n'
 
 pytestmark = pytest.mark.skipif(REAL_CURL is None, reason="curl is not on PATH")
 
@@ -128,7 +132,9 @@ class Setup:
         self.log = tmp_path / "events.log"
         self.curl_log = tmp_path / "curl.log"
         self.doctor = self.fake(
-            "doctor", 'printf "doctor %s\\n" "$*" >>"$EVENTS"\nexit "${DOCTOR_EXIT:-0}"'
+            "doctor",
+            'printf "doctor %s\\n" "$*" >>"$EVENTS"\nexit "${DOCTOR_EXIT:-0}"',
+            plyrix=True,
         )
         db = self.data / "db.sqlite3"
         # Setup unpacks to db.sqlite3.staged since it moved onto the shared swap (06-04), so the
@@ -157,9 +163,11 @@ class Setup:
             "LRCLIB_RETRY_SECONDS": "0",
         }
 
-    def fake(self, name: str, body: str) -> Path:
+    def fake(self, name: str, body: str, *, plyrix: bool = False) -> Path:
+        """Write an executable fake; with plyrix, it first answers --version as plyrix does."""
         path = self.bin / name
-        path.write_text(f"#!/usr/bin/env bash\n{body}\n", encoding="utf-8")
+        head = ANSWER_VERSION if plyrix else ""
+        path.write_text(f"#!/usr/bin/env bash\n{head}{body}\n", encoding="utf-8")
         path.chmod(0o755)
         return path
 
@@ -1154,6 +1162,7 @@ def test_setup_recovers_a_swap_a_crash_left_before_downloading(setup: Setup) -> 
         "doctor-look",
         f'[ "$1" != doctor ] || cp "{setup.data}/db.sqlite3" "{seen}"\n'
         'printf "doctor %s\\n" "$*" >>"$EVENTS"',
+        plyrix=True,
     )
 
     proc = setup.run(NAME, PLYRIX=str(doctor), DOCKER_FAIL_ON="none")
@@ -1191,6 +1200,7 @@ def doctor_short_of_space(setup: Setup) -> Path:
     return setup.fake(
         "doctor-short",
         'printf "doctor %s\\n" "$*" >>"$EVENTS"\n[ "$1" != doctor ] || exit 1',
+        plyrix=True,
     )
 
 
@@ -1312,6 +1322,7 @@ def newest_plyrix(setup: Setup) -> Path:
         f'if [ "$1" = lrclib-newest ]; then exec "{REAL_PLYRIX}" "$@"; fi\n'
         'printf "doctor %s\\n" "$*" >>"$EVENTS"\n'
         'exit "${DOCTOR_EXIT:-0}"',
+        plyrix=True,
     )
 
 
@@ -1358,7 +1369,7 @@ def test_with_no_argument_setup_loads_the_newest_dump(
 
 
 def test_a_line_from_lrclib_newest_that_doesnt_parse_changes_nothing(setup: Setup) -> None:
-    fake = setup.fake("plyrix-bad", 'echo "newest x 1 2 3"')
+    fake = setup.fake("plyrix-bad", 'echo "newest x 1 2 3"', plyrix=True)
     before = every_file(setup.data)
 
     proc = setup.run(PLYRIX=str(fake))
@@ -1391,7 +1402,9 @@ def test_no_dump_found_exits_1_and_changes_nothing(
 
 
 def test_empty_dump_variables_mean_lrclibs_own_host(setup: Setup) -> None:
-    fake = setup.fake("plyrix-asks", 'printf "lrclib-newest %s\\n" "$*" >>"$EVENTS"\nexit 1')
+    fake = setup.fake(
+        "plyrix-asks", 'printf "lrclib-newest %s\\n" "$*" >>"$EVENTS"\nexit 1', plyrix=True
+    )
     before = every_file(setup.data)
 
     proc = setup.run(PLYRIX=str(fake), LRCLIB_DUMP_LISTING="", LRCLIB_DUMP_BASE="")
@@ -1516,3 +1529,66 @@ def test_container_mode_still_exits_75_when_the_lock_is_held(setup: Setup) -> No
     assert "another update of LRCLIB_DATA is running" in proc.stderr
     assert setup.events() == []
     assert setup.old_install() == before
+
+
+# The User-Agent on every curl call
+
+
+AGENT = f"-A plyrix/{__version__}"
+
+
+def test_every_curl_call_sends_plyrixs_user_agent(
+    setup: Setup, stub_lrclib: StubLrclib, fault_server: tuple[FaultServer, str]
+) -> None:
+    _, url = fault_server
+    (setup.data / "dl").mkdir()
+    setup.part().write_bytes(setup.gz_bytes[: len(setup.gz_bytes) // 2])
+    # A refused resume, so the range probe runs, and an index that takes a few polls.
+    fault_server[0].plan = [("whole",)]
+    stub_lrclib.preflight_search_queue = [(500, {}), (500, {})]
+
+    proc = setup.run(NAME, LRCLIB_DUMP_BASE=url)
+
+    assert proc.returncode == 0, proc.stderr
+    calls = setup.curl_log.read_text(encoding="utf-8").splitlines()
+    assert all(f" {AGENT} " in f" {call} " for call in calls)
+    kinds = {
+        "HEAD": [call for call in calls if call.startswith("-sIL")],
+        "probe": [call for call in calls if " -o /dev/null " in f" {call} "],
+        "download": [call for call in calls if f"{NAME}.part" in call],
+        "poll": [call for call in calls if "/search?" in call],
+    }
+    assert all(kinds.values()), kinds
+    assert len(calls) == sum(len(group) for group in kinds.values())
+
+
+def test_the_dump_host_sees_plyrixs_user_agent_on_every_request(
+    setup: Setup,
+    dump_server: DumpServer,  # noqa: F811
+) -> None:
+    offer_newest(setup, dump_server)
+
+    proc = setup.run(**newest_env(setup, dump_server))
+
+    assert proc.returncode == 0, proc.stderr
+    methods = [method for method, _, _ in dump_server.requests]
+    assert methods == ["GET", "GET", "HEAD", "GET"]
+    assert dump_server.agents == [f"plyrix/{__version__}"] * 4
+
+
+@pytest.mark.parametrize(
+    "answer", ["garbage", "plyrix 1.2", "plyrix 1.2.3 extra", "plyrix \x01.2.3"]
+)
+def test_an_unreadable_version_falls_back_to_a_bare_plyrix_agent(setup: Setup, answer: str) -> None:
+    fake = setup.fake(
+        "plyrix-garbled",
+        f'case " $* " in *" --version "*) printf "%s\\n" \'{answer}\'; exit 0 ;; esac\n'
+        'printf "doctor %s\\n" "$*" >>"$EVENTS"',
+    )
+
+    proc = setup.run(NAME, PLYRIX=str(fake))
+
+    assert proc.returncode == 0, proc.stderr
+    calls = setup.curl_log.read_text(encoding="utf-8").splitlines()
+    assert calls and all(re.search(r"-A plyrix( |$)", call) for call in calls)
+    assert not any("plyrix/" in call.replace(str(setup.tmp), "") for call in calls)
