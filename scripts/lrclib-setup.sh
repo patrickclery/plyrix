@@ -24,7 +24,9 @@
 #   4. Check the download with `gzip -t`, then rename it to DIR/dl/NAME. The dump has no published
 #      checksum, so the gzip CRC is the only integrity check there is.
 #   5. Decompress to DIR/db.sqlite3.staged while a running LRCLIB keeps serving the old database,
-#      and check the SQLite header.
+#      and check the SQLite header. In a container, where no LRCLIB answers before the record,
+#      also run `$PLYRIX lrclib-verify DIR/db.sqlite3.staged --name NAME`, as lrclib-update.sh
+#      does, and stop with nothing changed when it refuses the file or fails.
 #   6. The swap lrclib-update.sh uses, journaled in DIR/.plyrix-update.journal: stop LRCLIB, rename
 #      the old database, its WAL and SHM and its search index to db.sqlite3.previous*, rename the
 #      staged file to db.sqlite3, and start LRCLIB. With the default start, LRCLIB's image is built
@@ -55,6 +57,8 @@
 #
 # Environment:
 #   LRCLIB_CONTAINER      1 to run as that one-shot, 0 for a host (default: 0)
+#   LRCLIB_QUICK_CHECK    in a container, 1 has lrclib-verify run SQLite's quick_check, which
+#                         reads every page, 0 skips it (default: 1)
 #   LRCLIB_DATA           LRCLIB's data directory (required); compose mounts it at /data
 #   PLYRIX                the plyrix command (default: plyrix), split into words. In a container:
 #                         PLYRIX="docker compose -f CHECKOUT/compose.yaml run --rm --no-deps plyrix"
@@ -102,6 +106,8 @@ fi
 # 1. the dump name, LRCLIB_DATA, the settings and compose, then the lock lrclib-update.sh takes
 # too, and the recovery of a swap a crash left part way
 dump_init lrclib-setup
+quick_check=${LRCLIB_QUICK_CHECK:-1}
+[[ $quick_check =~ ^[01]$ ]] || dump_fail "LRCLIB_QUICK_CHECK must be 0 or 1" 2
 dump_lock
 dump_what="the load of"
 dump_retry_hint="running lrclib-setup.sh again tries it again"
@@ -175,6 +181,23 @@ else
 
   # 5. decompress beside the old database, which stays in service
   dump_unpack "$gz" "$db.staged"
+
+  # In a container the dump is recorded live before LRCLIB has ever opened it, so plyrix first
+  # checks, read-only, that the pinned LRCLIB can serve it, as lrclib-update.sh does. A refusal
+  # or a failure stops here, and the exit trap removes the staged file.
+  if [ "$container" -eq 1 ]; then
+    verify_args=("$db.staged" --name "$name")
+    [ "$quick_check" -eq 1 ] || verify_args+=(--no-quick-check)
+    rc=0
+    verified=$("${plyrix_cmd[@]}" lrclib-verify "${verify_args[@]}") || rc=$?
+    if [ "$rc" -eq 1 ] && [ "$verified" = refused ]; then
+      dump_fail "the pinned LRCLIB can't serve $name, so it wasn't loaded and nothing was changed; its download is kept in dl/ in LRCLIB_DATA"
+    fi
+    if [ "$rc" -ne 0 ] || ! [[ $verified =~ ^ok\ [0-9]+$ ]]; then
+      [ "$rc" -ne 0 ] || rc=1
+      dump_fail "plyrix lrclib-verify failed, so $name wasn't loaded and nothing was changed" "$rc"
+    fi
+  fi
 
   # 6 and 7. the journaled swap, which waits for the search index and rolls back to an old
   # database on any failure. A first install has no old database, so it keeps the new one in

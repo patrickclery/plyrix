@@ -1339,13 +1339,19 @@ def test_a_plyrix_that_cant_record_gets_todays_dump_id_line(setup: Setup) -> Non
 
 
 REAL_PLYRIX = Path(sys.executable).parent / "plyrix"
+# A fake PLYRIX sends lrclib-verify, which a container's setup runs before its swap, to the real
+# plyrix, logging the call first.
+VERIFY_ROUTE = (
+    'if [ "$1" = lrclib-verify ]; then printf "verify %s\\n" "$*" >>"$EVENTS"; '
+    f'exec "{REAL_PLYRIX}" "$@"; fi\n'
+)
 
 
 def newest_plyrix(setup: Setup) -> Path:
     """Return a PLYRIX that runs the real lrclib-newest and logs every other call as doctor does."""
     return setup.fake(
         "plyrix-newest",
-        f'if [ "$1" = lrclib-newest ]; then exec "{REAL_PLYRIX}" "$@"; fi\n'
+        f'if [ "$1" = lrclib-newest ]; then exec "{REAL_PLYRIX}" "$@"; fi\n{VERIFY_ROUTE}'
         'printf "doctor %s\\n" "$*" >>"$EVENTS"\n'
         'exit "${DOCTOR_EXIT:-0}"',
         plyrix=True,
@@ -1448,10 +1454,21 @@ def test_empty_dump_variables_mean_lrclibs_own_host(setup: Setup) -> None:
 
 
 def container_env(setup: Setup) -> dict[str, str]:
-    """Return the env of a setup container: no stop or start command, and a docker that logs."""
+    """Return the env of a setup container: no stop or start command, and a docker that logs.
+
+    plyrix's settings are set as compose sets them, for the real lrclib-verify.
+    """
     setup.fake("docker", 'printf "docker %s\\n" "$*" >>"$EVENTS"')
     env = {k: v for k, v in setup.env.items() if k not in ("LRCLIB_STOP", "LRCLIB_START")}
-    return {**env, "LRCLIB_CONTAINER": "1"}
+    (setup.tmp / "lib").mkdir(exist_ok=True)
+    return {
+        **env,
+        "LRCLIB_CONTAINER": "1",
+        "PLYRIX_MUSIC_ROOT": str(setup.tmp / "lib"),
+        "PLYRIX_LRCLIB_URL": env["LRCLIB_URL"],
+        "XDG_CONFIG_HOME": str(setup.tmp / "xdg-config"),
+        "XDG_STATE_HOME": str(setup.tmp / "xdg-state"),
+    }
 
 
 def run_container(setup: Setup, *args: str, **extra: str) -> "subprocess.CompletedProcess[str]":
@@ -1477,6 +1494,7 @@ def test_container_mode_runs_no_docker_and_never_asks_lrclib(
     assert proc.returncode == 0, proc.stderr
     assert (setup.data / "db.sqlite3").read_bytes() == setup.db_bytes
     assert not any(line.startswith("docker") for line in setup.events())
+    assert f"verify lrclib-verify {setup.data}/db.sqlite3.staged --name {NAME}" in setup.events()
     assert stub_lrclib.requests == [] and stub_lrclib.probes == []
     lines = proc.stdout.splitlines()
     assert any(f"{NAME} is loaded" in line and "builds its search index" in line for line in lines)
@@ -1501,6 +1519,23 @@ def test_container_mode_with_a_database_in_place_skips_before_any_request(
     assert setup.events() == []
     assert not setup.curl_log.exists()
     assert dump_server.requests == []
+
+
+def test_container_mode_refuses_a_dump_lrclib_cant_serve_before_any_swap(setup: Setup) -> None:
+    # The served dump is SQLite, but not LRCLIB's tables, so it passes the header check alone.
+    # With no LRCLIB to ask, only lrclib-verify stands between it and a live record.
+    first_install(setup)
+    plyrix = setup.fake("plyrix-verify", VERIFY_ROUTE + 'printf "doctor %s\\n" "$*" >>"$EVENTS"')
+
+    proc = run_container(setup, NAME, PLYRIX=str(plyrix))
+
+    assert proc.returncode == 1
+    assert f"the pinned LRCLIB can't serve {NAME}, so it wasn't loaded" in proc.stderr
+    assert not (setup.data / "db.sqlite3").exists()
+    assert not (setup.data / "db.sqlite3.staged").exists()
+    assert not (setup.data / ".plyrix-update.journal").exists()
+    assert (setup.data / "dl" / NAME).read_bytes() == setup.gz_bytes
+    assert not any("lrclib-record" in line for line in setup.events())
 
 
 def files_and_bytes(folder: Path) -> dict[str, bytes | None]:
