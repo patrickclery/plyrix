@@ -21,22 +21,25 @@ from plyrix.mounts import MOUNTINFO as MOUNTINFO
 from plyrix.mounts import mount_of as mount_of
 from plyrix.mounts import read_mountinfo as read_mountinfo
 
-# Measured on one install on 2026-11-11: a first load peaked at 319.8 GB apparent, with the
-# 49.3 GB download kept until LRCLIB was ready and its search index built, rounded up here. On
-# ZFS with lz4 the same peak took 129.6 GB on disk. DOWNLOAD_BYTES caps what a download already
-# in dl counts for.
-DOWNLOAD_BYTES = 49 * 10**9
-FIRST_LOAD_BYTES = 320 * 10**9
+# Measured on one install on 2026-12-15, with the dump of 2026-12-12 (04-DISK-MEASURE.md): a first
+# load peaked at 489.6 GB apparent, with the 78.8 GB download kept until LRCLIB was ready and its
+# search index built, rounded up to the next 10 GB here. On ZFS with lz4 the same peak took
+# 210.5 GB on disk. DOWNLOAD_BYTES is that download rounded down to a whole GB, and caps what a
+# download already in dl counts for.
+DOWNLOAD_BYTES = 78 * 10**9
+FIRST_LOAD_BYTES = 490 * 10**9
 FIRST_LOAD = (
-    "about 320 GB (the peak measured on one install in 2026-11, with the download kept until "
-    "LRCLIB is ready; a compressing filesystem such as ZFS with lz4 used 129.6 GB)"
+    "about 490 GB (the peak measured on one install on 2026-12-15, with the download kept until "
+    "LRCLIB is ready; a compressing filesystem such as ZFS with lz4 used 210.5 GB)"
 )
-# Room for the search index LRCLIB builds after an update. Arithmetic, over the 1.4 GB index
-# measured on one install, not a measurement of this one.
-INDEX_ALLOWANCE_BYTES = 2 * 10**9
+# Room for the search index LRCLIB builds after an update. That load peaked 438,007,653 bytes
+# above the exact need with a 2 GB allowance (the download, the decompressed database and 2 GB):
+# the index took 2.4 GB while it was built, against 1.5 GB once finished. The gap rounded up to a
+# whole GB raises the allowance to 3 GB, which covers that peak.
+INDEX_ALLOWANCE_BYTES = 3 * 10**9
 UPDATE_NEED = (
-    "the download left, plus the decompressed database from its header, plus 2 GB for the "
-    "search index (measured at 1.4 GB on one install)"
+    "the download left, plus the decompressed database from its header, plus 3 GB for the "
+    "search index (2.4 GB while it was built on one install, measured 2026-12-15)"
 )
 # The setup script takes the same names, so a name can't reach outside dl.
 DUMP_NAME = re.compile(r"lrclib-db-dump-[0-9]{8}T[0-9]{6}Z\.sqlite3\.gz")

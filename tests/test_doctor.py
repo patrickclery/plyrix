@@ -169,18 +169,20 @@ DUMP = "lrclib-db-dump-20261030T182259Z.sqlite3.gz"
 
 
 def test_first_load_bytes_is_the_measured_peak_rounded_up() -> None:
-    # 319.8 GB apparent at the peak of one measured first load, rounded up.
-    assert FIRST_LOAD_BYTES == 320 * GB
+    # 489.6 GB apparent at the peak of one measured first load, rounded up to the next 10 GB.
+    assert FIRST_LOAD_BYTES == 490 * GB
+    assert DOWNLOAD_BYTES == 78 * GB
 
 
 def test_enough_space_passes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _free(monkeypatch, FIRST_LOAD_BYTES)
     check = doctor.space_check(tmp_path)
     assert (check.level, check.exit_code) == (Level.OK, 0)
-    assert "about 320 GB" in check.message
+    assert "about 490 GB" in check.message
     assert "measured" in check.message
+    assert "2026-12-15" in check.message
     assert "arithmetic" not in check.message
-    assert "129.6 GB" in check.message
+    assert "210.5 GB" in check.message
 
 
 def test_space_one_byte_short_of_the_first_load_fails(
@@ -193,7 +195,7 @@ def test_space_one_byte_short_of_the_first_load_fails(
     )
     check = doctor.space_check(tmp_path)
     assert (check.level, check.exit_code) == (Level.FAIL, 1)
-    assert "about 320 GB" in check.message
+    assert "about 490 GB" in check.message
 
 
 @pytest.mark.parametrize(
@@ -208,7 +210,7 @@ def test_a_dump_already_downloaded_counts_against_the_need(
 ) -> None:
     (tmp_path / "dl").mkdir()
     with (tmp_path / "dl" / name).open("wb") as dump:
-        dump.truncate(49 * GB)
+        dump.truncate(DOWNLOAD_BYTES)
     _free(monkeypatch, FIRST_LOAD_BYTES - DOWNLOAD_BYTES)
     check = doctor.space_check(tmp_path, DUMP)
     assert (check.level, check.exit_code) == (Level.OK, 0)
@@ -222,7 +224,7 @@ def test_only_the_dump_about_to_be_loaded_counts(
     # An older dump kept in dl doesn't make room for the new one.
     (tmp_path / "dl").mkdir()
     with (tmp_path / "dl" / DUMP).open("wb") as old:
-        old.truncate(49 * GB)
+        old.truncate(DOWNLOAD_BYTES)
     _free(monkeypatch, FIRST_LOAD_BYTES - DOWNLOAD_BYTES)
     check = doctor.space_check(tmp_path, dump)
     assert (check.level, check.exit_code) == (Level.FAIL, 1)
@@ -234,7 +236,7 @@ def test_a_download_counts_for_no_more_than_the_dump_size(
 ) -> None:
     (tmp_path / "dl").mkdir()
     with (tmp_path / "dl" / f"{DUMP}.part").open("wb") as part:
-        part.truncate(60 * GB)
+        part.truncate(DOWNLOAD_BYTES + 11 * GB)
     _free(monkeypatch, FIRST_LOAD_BYTES - DOWNLOAD_BYTES - 1)
     assert doctor.space_check(tmp_path, DUMP).level is Level.FAIL
 
@@ -244,7 +246,7 @@ def test_a_file_that_isnt_a_dump_doesnt_count(
 ) -> None:
     (tmp_path / "dl").mkdir()
     with (tmp_path / "dl" / "other.gz").open("wb") as other:
-        other.truncate(49 * GB)
+        other.truncate(DOWNLOAD_BYTES)
     _free(monkeypatch, FIRST_LOAD_BYTES - DOWNLOAD_BYTES)
     assert doctor.space_check(tmp_path).level is Level.FAIL
 
@@ -365,7 +367,7 @@ def test_data_dir_checks_writability_filesystem_and_space(
     checks = doctor.lrclib_data_checks(tmp_path, text)
     assert [c.level for c in checks] == [Level.OK, Level.OK, Level.OK]
     assert "zfs" in checks[1].message
-    assert "about 320 GB" in checks[2].message
+    assert "about 490 GB" in checks[2].message
 
 
 def test_data_dir_that_cant_be_written_from_here_only_warns(
@@ -604,7 +606,7 @@ def test_lrclib_data_needs_no_settings(run_cli: RunCli, tmp_path: Path) -> None:
     proc = run_cli(["doctor", "--lrclib-data", tmp_path])
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert set(levels(proc.stdout)) == {"lrclib_data"}
-    assert b"about 320 GB" in proc.stdout
+    assert b"about 490 GB" in proc.stdout
     assert b"measured" in proc.stdout
 
 
@@ -637,7 +639,7 @@ def test_lrclib_data_short_of_space_exits_1(tmp_path: Path) -> None:
     proc = patched_doctor(tmp_path, FIRST_LOAD_BYTES - 1, "--lrclib-data", tmp_path)
     assert proc.returncode == 1, proc.stdout + proc.stderr
     assert levels(proc.stdout)["lrclib_data"][-1] == "problem"
-    assert b"about 320 GB" in proc.stdout
+    assert b"about 490 GB" in proc.stdout
 
 
 def test_lrclib_data_with_room_exits_0(tmp_path: Path) -> None:
@@ -648,7 +650,7 @@ def test_lrclib_data_with_room_exits_0(tmp_path: Path) -> None:
 def test_lrclib_data_counts_the_named_dump(tmp_path: Path) -> None:
     (tmp_path / "dl").mkdir()
     with (tmp_path / "dl" / DUMP).open("wb") as dump:
-        dump.truncate(49 * GB)
+        dump.truncate(DOWNLOAD_BYTES)
     free = FIRST_LOAD_BYTES - DOWNLOAD_BYTES
     proc = patched_doctor(tmp_path, free, "--lrclib-data", tmp_path, "--dump", DUMP)
     assert proc.returncode == 0, proc.stdout + proc.stderr
@@ -796,9 +798,9 @@ def test_an_update_needs_exactly_the_download_the_database_and_the_index(
     assert (fits.level, fits.exit_code) == (Level.OK, 0)
     assert (short.level, short.exit_code) == (Level.FAIL, 1)
     for message in (fits.message, short.message):
-        assert "free; this update needs 320.0 GB" in message
+        assert "free; this update needs 321.0 GB" in message
         assert "download left" in message and "decompressed database" in message
-        assert "2 GB for the search index" in message and "1.4 GB" in message
+        assert "3 GB for the search index" in message and "2.4 GB" in message
         assert str(tmp_path) not in message
 
 
@@ -828,8 +830,29 @@ def test_a_download_counts_for_no_more_than_the_listed_size(
     assert doctor.space_check(tmp_path, DUMP, 3 * GB, UNPACKED).level is Level.FAIL
 
 
-def test_the_index_allowance_is_2_gb() -> None:
-    assert doctor.INDEX_ALLOWANCE_BYTES == 2 * GB
+def test_the_index_allowance_is_3_gb() -> None:
+    assert doctor.INDEX_ALLOWANCE_BYTES == 3 * GB
+
+
+# The load measured 2026-12-15 (04-DISK-MEASURE.md): the dump of 2026-12-12, its listed size, the
+# decompressed size its header gives, and the apparent peak of the load.
+MEASURED_SIZE = 78_786_926_764
+MEASURED_UNPACKED = 408_422_662_144
+MEASURED_PEAK = 489_647_596_561
+
+
+def test_the_exact_need_never_falls_below_the_measured_peak(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    need = MEASURED_SIZE + MEASURED_UNPACKED + doctor.INDEX_ALLOWANCE_BYTES
+    assert need >= MEASURED_PEAK
+    assert doctor.INDEX_ALLOWANCE_BYTES % GB == 0
+    # Room that fell short of the peak is refused, so doctor never passes a load that did not fit.
+    _free(monkeypatch, MEASURED_PEAK - 1)
+    short = doctor.space_check(tmp_path, DUMP, MEASURED_SIZE, MEASURED_UNPACKED)
+    assert (short.level, short.exit_code) == (Level.FAIL, 1)
+    _free(monkeypatch, need)
+    assert doctor.space_check(tmp_path, DUMP, MEASURED_SIZE, MEASURED_UNPACKED).level is Level.OK
 
 
 def test_doctor_takes_the_update_sizes(run_cli: RunCli, tmp_path: Path) -> None:

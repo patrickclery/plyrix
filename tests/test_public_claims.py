@@ -6,6 +6,7 @@ external-repo checks share one rule set (D-03 to D-06, PUB-03).
 
 import importlib
 import importlib.util
+import math
 import re
 import subprocess
 import sys
@@ -128,13 +129,47 @@ def test_the_behaviour_constants_state_what_the_code_does() -> None:
     import plyrix.dumps
 
     assert plyrix.dumps.PROBE_BYTES == 64 * 1024
-    assert plyrix.doctor.INDEX_ALLOWANCE_BYTES == 2 * 10**9
+    assert plyrix.doctor.INDEX_ALLOWANCE_BYTES == 3 * 10**9
+
+
+def measured_gb(label: str) -> float:
+    """Read one measured figure, in GB, from the ALLOWED entry sourced to 04-DISK-MEASURE.md."""
+    found = [
+        float(value.split()[0])
+        for value, source in checker.ALLOWED.items()
+        if "04-DISK-MEASURE.md" in source and source.endswith(f", {label}") and value.endswith("GB")
+    ]
+    assert len(found) == 1, label
+    return found[0]
 
 
 def test_doctors_first_load_is_the_measured_peak_rounded_up() -> None:
     import plyrix.doctor
 
-    assert plyrix.doctor.FIRST_LOAD_BYTES == 320 * 10**9
+    peak = measured_gb("first-load peak, apparent")
+    assert plyrix.doctor.FIRST_LOAD_BYTES == math.ceil(peak / 10) * 10 * 10**9
+    assert plyrix.doctor.FIRST_LOAD_BYTES % (10 * 10**9) == 0
+    assert plyrix.doctor.FIRST_LOAD_BYTES >= peak * 10**9
+
+
+def test_doctors_download_cap_is_the_measured_download_rounded_down() -> None:
+    import plyrix.doctor
+
+    assert plyrix.doctor.DOWNLOAD_BYTES == math.floor(measured_gb("download")) * 10**9
+
+
+def test_every_doctor_constant_in_the_allow_list_is_its_value() -> None:
+    import plyrix.doctor
+
+    stated = {
+        "plyrix.doctor.FIRST_LOAD_BYTES": plyrix.doctor.FIRST_LOAD_BYTES,
+        "plyrix.doctor.DOWNLOAD_BYTES": plyrix.doctor.DOWNLOAD_BYTES,
+        "plyrix.doctor.INDEX_ALLOWANCE_BYTES": plyrix.doctor.INDEX_ALLOWANCE_BYTES,
+    }
+    for value, source in checker.ALLOWED.items():
+        name = source.removeprefix("behaviour constant: ").split(",")[0]
+        if source.startswith("behaviour constant: ") and name in stated:
+            assert float(value.split()[0]) * 10**9 == stated[name], value
 
 
 @pytest.mark.parametrize(
