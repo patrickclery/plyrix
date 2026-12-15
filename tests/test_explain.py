@@ -65,7 +65,7 @@ def test_explain_prints_the_tags_and_the_lookup_a_run_makes(
     assert "tag album Fixture Album" in lines
     assert any(line.startswith("search artist ") for line in lines)
     assert any(line.startswith("step 1 get found ") for line in lines)
-    assert "verdict synced 7" in lines
+    assert "verdict synced 7 fallback no" in lines
 
 
 def test_explain_asks_lrclib_what_a_run_asks(
@@ -459,4 +459,63 @@ def test_explain_weighs_candidates_and_verdict_with_one_rejected_set(
     assert [line.split()[1] for line in candidates] == ["7", "8"]
     assert candidates[0].endswith(" user_rejected")
     assert candidates[1].endswith(" accepted timing ok")
-    assert "verdict synced 8" in explained.lines
+    assert "verdict synced 8 fallback no" in explained.lines
+
+
+REMASTER = {**RECORD, "trackName": "Fixture Title (Remastered 2011)"}
+
+
+def test_explain_says_a_remaster_match_is_a_fallback(
+    tmp_path: Path, stub_lrclib: StubLrclib, run_cli: RunCli
+) -> None:
+    lib = tmp_path / "lib"
+    track = copy_track(lib)
+    stub_lrclib.body = REMASTER
+
+    before = run_cli(["explain", track], env=explain_env(lib, stub_lrclib))
+    run_first(run_cli, stub_lrclib, lib)
+    after = run_cli(["explain", track], env=explain_env(lib, stub_lrclib))
+
+    assert before.returncode == 0, before.stderr
+    assert "verdict synced 7 fallback yes" in before.stdout.decode().splitlines()
+    assert after.returncode == 0, after.stderr
+    lines = after.stdout.decode().splitlines()
+    assert "verdict synced 7 fallback yes" in lines
+    assert any(
+        line.startswith("ledger outcome synced ") and line.endswith(" title_fallback yes")
+        for line in lines
+    )
+
+
+def test_explain_says_an_exact_match_is_not_a_fallback(
+    tmp_path: Path, stub_lrclib: StubLrclib, run_cli: RunCli
+) -> None:
+    lib = tmp_path / "lib"
+    track = copy_track(lib)
+    run_first(run_cli, stub_lrclib, lib)
+
+    proc = run_cli(["explain", track], env=explain_env(lib, stub_lrclib))
+
+    assert proc.returncode == 0, proc.stderr
+    lines = proc.stdout.decode().splitlines()
+    assert "verdict synced 7 fallback no" in lines
+    assert any(line.endswith(" title_fallback no") for line in lines)
+
+
+def test_explain_shows_an_unrecorded_fallback_as_unknown(
+    tmp_path: Path, stub_lrclib: StubLrclib, run_cli: RunCli
+) -> None:
+    lib = tmp_path / "lib"
+    track = copy_track(lib)
+    run_first(run_cli, stub_lrclib, lib)
+    with sqlite3.connect(state_db_path(tmp_path)) as conn:
+        conn.execute("UPDATE tracks SET title_fallback = NULL")
+
+    proc = run_cli(["explain", track], env=explain_env(lib, stub_lrclib))
+
+    assert proc.returncode == 0, proc.stderr
+    lines = proc.stdout.decode().splitlines()
+    assert any(
+        line.startswith("ledger outcome synced ") and line.endswith(" title_fallback -")
+        for line in lines
+    )

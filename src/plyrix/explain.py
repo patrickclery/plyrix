@@ -194,7 +194,7 @@ def _ask_lrclib(
         return lines, EXIT_LRCLIB_NOT_READY
     lines.extend(_candidate_lines(result.records, query, rejected))
     lines.append(_rejected_line(rejected))
-    lines.append(_verdict_line(result.verdict))
+    lines.append(_verdict_line(result.verdict, query.title))
     return lines, 0
 
 
@@ -206,8 +206,13 @@ def _ledger_lines(conn: db.Connection, path: bytes) -> list[str]:
     return [
         f"ledger outcome {detail.outcome.value} reason {_value(reason)} "
         f"dump_id {_value(detail.dump_id or None)} lrclib_id {_value(detail.lrclib_id)} "
-        f"checked_at {_value(detail.checked_at)} matcher_version {detail.matcher_version}"
+        f"checked_at {_value(detail.checked_at)} matcher_version {detail.matcher_version} "
+        f"title_fallback {_yes_no(detail.title_fallback)}"
     ]
+
+
+def _yes_no(flag: bool | None) -> str:
+    return "-" if flag is None else "yes" if flag else "no"
 
 
 def _sidecar_lines(conn: db.Connection, path: bytes) -> list[str]:
@@ -277,14 +282,18 @@ def _rejected_line(rejected: frozenset[int]) -> str:
     return "rejected " + (", ".join(str(found) for found in sorted(rejected)) or "none")
 
 
-def _verdict_line(verdict: matching.Verdict) -> str:
+def _verdict_line(verdict: matching.Verdict, title: str) -> str:
+    """Say what the lookup chose, and whether that row's title differs from the track's (D-28)."""
     if verdict.synced is not None:
-        return f"verdict synced {_value(verdict.synced.id)}"
-    if verdict.plain:
-        return f"verdict plain {_value(verdict.plain[0].id)}"
-    if verdict.instrumental is not None:
-        return f"verdict instrumental {_value(verdict.instrumental.id)}"
-    return f"verdict no_match {verdict.miss.value} {_value(verdict.miss_id)}"
+        kind, chosen = "synced", verdict.synced
+    elif verdict.plain:
+        kind, chosen = "plain", verdict.plain[0]
+    elif verdict.instrumental is not None:
+        kind, chosen = "instrumental", verdict.instrumental
+    else:
+        return f"verdict no_match {verdict.miss.value} {_value(verdict.miss_id)}"
+    fallback = _yes_no(matching.title_fallback(chosen, title))
+    return f"verdict {kind} {_value(chosen.id)} fallback {fallback}"
 
 
 def _value(value: object) -> str:

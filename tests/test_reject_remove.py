@@ -420,8 +420,8 @@ def test_explain_shows_the_rejected_ids_and_asks_with_them(
     assert [line.split()[1] for line in candidates] == ["7", "8"]
     assert candidates[0].endswith(" user_rejected")
     assert " accepted" in candidates[1]
-    assert "verdict synced 8" in lines
-    assert lines.index("rejected 7") < lines.index("verdict synced 8")
+    assert "verdict synced 8 fallback no" in lines
+    assert lines.index("rejected 7") < lines.index("verdict synced 8 fallback no")
 
 
 # TRU-04: plyrix remove takes plyrix's lyric files out from under a path
