@@ -171,6 +171,12 @@ def test_dry_runs_claim_no_more_than_the_snapshot_gives() -> None:
         assert "takes no lasting lock" in text, sub
 
 
+def test_removes_plex_queueing_is_the_real_runs() -> None:
+    # Placed after the dry-run sentences, it must not read as part of them (IN-03).
+    remove = flat(subsection(COMMANDS, "Remove"))
+    assert "Without `--dry-run`, the albums remove took files from are queued" in remove
+
+
 def test_known_limitations_link_and_copy_no_figure() -> None:
     text = section(LIMITATIONS)
 

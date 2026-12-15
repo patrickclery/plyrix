@@ -796,7 +796,7 @@ uv run plyrix remove --dry-run "/srv/music/Example Artist/Example Album"
 uv run plyrix remove "/srv/music/Example Artist/Example Album"
 ```
 
-`--dry-run` hashes only and ends `dry run: nothing changed`. It reads a copy of the state database and takes no lasting lock, so it never waits for a run. A run that starts while that copy is made can still find the state database busy and stop with exit code 75. The albums it took files from are queued for the next `plyrix plex-refresh`, so Plex hears of them.
+`--dry-run` hashes only and ends `dry run: nothing changed`. It reads a copy of the state database and takes no lasting lock, so it never waits for a run. A run that starts while that copy is made can still find the state database busy and stop with exit code 75. Without `--dry-run`, the albums remove took files from are queued for the next `plyrix plex-refresh`, so Plex hears of them.
 
 remove keeps what each track's last lookup found, so it does not stop the next run writing the files again. To keep plyrix away from a folder, put it in `excludes` (see [Settings](#settings)) as well. If the state database has never been made, there is nothing to remove, and remove prints zero counts and makes none.
 
