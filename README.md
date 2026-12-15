@@ -809,6 +809,58 @@ remove keeps what each track's last lookup found, so it does not stop the next r
 | 70 | The write tripwire stopped the command. |
 | 75 | Another plyrix run is using the state database. |
 
+## Troubleshooting
+
+Find the symptom, run the command it names, and follow the link for the detail. `plyrix explain`, `plyrix doctor`, `plyrix health` and `plyrix plex-check` only look. `plyrix reject` and `plyrix remove` delete lyric files plyrix wrote, and both take `--dry-run`.
+
+### No lyrics for a song
+
+Run `plyrix explain` on the track, with the track's path. Its `skipped`, `verdict` and `candidate` lines say which of these it is:
+
+- `not looked up: untagged`: the file has no artist or title tag. plyrix reads tags and never writes them, so tag the file in your tagger and run again.
+- `skipped excluded`, `skipped symlink`, `skipped settling` or `skipped stem_collision`: a run passes the track over. `settling` means it changed within `watch_settle` seconds, so run again later. A stem collision is two audio files with one name before the suffix, so rename one.
+- `verdict no_match` with `not_found`: your LRCLIB holds no row for the song, or the dump is older than the song. [Keeping LRCLIB current](#keeping-lrclib-current) says how to load a newer dump.
+- `verdict no_match` with a `doubtful` reason: LRCLIB answered, but the `candidate` lines show a field that did not agree with the tags: the artist, the title, the duration or a version word such as live or acoustic. Fix the tag, or leave it if the row is a different recording.
+- LRCLIB stopped answering or is still building its search index: `plyrix explain` stops with exit code 75, and `plyrix doctor` says which. [Doctor](#doctor) lists what it checks.
+
+The counts a run prints name each reason as a total; [Reading the counts](#reading-the-counts) lists them.
+
+### Wrong lyrics or the wrong version
+
+Run `plyrix explain` on the track. The `verdict` line gives the LRCLIB id plyrix took, the `candidate` lines show the other rows LRCLIB returned, and `fallback yes` means the row's title differs from the track's only in its qualifiers, such as a remaster. If the row is wrong, run `plyrix reject --dry-run` on the track to see what it would remove, then `plyrix reject`. The next run looks the track up again and never takes that row. [Reject](#reject) says what it leaves alone, and that renaming the track loses the rejection.
+
+### Lyrics do not show in Plex
+
+A Plex library scan does not attach a new lyric file, but an album metadata refresh does. Run `plyrix plex-check` on the album folder to see what Plex attached, then `plyrix plex-refresh` to send the refreshes that are queued. A large `not_in_plex` count usually means `plex_music_root` does not match the path Plex sees, and `plyrix doctor` checks that a folder of the Plex library matches it. [Plex](#plex) has the detail, and [Checking that lyrics attached](#checking-that-lyrics-attached) the verdicts. Whether Plex shows local lyrics without Plex Pass is not known; see [Servers](#servers).
+
+### Lyrics do not show in Jellyfin or Navidrome
+
+First run `plyrix explain` on the track: its `sidecar` lines say whether the lyric file is there and plyrix's. If it is, the server has not noticed it. Jellyfin notices a later file by itself with real-time monitoring on, and needs a library scan with it off. Navidrome notices it by itself with its default watcher, and needs a quick scan with the watcher off. [Servers](#servers) has the versions tried.
+
+### The watcher sees nothing
+
+Run `plyrix health`: it says whether the watcher is alive and in which mode, and whether its last audit missed folders. Run `plyrix doctor` to see the mount type of `music_root` and the watch limit. On NFS, SMB and FUSE filesystems file events may not arrive, so the watcher scans folder times on a timer instead, and a change made from another machine shows up after the next scan. Set `watch_mode` to `poll` if the health line suggests it. The daily run is the safety net either way. [Limits](#limits) lists what the watcher cannot see, and [Health check](#health-check) what its line means.
+
+### Old lyric files left after a rename
+
+After a rename, the next run or drain removes the old-name lyric files plyrix wrote, when they are unchanged, and writes new ones beside the renamed tracks. Run `plyrix explain` on the renamed track to see its files. A file you edited, a file plyrix did not write, and any lyric file in a folder left with no audio file are left where they are. Take those out with `plyrix remove --dry-run` and then `plyrix remove` on the old folder; it removes only what plyrix wrote and still hashes as plyrix wrote it. [Remove](#remove) has the detail, and [Lidarr](#lidarr) what a Lidarr rename does.
+
+## Known limitations
+
+What plyrix does not do, or has not been tried on. Each item links to its detail.
+
+- Disk space: plyrix needs a large amount of disk to load LRCLIB's dump, and the figures are kept in one place. See [Disk space](#disk-space).
+- Platforms: Linux only, and ZFS is the only filesystem it was measured on. See [Disk space](#disk-space).
+- Servers: only Plex, Jellyfin and Navidrome have been tried, at the versions the table gives. Servers not yet tested are not claimed either way. See [Servers](#servers).
+- Network mounts and the watcher: on NFS, SMB and FUSE mounts file events may not arrive, so the watcher scans on a timer and a change shows up late. See [Limits](#limits).
+- Embedded lyrics: plyrix writes sidecar files and never writes embedded lyrics, so a client that prefers embedded lyrics may show those instead. See [Servers](#servers).
+- Rename cleanup skips a folder left with no audio: when a rename moves tracks to another folder, plyrix removes nothing from the old one. See [Lidarr](#lidarr), and [Remove](#remove) to clear it by hand.
+- A rejection is keyed by the audio file's path, so a renamed track loses its rejection. See [Reject](#reject).
+- remove does not stop later runs: the next run writes the files again unless the folder is in `excludes`. See [Remove](#remove).
+- Lidarr: what was measured is one Lidarr version on one date, a rename leaves sidecars behind, one Lidarr Extended script deletes every `.lrc` in an album folder, sidecars arriving inside a download were not tested, and plyrix inside Lidarr's own container was not tested end to end. See [Lidarr](#lidarr).
+- Whether the dump's synced lyrics carry `[offset:]` tags, and how players treat them, is not known. It was not checked.
+- Whether the lyrics may be used is not known: LRCLIB publishes no licence or terms for the lyric text. See [Lyrics and legal](#lyrics-and-legal).
+
 ## Related projects
 
 - [LRCLIB](https://github.com/tranxuanthang/lrclib) is the lyrics server and database plyrix reads, and the source of the dump.
