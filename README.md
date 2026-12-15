@@ -772,6 +772,8 @@ It asks for no confirmation, so run it with `--dry-run` first, which hashes and 
 - `missing`: a file plyrix wrote that is not there, in a folder that holds no audio file or can't be listed, as an unmounted one looks. plyrix keeps its record until the folder is back.
 - `failed`: a file that could not be removed, or that still held plyrix's bytes but had its permissions, owner or times changed while it was checked. The rejection is already recorded, and running the command again tries it again.
 
+If you edited a lyric file plyrix wrote and plyrix now treats it as yours, `reject` still blocks the LRCLIB row it came from and leaves your file in place.
+
 A dry run ends `dry run: nothing changed`. It reads a copy of the state database and takes no lasting lock, so it never waits for a run. A run that starts while that copy is made can still find the state database busy and stop with exit code 75. Without `--dry-run`, with the state database in use by another plyrix run, reject stops with exit code 75. Plex hears of the removed files at the next `plyrix plex-refresh`.
 
 A rejection is keyed by the audio file's path, so renaming the track loses it: the renamed file is a new track to plyrix, and a run may take the rejected row again. Reject it again under its new name.

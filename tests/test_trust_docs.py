@@ -72,6 +72,8 @@ def test_the_command_docs_state_their_limits() -> None:
     assert "as last committed" in explain
     assert "keyed by the audio file's path" in reject
     assert "renaming the track loses it" in reject or "renamed track loses" in reject
+    # An edited file plyrix now treats as the user's keeps the id it came from (IN-02).
+    assert "still blocks the LRCLIB row it came from and leaves your file in place" in reject
     assert "does not stop the next run writing the files again" in remove
     assert "`excludes`" in remove
     assert "excludes" in text
