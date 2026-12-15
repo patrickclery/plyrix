@@ -20,6 +20,8 @@ import pytest
 import yaml  # type: ignore[import-untyped]  # PyYAML ships no stubs
 from packaging.markers import Marker
 
+import plyrix
+
 ROOT = Path(__file__).resolve().parents[1]
 COMPOSE = ROOT / "compose.yaml"
 README = ROOT / "README.md"
@@ -243,6 +245,67 @@ def test_install_credits_lrclib_and_names_the_setup_steps() -> None:
     assert "plyrix doctor --lrclib-data" in section
     assert "docker compose build lrclib" in section
     assert "dump_id" in section
+
+
+def quickstart() -> str:
+    """Return README's `### Quickstart` section, up to the next heading."""
+    readme = README.read_text(encoding="utf-8")
+    start = readme.index("### Quickstart")
+    return readme[start : readme.index("\n### ", start + 1)]
+
+
+def test_the_quickstart_comes_right_after_the_disk_space() -> None:
+    readme = README.read_text(encoding="utf-8")
+    install = readme[readme.index("## Install") : readme.index("## Run")]
+    disk, quick, lrclib = (
+        install.index(heading) for heading in ("### Disk space", "### Quickstart", "### LRCLIB")
+    )
+    lead = quickstart()
+    lead = lead[: lead.index("```")]
+
+    assert disk < quick < lrclib
+    assert "Disk space" in lead and "doctor" in lead
+    assert "won't fit" in lead
+
+
+def test_the_quickstart_fetches_the_release_files() -> None:
+    urls = re.findall(r"https://raw\.githubusercontent\.com/\S+", quickstart())
+    prefix = f"https://raw.githubusercontent.com/patrickclery/plyrix/v{plyrix.__version__}/"
+
+    assert sorted(url.removeprefix(prefix) for url in urls) == [".env.example", "compose.yaml"]
+    assert all(url.startswith(prefix) for url in urls), urls
+
+
+def test_the_quickstart_names_the_long_first_start_and_the_first_run() -> None:
+    flat = " ".join(quickstart().split())
+
+    for needed in (
+        "docker compose logs -f lrclib-setup",
+        "docker compose ps",
+        "(healthy)",
+        "docker compose run --rm plyrix run",
+        "docker compose up -d",
+        "Closing the terminal doesn't stop the download",
+    ):
+        assert needed in flat, needed
+
+
+def test_the_quickstart_states_the_tested_versions() -> None:
+    flat = " ".join(quickstart().split())
+
+    assert "Docker Compose 5.8.1" in flat
+    assert "Docker 29.10.1" in flat
+    assert "minimum" not in flat.lower()
+
+
+def test_the_quickstart_keeps_the_plex_token_in_a_file() -> None:
+    text = quickstart()
+    assigned = re.findall(r"\b([A-Z_]*TOKEN[A-Z_]*)=(\S*)", text)
+
+    assert assigned == [("PLEX_TOKEN_FILE", "/path/to/that/file`")]
+    assert all(value.startswith("/") for _name, value in assigned)
+    assert "Never put the token itself in `.env`" in text
+    assert "PLYRIX_PLEX_TOKEN" not in text
 
 
 # Nothing tracked bundles or mirrors the dump (INST-06)

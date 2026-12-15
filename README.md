@@ -37,6 +37,40 @@ plyrix reads lyrics from a local LRCLIB server loaded with LRCLIB's database dum
 
 Measured 2026-11-11 on one clean install from this README, with the LRCLIB dump of 2026-10-30, tested on ZFS on Linux only. LRCLIB's `/api/search` answers only once its search index is ready, while `/api/get` answers at once.
 
+### Quickstart
+
+Before step 1, check the room in Disk space above. The setup's doctor check stops before it downloads a dump that won't fit. Tested with Docker Compose 5.8.1 and Docker 29.10.1, on Linux. LRCLIB is built from its pinned commit on the first start, which needs GitHub and room in Docker's storage. There is no other compile step.
+
+Make a folder, fetch the two release files and copy the template to `.env`:
+
+```sh
+mkdir plyrix && cd plyrix
+curl -fLO https://raw.githubusercontent.com/patrickclery/plyrix/v0.1.0/compose.yaml
+curl -fLO https://raw.githubusercontent.com/patrickclery/plyrix/v0.1.0/.env.example
+cp .env.example .env
+```
+
+Edit `.env`: set `MUSIC_ROOT` (the library's real absolute path, with no symlink), `LRCLIB_DATA` and `STATE_DIR`. Then make the folders as the user plyrix runs as, which is uid 1000 unless `CONTAINER_USER` and `LRCLIB_USER` say otherwise, so Docker doesn't make them as root:
+
+```sh
+set -a; . ./.env; set +a
+mkdir -p "$MUSIC_ROOT" "$LRCLIB_DATA" "$STATE_DIR" config/plyrix
+```
+
+The first `up -d` builds LRCLIB, then downloads and loads the dump. It prints nothing for hours and looks hung. Follow it with `docker compose logs -f lrclib-setup` in a second terminal. Closing the terminal doesn't stop the download, and running `docker compose up -d` again picks up the wait. Later starts return in seconds, as the setup sees the database and exits.
+
+```sh
+docker compose up -d
+```
+
+`docker compose ps` shows `lrclib` as `(healthy)` once its search index is built, which can take hours after a first load. Then run the whole library once now, instead of waiting for the daily run:
+
+```sh
+docker compose run --rm plyrix run
+```
+
+`plyrix-watch` gets lyrics for music as it lands, and `plyrix-cron` runs daily (`CRON_SCHEDULE`). Plex is optional: put `plex_url` and the section in `config/plyrix/config.toml`, the token in a file readable by uid 1000, and `PLEX_TOKEN_FILE=/path/to/that/file` in `.env`. Never put the token itself in `.env`. To update the dump later, see Keeping LRCLIB current.
+
 ### LRCLIB
 
 plyrix needs a local [LRCLIB](https://github.com/tranxuanthang/lrclib) loaded with the official dump, and never bundles or mirrors the dump. The lyrics come from LRCLIB and its contributors.

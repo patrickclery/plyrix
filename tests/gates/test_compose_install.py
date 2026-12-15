@@ -58,19 +58,18 @@ RUN_TIMEOUT = 900
 UP_TIMEOUT = 3600
 # The release files the Quickstart fetches. Before the release exists the tag is not there to fetch.
 RELEASE_URL_PREFIX = f"https://raw.githubusercontent.com/patrickclery/plyrix/v{plyrix.__version__}/"
-# The Quickstart's four command blocks, in order, as README will state them.
-QUICKSTART_BLOCKS = (
-    f"""mkdir plyrix && cd plyrix
-curl -fLO {RELEASE_URL_PREFIX}compose.yaml
-curl -fLO {RELEASE_URL_PREFIX}.env.example
-cp .env.example .env
-""",
-    """set -a; . ./.env; set +a
-mkdir -p "$MUSIC_ROOT" "$LRCLIB_DATA" "$STATE_DIR" config/plyrix
-""",
-    "docker compose up -d\n",
-    "docker compose run --rm plyrix run\n",
-)
+
+
+def quickstart_blocks() -> tuple[str, ...]:
+    """Return the sh blocks of README's `### Quickstart`, in order: what the gate runs."""
+    readme = (CHECKOUT / "README.md").read_text(encoding="utf-8")
+    start = readme.index("### Quickstart")
+    section = readme[start : readme.index("\n### ", start + 1)]
+    return tuple(re.findall(r"^```sh\n(.*?)^```$", section, flags=re.DOTALL | re.MULTILINE))
+
+
+# The Quickstart's four command blocks, in order, read from README so the gate runs what it states.
+QUICKSTART_BLOCKS = quickstart_blocks()
 # The plyrix-image services whose image, pull policy and lack of a build the gate checks.
 PLYRIX_SERVICES = ("lrclib-setup", "plyrix-watch", "plyrix-cron")
 
@@ -482,6 +481,11 @@ def test_the_one_file_install_ends_with_lyrics_beside_the_tracks(run_folder: Run
     # Block 3: the first `up -d` loads the dump, builds and starts LRCLIB, and starts the services.
     three = run_block(QUICKSTART_BLOCKS[2], folder, UP_TIMEOUT)
     assert three.returncode == 0, three.stdout + three.stderr
+    # The prose after block 3 sends the reader to these two commands, without -f for the logs.
+    followed = compose("logs", "lrclib-setup", cwd=folder)
+    assert followed.returncode == 0, followed.stderr
+    shown = compose("ps", cwd=folder)
+    assert shown.returncode == 0 and "lrclib" in shown.stdout, shown.stdout + shown.stderr
     setup_log = compose("logs", "--no-log-prefix", "lrclib-setup", cwd=folder).stdout
     assert f"lrclib-setup: loading {name}" in setup_log
     assert f"lrclib-setup: {name} is loaded" in setup_log
@@ -551,6 +555,22 @@ def test_the_gate_tags_exactly_the_image_compose_pins() -> None:
     # A literal name with a tag anywhere in this module would let the gate tag another image.
     assert re.findall(r"ghcr\.io/patrickclery/plyrix:[0-9A-Za-z]", text) == []
     assert "docker" in text and "pinned_image()" in text
+
+
+def test_the_gate_runs_the_quickstart_as_readme_states_it() -> None:
+    assert QUICKSTART_BLOCKS == quickstart_blocks()
+    assert QUICKSTART_BLOCKS == (
+        f"""mkdir plyrix && cd plyrix
+curl -fLO {RELEASE_URL_PREFIX}compose.yaml
+curl -fLO {RELEASE_URL_PREFIX}.env.example
+cp .env.example .env
+""",
+        """set -a; . ./.env; set +a
+mkdir -p "$MUSIC_ROOT" "$LRCLIB_DATA" "$STATE_DIR" config/plyrix
+""",
+        "docker compose up -d\n",
+        "docker compose run --rm plyrix run\n",
+    )
 
 
 def test_the_gate_changes_only_the_release_url() -> None:
