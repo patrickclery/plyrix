@@ -34,7 +34,7 @@ from lrclib_fixture import (  # noqa: F401
     listing,
     make_db,
 )
-from plyrix import __version__, dumps
+from plyrix import __version__, dbupdate, dumps
 
 if TYPE_CHECKING:
     from _typeshed import WriteableBuffer
@@ -659,6 +659,65 @@ def test_lrclib_newest_refuses_a_dump_the_pin_cant_serve(
         assert proc.stdout.decode().splitlines() == [f"refused {NEW}"]
         assert len(proc.stderr.decode().splitlines()) == 1
     assert b"user_version is 9" in too_new.stderr
+
+
+def test_lrclib_newest_falls_back_to_the_newest_dump_the_pin_can_serve(
+    run_cli: RunCli,
+    tmp_path: Path,
+    dump_server: DumpServer,  # noqa: F811
+) -> None:
+    # One dump with a newer schema upstream must not stop every first install.
+    served = offer_db(dump_server, tmp_path, OLD)
+    offer_db(dump_server, tmp_path, NEWEST, user_version=9)
+    size = len(dump_server.dumps[OLD])
+    dump_server.listing_body = listing(
+        listed(OLD, size), listed(NEWEST, len(dump_server.dumps[NEWEST]))
+    )
+
+    proc = run_cli(newest_args(dump_server))
+
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.decode().splitlines() == [f"newest {OLD} {size} {served.stat().st_size} 8"]
+    (line,) = proc.stderr.decode().splitlines()
+    assert NEWEST in line and "move the LRCLIB pin" in line
+    assert dump_server.requests == [
+        ("GET", "/listing", ""),
+        ("GET", f"/{NEWEST}", PROBE),
+        ("GET", f"/{OLD}", PROBE),
+    ]
+
+
+def test_lrclib_newest_reads_a_bounded_number_of_headers(
+    run_cli: RunCli,
+    tmp_path: Path,
+    dump_server: DumpServer,  # noqa: F811
+) -> None:
+    names = [f"lrclib-db-dump-202612{day:02d}T000000Z.sqlite3.gz" for day in range(1, 7)]
+    for name in names:
+        offer_db(dump_server, tmp_path, name, user_version=9)
+    dump_server.listing_body = listing(*(listed(n, len(dump_server.dumps[n])) for n in names))
+
+    proc = run_cli(newest_args(dump_server))
+
+    assert proc.returncode == 1
+    assert proc.stdout.decode().splitlines() == [f"refused {names[-1]}"]
+    probed = [path for _, path, _ in dump_server.dump_requests()]
+    assert probed == [f"/{name}" for name in reversed(names)][: dbupdate.NEWEST_PROBES]
+
+
+def test_lrclib_newest_says_when_the_listing_was_cut_short(
+    run_cli: RunCli,
+    tmp_path: Path,
+    dump_server: DumpServer,  # noqa: F811
+) -> None:
+    offer_db(dump_server, tmp_path, NEW)
+    dump_server.listing_body = listing(listed(NEW, len(dump_server.dumps[NEW])), truncated=True)
+
+    proc = run_cli(newest_args(dump_server))
+
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.decode().startswith(f"newest {NEW} ")
+    assert b"cut short" in proc.stderr
 
 
 @pytest.mark.parametrize(

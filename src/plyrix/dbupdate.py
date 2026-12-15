@@ -6,7 +6,7 @@ function returns a typed result, or raises db.StateError, and the CLI maps that 
 """
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from urllib.parse import urlsplit
 
@@ -138,18 +138,46 @@ def _check(
     return _probe_servable(session, found.newest, base_url, UPDATE)
 
 
+# How many listed dumps, newest first, lrclib-newest reads the header of. Once upstream publishes a
+# dump the pinned LRCLIB can't serve, every first install would stop there until the pin moves,
+# so older dumps are tried, at 64 KB each, up to this bound.
+NEWEST_PROBES = 3
+
+
 def newest_dump(listing_url: str, base_url: str) -> CheckResult:
     """Name the newest dump the listing offers that the pinned LRCLIB can serve.
 
-    Reads the listing and the dump's first 64 KB, needs no settings and writes nothing. A servable
-    dump comes back as NEWEST with its size, unpacked size and user_version. With none listed the
-    verdict is NONE, and with one the pin can't serve, REFUSED. message holds no response text.
+    Reads the listing and the first 64 KB of up to NEWEST_PROBES dumps, newest first, needs no
+    settings and writes nothing. A servable dump comes back as NEWEST with its size, unpacked size
+    and user_version, and a message when a newer dump was passed over or the listing was cut
+    short. With none listed the verdict is NONE. When the newest dump is refused and no older one
+    tried is servable, the verdict is REFUSED for the newest. message holds no response text.
     """
     session = dumps.new_session()
     found = dumps.read_listing(session, listing_url)
     if found.newest is None:
         return CheckResult(NONE, message=f"plyrix: {found.problem}, so there is no dump to load")
-    return _probe_servable(session, found.newest, base_url, NEWEST)
+    refused: CheckResult | None = None
+    for listed in (found.listed or (found.newest,))[:NEWEST_PROBES]:
+        result = _probe_servable(session, listed, base_url, NEWEST)
+        if result.verdict == REFUSED:
+            refused = refused or result
+            continue
+        if refused is None:
+            if result.verdict == NEWEST and found.truncated:
+                message = "plyrix: the listing was cut short, so a newer dump may not be listed"
+                return replace(result, message=message)
+            return result
+        if result.verdict != NEWEST:
+            # An older dump's header couldn't be read, so the newest one's refusal stands.
+            return refused
+        return replace(
+            result,
+            message=f"plyrix: the newest dump, {refused.name}, can't be served by the pinned "
+            f"LRCLIB, so {result.name}, the newest that can, is named instead; move the LRCLIB "
+            "pin in compose.yaml to load newer dumps",
+        )
+    return refused if refused is not None else CheckResult(NONE)
 
 
 def _probe_servable(

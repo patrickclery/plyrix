@@ -71,11 +71,15 @@ class Header:
 
 @dataclass(frozen=True)
 class Listing:
-    """What a read of the listing found: the newest dump, or a problem phrase, and truncation."""
+    """What a read of the listing found: the newest dump, or a problem phrase, and truncation.
+
+    listed holds every well-formed dump, newest first.
+    """
 
     newest: Listed | None
     problem: str | None
     truncated: bool
+    listed: tuple[Listed, ...] = ()
 
 
 def new_session() -> requests.Session:
@@ -115,13 +119,19 @@ def dump_time(name: str) -> datetime:
 
 def newest(body: object) -> Listed | None:
     """Return the newest well-formed dump in a listing's body, or None when there is none."""
+    found = newest_first(body)
+    return found[0] if found else None
+
+
+def newest_first(body: object) -> tuple[Listed, ...]:
+    """Return every well-formed dump in a listing's body, newest first by the time in its name."""
     if not isinstance(body, dict):
-        return None
+        return ()
     objects = body.get("objects")
     if not isinstance(objects, list):
-        return None
+        return ()
     found = [listed for obj in objects if (listed := _listed(obj)) is not None]
-    return max(found, key=lambda listed: listed.key[_STAMP], default=None)
+    return tuple(sorted(found, key=lambda listed: listed.key[_STAMP], reverse=True))
 
 
 def _listed(obj: object) -> Listed | None:
@@ -170,15 +180,15 @@ def read_listing(session: requests.Session, url: str) -> Listing:
     if not isinstance(parsed, dict) or not isinstance(parsed.get("objects"), list):
         return Listing(None, "the listing has an unexpected shape", False)
     truncated = parsed.get("truncated") is True
-    found = newest(parsed)
-    if found is None:
+    found = newest_first(parsed)
+    if not found:
         problem = (
             "the listing was cut short and names no dump"
             if truncated
             else "the listing names no dump"
         )
         return Listing(None, problem, truncated)
-    return Listing(found, None, truncated)
+    return Listing(found[0], None, truncated, found)
 
 
 def sqlite_header(gz: bytes) -> Header | None:

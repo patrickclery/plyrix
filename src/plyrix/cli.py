@@ -766,13 +766,18 @@ def lrclib_newest(
         str, typer.Option("--base", metavar="URL", help="URL the dumps are fetched from.")
     ],
 ) -> None:
-    """Print the newest dump the pinned LRCLIB can serve, for lrclib-setup.sh. Downloads nothing."""
+    """Print the newest dump the pinned LRCLIB can serve, for lrclib-setup.sh. Downloads nothing.
+
+    Up to three listed dumps, newest first, are read 64 KB each to find one.
+    """
     if not dbupdate.usable_listing_url(listing):
         _stop("plyrix: --listing must be an http or https URL with a host", 2)
     if not dbupdate.usable_listing_url(base):
         _stop("plyrix: --base must be an http or https URL with a host", 2)
     result = dbupdate.newest_dump(listing, base)
     if result.verdict == dbupdate.NEWEST:
+        if result.message:
+            typer.echo(result.message, err=True)
         typer.echo(f"newest {result.name} {result.size} {result.unpacked} {result.user_version}")
         raise typer.Exit(0)
     if result.verdict == dbupdate.REFUSED:
