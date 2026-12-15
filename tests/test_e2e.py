@@ -316,6 +316,7 @@ REASON_COUNTS = (
     "no_match_doubtful_duration",
     "no_match_doubtful_version",
     "no_match_timing_rejected",
+    "no_match_user_rejected",
 )
 ALL_COUNTS = (
     *COVERAGE_COUNTS,
@@ -1061,7 +1062,13 @@ def test_the_ledger_has_no_lyric_column(
         "title_key",
         # The name of the dump of the last full walk that didn't reach the track.
         "unseen_dump",
+        # Whether the lookup cut a suffix off the title: a flag, NULL until it is recorded.
+        "title_fallback",
     }
+    # What a user rejected, and the sidecars removed that Plex has yet to hear about: paths, ids
+    # and a time.
+    assert columns("rejections") == {"path", "lrclib_id", "rejected_at"}
+    assert columns("refresh_removed") == {"path"}
     # The dumps an update has seen, and what each diff found: names, times, ids and keys.
     assert columns("lrclib_dumps") == {
         "name",

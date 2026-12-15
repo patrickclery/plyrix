@@ -151,6 +151,20 @@ CREATE INDEX lrclib_changes_title ON lrclib_changes(title_key);
     """
 ALTER TABLE tracks ADD COLUMN unseen_dump TEXT;
 """,
+    # Everything Phase 5 adds, so a ledger moves once. rejections is the LRCLIB ids a user threw out
+    # for a track, kept by audio path; refresh_removed is the sidecar paths a reject or remove took
+    # away, so Plex still hears about their album; tracks.title_fallback is filled by the lookup
+    # that tries a title with its suffix cut off, and NULL on every old row means "not recorded".
+    # These hold paths, ids and times only, never lyric or tag text.
+    """
+CREATE TABLE rejections(
+  path BLOB NOT NULL,
+  lrclib_id INTEGER NOT NULL,
+  rejected_at TEXT NOT NULL,
+  PRIMARY KEY (path, lrclib_id)) WITHOUT ROWID;
+CREATE TABLE refresh_removed(path BLOB PRIMARY KEY) WITHOUT ROWID;
+ALTER TABLE tracks ADD COLUMN title_fallback INTEGER CHECK(title_fallback IN (0, 1));
+""",
 ]
 
 
@@ -567,6 +581,17 @@ def owned_row(conn: Connection, path: bytes) -> OwnedRow | None:
     return None if row is None else OwnedRow(row[0], row[1], row[2], row[3])
 
 
+def sidecar_row(conn: Connection, path: bytes) -> tuple[OwnedRow, int | None] | None:
+    """Return the published row for a sidecar with the LRCLIB id it came from, or None."""
+    row = _execute(
+        conn,
+        "SELECT sha256, size, origin, mtime_ns, lrclib_id FROM sidecars "
+        "WHERE path = ? AND status = 'published'",
+        (path,),
+    ).fetchone()
+    return None if row is None else (OwnedRow(row[0], row[1], row[2], row[3]), row[4])
+
+
 def intent_rows(conn: Connection) -> list[IntentRow]:
     """Return the intents a killed run left, wherever they are."""
     rows = _execute(
@@ -581,6 +606,46 @@ def intent_rows(conn: Connection) -> list[IntentRow]:
 def delete_row(conn: Connection, path: bytes) -> None:
     """Forget a sidecar, whatever its status. The file itself is not touched."""
     _execute(conn, "DELETE FROM sidecars WHERE path = ?", (path,))
+
+
+def add_rejection(conn: Connection, path: bytes, lrclib_id: int) -> None:
+    """Record that the user rejected an LRCLIB id for an audio file. Twice is once."""
+    _execute(
+        conn,
+        "INSERT OR IGNORE INTO rejections(path, lrclib_id, rejected_at) VALUES(?, ?, ?)",
+        (path, lrclib_id, _now()),
+    )
+
+
+def rejected_ids(conn: Connection, path: bytes) -> frozenset[int]:
+    """Return the LRCLIB ids the user rejected for an audio file, which no lookup may choose."""
+    rows = _execute(conn, "SELECT lrclib_id FROM rejections WHERE path = ?", (path,)).fetchall()
+    return frozenset(row[0] for row in rows)
+
+
+def sidecar_ids(conn: Connection, audio_path: bytes) -> frozenset[int]:
+    """Return every LRCLIB id the ledger holds for a track: its own row's and its sidecars' rows'.
+
+    A sidecar's id stands in for a track row that has none, as a no-match row stores no id.
+    """
+    stem = os.path.splitext(audio_path)[0]
+    sidecar_paths = [stem + kind.value for kind in (Kind.LRC, Kind.TXT)]
+    rows = _execute(
+        conn,
+        """
+        SELECT lrclib_id FROM tracks WHERE path = ?1 AND lrclib_id IS NOT NULL
+        UNION
+        SELECT lrclib_id FROM sidecars
+        WHERE path IN (?2, ?3) AND status = 'published' AND lrclib_id IS NOT NULL
+        """,
+        (audio_path, *sidecar_paths),
+    ).fetchall()
+    return frozenset(row[0] for row in rows)
+
+
+def delete_track(conn: Connection, path: bytes) -> None:
+    """Forget an audio file's result, so the next run looks it up as if it were new."""
+    _execute(conn, "DELETE FROM tracks WHERE path = ?", (path,))
 
 
 def add_temp(conn: Connection, path: bytes) -> None:

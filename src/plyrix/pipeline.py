@@ -107,6 +107,7 @@ class Counts:
     no_match_doubtful_duration: int = 0
     no_match_doubtful_version: int = 0
     no_match_timing_rejected: int = 0
+    no_match_user_rejected: int = 0
 
     def failed(self) -> int:
         """Return the tracks and folders whose work failed, which the next run tries again.
@@ -732,7 +733,7 @@ def _look_up(job: _Job, track: Track, found: TrackTags, audio: _Audio, txt: Side
         return "untagged"
     duration = query.duration
 
-    answered = _lookup(job, query.artist, query.title, found.album, duration)
+    answered = _lookup(job, query.artist, query.title, found.album, duration, audio.path)
     if answered is None:
         return "unavailable"
     verdict, rejected = answered
@@ -862,7 +863,7 @@ def _act_on_plain(
 
 
 def _lookup(
-    job: _Job, artist: str, title: str, album: str | None, duration: float
+    job: _Job, artist: str, title: str, album: str | None, duration: float, path: bytes
 ) -> tuple[matching.Verdict, bool] | None:
     """Find the best row for a track, or return None when any step of asking failed.
 
@@ -872,7 +873,7 @@ def _lookup(
     else resets the count of failures.
     """
     query = lookup.Query(artist, title, (album or "").strip() or None, duration)
-    found = lookup.find(job.session, job.base_url, query)
+    found = lookup.find(job.session, job.base_url, query, db.rejected_ids(job.conn, path))
     if found.unavailable:
         job.unavailable_in_a_row += 1
         return None
@@ -1046,7 +1047,7 @@ def _replace_stale(
     title = (found.title or "").strip()
     if artist is None or not title:
         return _keep_stale(job, audio)
-    answered = _lookup(job, artist, title, found.album, duration)
+    answered = _lookup(job, artist, title, found.album, duration, audio.path)
     if answered is None:
         return "unavailable"
     chosen = answered[0].synced

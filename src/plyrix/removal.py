@@ -1,6 +1,7 @@
 """Ledger-checked removal of sidecars plyrix wrote, and the read-only check of who owns a name.
 
-Every unlink goes through `plyrix.sidecars`. The ownership check here only reads.
+Every unlink goes through `plyrix.sidecars`. The ownership check here only reads. `reject` is the
+one place a user's word undoes a match: it records the id and removes what plyrix wrote from it.
 """
 
 import os
@@ -55,6 +56,17 @@ class Reaped:
     failed: list[bytes] = field(default_factory=list)
 
 
+@dataclass
+class Rejected:
+    """What rejecting one track did, or in a dry run would do."""
+
+    ids: frozenset[int] = frozenset()
+    removed: list[bytes] = field(default_factory=list)
+    left_edited: list[bytes] = field(default_factory=list)
+    left_not_written: list[bytes] = field(default_factory=list)
+    failed: list[bytes] = field(default_factory=list)
+
+
 def reap_orphans(conn: db.Connection, root: bytes, directory: bytes, dry_run: bool) -> Reaped:
     """Remove the sidecars plyrix wrote directly in a folder under names no audio file has.
 
@@ -100,7 +112,9 @@ def reap_orphans(conn: db.Connection, root: bytes, directory: bytes, dry_run: bo
     return reaped
 
 
-def _would_remove(reaped: Reaped, path: bytes, track: Track, kind: Kind, expected: str) -> None:
+def _would_remove(
+    reaped: Reaped | Rejected, path: bytes, track: Track, kind: Kind, expected: str
+) -> None:
     """Say what a removal would do, hashing the file and changing nothing."""
     try:
         digest = sidecars.read_sha256(track, kind)
@@ -145,3 +159,55 @@ class Cleanup:
             self.tally("orphan_left_edited", path)
         for path in reaped.failed:
             self.tally("write_failed", path)
+
+
+def reject(conn: db.Connection, audio: bytes, dry_run: bool) -> Rejected:
+    """Record the LRCLIB ids a track's lyrics came from as rejected, and remove those lyric files.
+
+    A track the ledger holds no id for is left alone and comes back with no ids. The rejection is
+    recorded first, so a reject that stops partway is finished by running it again. Only a file
+    plyrix wrote from a rejected id and that still has the hash plyrix gave it is removed, a file
+    that changed or that plyrix only adopted is left and named, and the track's own row is
+    forgotten, so the next run looks it up again, unless a removal failed.
+    """
+    ids = db.sidecar_ids(conn, audio)
+    result = Rejected(ids)
+    if not ids:
+        return result
+    if not dry_run:
+        for rejected_id in sorted(ids):
+            db.add_rejection(conn, audio, rejected_id)
+    directory, name = os.path.split(audio)
+    stem = os.path.splitext(name)[0]
+    for kind in (Kind.LRC, Kind.TXT):
+        path = os.path.join(directory, stem + kind.value)
+        row = db.sidecar_row(conn, path)
+        track = sidecar_track(directory, stem + kind.value, kind)
+        if row is None or track is None:
+            continue
+        owned, lrclib_id = row
+        if owned.origin not in REPLACEABLE_ORIGINS or lrclib_id not in ids:
+            result.left_not_written.append(path)
+        elif dry_run:
+            _would_remove(result, path, track, kind, owned.sha256)
+        else:
+            _remove_rejected(conn, result, path, track, kind, owned.sha256)
+    if not dry_run and not result.failed:
+        db.delete_track(conn, audio)
+    return result
+
+
+def _remove_rejected(
+    conn: db.Connection, result: Rejected, path: bytes, track: Track, kind: Kind, expected: str
+) -> None:
+    """Remove one rejected file if it still has the hash plyrix gave it, and forget its row."""
+    match sidecars.remove_checked(track, kind, expected):
+        case sidecars.Removal.REMOVED:
+            result.removed.append(path)
+            db.delete_row(conn, path)
+        case sidecars.Removal.GONE:
+            db.delete_row(conn, path)
+        case sidecars.Removal.CHANGED:
+            result.left_edited.append(path)
+        case sidecars.Removal.FAILED:
+            result.failed.append(path)

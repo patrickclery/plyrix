@@ -1010,8 +1010,8 @@ def test_a_version_6_ledger_migrates_to_7_with_unknown_track_keys(tmp_path: Path
 
     conn = db.connect(path)
 
-    assert len(db.SCHEMA) == 8
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 8
+    assert len(db.SCHEMA) == 9
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 9
     assert rows_of(
         conn, "SELECT first_seen_at, release_year, artist_key, title_key FROM tracks"
     ) == [(None, None, None, None)]
@@ -1039,10 +1039,44 @@ def test_a_version_7_ledger_migrates_to_8_with_every_row_reached(tmp_path: Path)
 
     conn = db.connect(path)
 
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 8
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 9
     assert rows_of(conn, "SELECT unseen_dump FROM tracks") == [(None,)]
     result = db.track_result(conn, b"/lib/a.flac")
     assert result is not None and not result.unseen
+    conn.close()
+
+
+# Migration 9: rejections, the removed-sidecar refresh queue and the title fallback (Phase 5)
+
+
+def test_the_ninth_migration_adds_rejections_and_the_refresh_queue(tmp_path: Path) -> None:
+    path = tmp_path / "state.db"
+    old = sqlite3.connect(path)
+    for index, migration in enumerate(db.SCHEMA[:8]):
+        old.executescript(f"BEGIN;{migration};PRAGMA user_version={index + 1};COMMIT;")
+    old.execute("INSERT INTO runs(id, started_at, version) VALUES(1, 'then', 'old')")
+    old.execute(
+        """
+        INSERT INTO tracks(path, size, mtime_ns, outcome, dump_id, matcher_version, run_id,
+                           checked_at, lrclib_id)
+        VALUES(?, 5, 6, 'synced', 'd', 1, 1, 'then', 7)
+        """,
+        (b"/lib/a.flac",),
+    )
+    old.commit()
+    old.close()
+
+    conn = db.connect(path)
+
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 9
+    assert rows_of(conn, "SELECT count(*) FROM rejections") == [(0,)]
+    assert rows_of(conn, "SELECT count(*) FROM refresh_removed") == [(0,)]
+    assert rows_of(conn, "SELECT size, mtime_ns, lrclib_id, title_fallback FROM tracks") == [
+        (5, 6, 7, None)
+    ]
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute("UPDATE tracks SET title_fallback = 2")
+    conn.execute("UPDATE tracks SET title_fallback = 1")
     conn.close()
 
 

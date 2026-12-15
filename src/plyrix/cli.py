@@ -21,6 +21,7 @@ from plyrix import (
     pipeline,
     plex,
     refresh,
+    removal,
     report,
     spool,
 )
@@ -45,6 +46,7 @@ UNEXPECTED_BACKLOG = (
 NO_PLEX = (
     "plyrix: Plex is not configured: plex_url (PLYRIX_PLEX_URL) is not set, so nothing to refresh"
 )
+NO_MATCH_TO_REJECT = "plyrix: this track has no LRCLIB match to reject"
 NOT_MUSIC = "plyrix: plex_section (PLYRIX_PLEX_SECTION) is not a music library on this Plex server"
 PLEX_DOWN = "plyrix: Plex didn't answer at plex_url (PLYRIX_PLEX_URL), so nothing was refreshed"
 PLEX_REFUSED = (
@@ -1110,14 +1112,7 @@ def explain_track(
         settings, _ = config.Settings.load(None, overrides, config_file)
     except config.ConfigError as error:
         _stop(error.message, 2)
-    given = os.fsencode(path)
-    inside, _ = config.contain(settings, [given])
-    # A symlinked track may point out of the library, and it is the link, inside it, that is asked
-    # about, so a link counts as inside when the folder it sits in is.
-    if not inside and not (
-        os.path.islink(given) and config.contain(settings, [os.path.dirname(given) or b"."])[0]
-    ):
-        _stop("plyrix: the path to explain must be inside music_root (PLYRIX_MUSIC_ROOT)", 2)
+    given = _inside_music_root(settings, path, "explain")
     guard.install([settings.music_root], read_only=True)
     try:
         explained = explain.account(settings, explain.target(settings, given))
@@ -1128,6 +1123,81 @@ def explain_track(
     for line in explained.lines:
         typer.echo(line)
     raise typer.Exit(explained.code)
+
+
+def _inside_music_root(settings: config.Settings, path: str, verb: str) -> bytes:
+    """Return the path a command was given, or stop with exit 2 when it is outside music_root."""
+    given = os.fsencode(path)
+    inside, _ = config.contain(settings, [given])
+    # A symlinked track may point out of the library, and it is the link, inside it, that is asked
+    # about, so a link counts as inside when the folder it sits in is.
+    if not inside and not (
+        os.path.islink(given) and config.contain(settings, [os.path.dirname(given) or b"."])[0]
+    ):
+        _stop(f"plyrix: the path to {verb} must be inside music_root (PLYRIX_MUSIC_ROOT)", 2)
+    return given
+
+
+@app.command("reject")
+def reject_track(
+    # A str, because a Path would turn an empty argument into the working directory.
+    path: Annotated[
+        str,
+        typer.Argument(metavar="PATH", help="A track in the music root, or its .lrc or .txt."),
+    ],
+    config_file: Annotated[
+        Path | None, typer.Option("--config", help="TOML config file to read.")
+    ] = None,
+    state_db: Annotated[
+        Path | None, typer.Option("--state-db", help="State database, outside the library.")
+    ] = None,
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="Say what would change, and change nothing.")
+    ] = False,
+) -> None:
+    """Reject the lyrics plyrix gave one track, so the next run looks it up again."""
+    config.warn_unknown_env(os.environ)
+    overrides: dict[str, object] = {} if state_db is None else {"state_db": state_db}
+    try:
+        settings, _ = config.Settings.load(None, overrides, config_file)
+    except config.ConfigError as error:
+        _stop(error.message, 2)
+    given = _inside_music_root(settings, path, "reject")
+    guard.install([settings.music_root], read_only=dry_run)
+    try:
+        audio = explain.target(settings, given)
+        # A ledger that was never made holds no match, and looking must not make one.
+        if not settings.state_db.exists():
+            _stop(NO_MATCH_TO_REJECT, 1)
+        conn = db.connect(settings.state_db)
+        try:
+            rejected = removal.reject(conn, audio, dry_run)
+        finally:
+            conn.close()
+    except explain.NotATrack as error:
+        _stop(error.message, 1)
+    except db.StateError as error:
+        _stop_if_tripped()
+        _stop(error.message, error.exit_code)
+    except guard.GuardViolation as violation:
+        _stop(f"{TRIPPED}{violation}", EXIT_TRIPPED)
+    if not rejected.ids:
+        _stop(NO_MATCH_TO_REJECT, 1)
+    root = os.path.realpath(os.fsencode(settings.music_root))
+    for lrclib_id in sorted(rejected.ids):
+        typer.echo(f"rejected {lrclib_id}")
+    for verdict, paths in (
+        ("removed", rejected.removed),
+        ("left_edited", rejected.left_edited),
+        ("left_not_written", rejected.left_not_written),
+        ("failed", rejected.failed),
+    ):
+        for found in paths:
+            typer.echo(f"{verdict} {show(os.path.relpath(found, root))}")
+    if dry_run:
+        typer.echo("dry run: nothing changed")
+    _stop_if_tripped()
+    raise typer.Exit(EXIT_UNFINISHED if rejected.failed else 0)
 
 
 @app.command("doctor")
