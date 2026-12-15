@@ -554,6 +554,79 @@ def test_fixture_metadata_allowlist() -> None:
             assert set(values) <= ALLOWED_CATCH_ALL[key], (path.name, key)
 
 
+def tag_value_hits(
+    proc: "subprocess.CompletedProcess[bytes]", streams: tuple[str, ...] = ("stdout", "stderr")
+) -> list[str]:
+    """Return each fixture artist, title or album value found in the named streams of proc."""
+    values = {
+        value
+        for field in ("artist", "title", "album")
+        for value in ALLOWED_TAG_VALUES[field]
+        if value is not None
+    }
+    return [
+        f"{stream}: {value}"
+        for stream in streams
+        for value in sorted(values)
+        if value.encode() in getattr(proc, stream)
+    ]
+
+
+def test_the_tag_value_check_finds_a_planted_value() -> None:
+    planted = subprocess.CompletedProcess[bytes](
+        args=[], returncode=0, stdout=b"clean\n", stderr=b"oops Fixture Title\n"
+    )
+
+    assert tag_value_hits(planted) == ["stderr: Fixture Title"]
+    assert tag_value_hits(planted, ("stdout",)) == []
+    assert tag_value_hits(OK_PROC) == []
+
+
+def test_explain_prints_tag_values_only_to_its_own_stdout(
+    tmp_path: Path, stub_lrclib: StubLrclib, run_cli: RunCli
+) -> None:
+    lib = one_track(tmp_path)
+    ran = run(run_cli, stub_lrclib, lib)
+    assert ran.returncode == 0, ran.stderr
+    env = {"PLYRIX_MUSIC_ROOT": str(lib), "PLYRIX_LRCLIB_URL": stub_lrclib.base_url}
+
+    proc = run_cli(["explain", lib / "Album" / "t.flac"], env=env)
+
+    assert proc.returncode == 0, proc.stderr
+    # The CANARY lyrics did travel: the stub served them and the run wrote them.
+    assert CANARY.encode() in (lib / "Album" / "t.lrc").read_bytes()
+    stdout = proc.stdout.decode()
+    for value in ("Fixture Artist", "Fixture Title", "Fixture Album"):
+        assert value in stdout
+    assert tag_value_hits(proc, ("stderr",)) == []
+    assert scan(tmp_path, proc) == []
+    for folder in (tmp_path / "state", tmp_path / "config"):
+        for base, _, files in os.walk(folder):
+            for name in files:
+                blob = (Path(base) / name).read_bytes()
+                assert not [v for v in ("Fixture Artist", "Fixture Title") if v.encode() in blob], (
+                    base,
+                    name,
+                )
+
+
+@pytest.mark.parametrize(
+    "flags", [(), ("--verbose",), ("--dry-run",)], ids=["default", "verbose", "dry_run"]
+)
+def test_no_other_command_prints_a_tag_value(
+    tmp_path: Path, stub_lrclib: StubLrclib, run_cli: RunCli, flags: tuple[str, ...]
+) -> None:
+    lib = one_track(tmp_path)
+
+    proc = run(run_cli, stub_lrclib, lib, *flags)
+
+    assert proc.returncode == 0, proc.stderr
+    assert len(stub_lrclib.requests) == 1
+    assert tag_value_hits(proc) == []
+    if "--dry-run" not in flags:
+        assert scan(tmp_path, proc) == []
+
+
 def test_plex_check_leaks_no_lyric_text(
     tmp_path: Path, stub_plex: StubPlex, run_cli: RunCli
 ) -> None:
