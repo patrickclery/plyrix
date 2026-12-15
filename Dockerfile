@@ -21,7 +21,7 @@ COPY src ./src
 # path in its scripts' shebangs.
 RUN uv sync --locked --no-dev --no-editable --python /usr/local/bin/python3
 
-# supercronic is fetched in its own stage, so curl stays out of the runtime image.
+# supercronic is fetched and checksummed in its own stage. The runtime's curl is for the dump setup.
 FROM python:3.14-slim-trixie@sha256:38252129834048ebaf378a26f982717f92dc6328708291e8638eb3d9c5940e58 AS fetch
 ARG TARGETARCH
 RUN apt-get update \
@@ -39,9 +39,10 @@ RUN set -eu; \
 
 FROM python:3.14-slim-trixie@sha256:38252129834048ebaf378a26f982717f92dc6328708291e8638eb3d9c5940e58
 # tini is PID 1: it forwards signals to plyrix and reaps zombies, and supercronic reaps only as PID 1.
+# curl is for the dump setup below; bash, gzip and flock are already in the base image.
 RUN apt-get update \
  && apt-get -y upgrade \
- && apt-get install -y --no-install-recommends tini \
+ && apt-get install -y --no-install-recommends tini curl \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=fetch /supercronic /usr/local/bin/supercronic
 COPY --from=build /opt/plyrix /opt/plyrix
@@ -52,6 +53,13 @@ ENV PATH=/opt/plyrix/bin:$PATH \
     XDG_STATE_HOME=/state \
     CRON_SCHEDULE=@daily
 COPY --chmod=0755 docker/entrypoint.sh /usr/local/bin/plyrix-entrypoint
+# The dump setup that compose's lrclib-setup service runs. It is root-owned, so the user the
+# container runs as can run it and can't change it. lib/ sits beside the script because the script
+# sources it by a path relative to itself.
+COPY --chmod=0755 scripts/lrclib-setup.sh /opt/plyrix-setup/lrclib-setup.sh
+COPY --chmod=0644 scripts/lib/lrclib-dump.sh /opt/plyrix-setup/lib/lrclib-dump.sh
+# COPY --chmod also sets the mode of the folder it creates, which would leave lib/ unreadable.
+RUN chmod 0755 /opt/plyrix-setup /opt/plyrix-setup/lib
 # No user-switching logic; compose's user: runs it as another uid.
 USER 1000:1000
 ENTRYPOINT ["/usr/bin/tini", "--", "plyrix-entrypoint"]

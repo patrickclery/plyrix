@@ -8,5 +8,7 @@
 !README.md
 !LICENSE
 !docker/
+!scripts/lrclib-setup.sh
+!scripts/lib/lrclib-dump.sh
 **/__pycache__
 **/*.pyc

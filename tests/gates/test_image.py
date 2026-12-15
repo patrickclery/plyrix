@@ -11,8 +11,12 @@ tree's private files.
 import os
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
+
+from lrclib_fixture import gz_bytes, make_db, running_dump_server
+from plyrix import __version__
 
 IMAGE = os.environ.get("PLYRIX_GATE_IMAGE", "plyrix:local")
 
@@ -79,3 +83,63 @@ def test_the_image_holds_no_dump_lyrics_or_private_file() -> None:
     # find exits 1 when it can't read a folder as uid 1000; the listing is what counts.
     assert proc.returncode in (0, 1), proc.stderr
     assert proc.stdout == ""
+
+
+SETUP = "/opt/plyrix-setup/lrclib-setup.sh"
+
+
+def run_setup(
+    data: Path, state: Path, listing_url: str, base_url: str
+) -> subprocess.CompletedProcess[str]:
+    """Run the image's own dump setup as the test's uid, with only a data and a state folder."""
+    return docker(
+        "run", "--rm", "--network", "host",
+        "--user", f"{os.getuid()}:{os.getgid()}",
+        "--entrypoint", "/usr/bin/tini",
+        "-e", "LRCLIB_DATA=/data", "-e", "LRCLIB_CONTAINER=1",
+        "-e", f"LRCLIB_DUMP_LISTING={listing_url}", "-e", f"LRCLIB_DUMP_BASE={base_url}",
+        "-e", "PLYRIX_MUSIC_ROOT=/music", "-e", "PLYRIX_LRCLIB_URL=http://127.0.0.1:9/api",
+        "-v", f"{data}:/data", "-v", f"{state}:/state",
+        IMAGE, "--", SETUP,
+    )  # fmt: skip
+
+
+def files_under(folder: Path) -> dict[str, bytes]:
+    return {
+        path.relative_to(folder).as_posix(): path.read_bytes()
+        for path in sorted(folder.rglob("*"))
+        if path.is_file()
+    }
+
+
+def test_the_image_loads_a_dump_with_its_own_setup_then_skips(tmp_path: Path) -> None:
+    name = "lrclib-db-dump-20261030T182259Z.sqlite3.gz"
+    served = make_db(tmp_path / "served.sqlite3", 4)
+    data = tmp_path / "data"
+    state = tmp_path / "state"
+    data.mkdir()
+    state.mkdir()
+    with running_dump_server() as server:
+        server.offer(name, gz_bytes(served))
+
+        first = run_setup(data, state, server.listing_url, server.base_url)
+
+        assert first.returncode == 0, first.stderr
+        assert (data / "db.sqlite3").read_bytes() == served.read_bytes()
+        assert f"lrclib-setup: {name} is loaded" in first.stdout
+        assert f"lrclib-setup: plyrix recorded {name} as LRCLIB's live dump" in first.stdout
+        assert server.agents
+        assert set(server.agents) == {f"plyrix/{__version__}"}
+
+        requests = list(server.requests)
+        before = files_under(data)
+
+        second = run_setup(data, state, server.listing_url, server.base_url)
+
+        assert second.returncode == 0, second.stderr
+        assert second.stdout.splitlines() == [
+            "lrclib-setup: LRCLIB_DATA already holds a database, so nothing is loaded;"
+            " scripts/lrclib-update.sh loads newer dumps"
+        ]
+        assert server.requests == requests
+        assert files_under(data) == before

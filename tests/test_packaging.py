@@ -381,6 +381,8 @@ def test_dockerignore_is_an_allow_list() -> None:
         "!README.md",
         "!LICENSE",
         "!docker/",
+        "!scripts/lrclib-setup.sh",
+        "!scripts/lib/lrclib-dump.sh",
         "**/__pycache__",
         "**/*.pyc",
     ]
@@ -395,6 +397,10 @@ def test_build_context_holds_only_allowed_files(tmp_path: Path) -> None:
         "README.md",
         "LICENSE",
         "docker/entrypoint.sh",
+        "scripts/lrclib-setup.sh",
+        "scripts/lib/lrclib-dump.sh",
+        "scripts/lrclib-update.sh",
+        "scripts/publish-check.sh",
         "reference/x",
         ".planning/x",
         ".claude/x",
@@ -418,13 +424,21 @@ def test_build_context_holds_only_allowed_files(tmp_path: Path) -> None:
             "README.md",
             "LICENSE",
             "docker/entrypoint.sh",
+            "scripts/lrclib-setup.sh",
+            "scripts/lib/lrclib-dump.sh",
         ]
     )
 
     real = build_context(ROOT, rules)
     assert "src/plyrix/cli.py" in real
     assert "LICENSE" in real
-    assert [p for p in real if p.split("/")[0] not in {"src", "docker"} and "/" in p] == []
+    assert [
+        p for p in real if p.split("/")[0] not in {"src", "docker", "scripts"} and "/" in p
+    ] == []
+    assert [p for p in real if p.startswith("scripts/")] == [
+        "scripts/lib/lrclib-dump.sh",
+        "scripts/lrclib-setup.sh",
+    ]
     assert [p for p in real if p.startswith(("reference/", ".planning/", ".claude/"))] == []
     assert not {"PROJECT-BRIEF.md", "CLAUDE.local.md"} & set(real)
 
