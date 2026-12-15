@@ -102,8 +102,8 @@ def account(settings: Settings, path: bytes) -> Explained:
 
 
 def _rejected_ids(conn: db.Connection, path: bytes) -> frozenset[int]:
-    """Return the LRCLIB ids the user rejected for this track, none until the ledger holds them."""
-    return frozenset()
+    """Return the LRCLIB ids the user rejected for this track, read from the ledger's copy."""
+    return db.rejected_ids(conn, path)
 
 
 def _skipped(settings: Settings, path: bytes) -> list[str]:
@@ -193,6 +193,7 @@ def _ask_lrclib(
         lines.append("lookup could not run: LRCLIB stopped answering")
         return lines, EXIT_LRCLIB_NOT_READY
     lines.extend(_candidate_lines(result.records, query, rejected))
+    lines.append(_rejected_line(rejected))
     lines.append(_verdict_line(result.verdict))
     return lines, 0
 
@@ -270,6 +271,10 @@ def _line_count(text: str | None) -> str:
     if text is None:
         return "none"
     return f"{sum(1 for line in text.splitlines() if line.strip())} lines"
+
+
+def _rejected_line(rejected: frozenset[int]) -> str:
+    return "rejected " + (", ".join(str(found) for found in sorted(rejected)) or "none")
 
 
 def _verdict_line(verdict: matching.Verdict) -> str:

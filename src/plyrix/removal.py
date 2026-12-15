@@ -192,8 +192,10 @@ def reject(conn: db.Connection, audio: bytes, dry_run: bool) -> Rejected:
             _would_remove(result, path, track, kind, owned.sha256)
         else:
             _remove_rejected(conn, result, path, track, kind, owned.sha256)
-    if not dry_run and not result.failed:
-        db.delete_track(conn, audio)
+    if not dry_run:
+        db.queue_refresh(conn, result.removed)
+        if not result.failed:
+            db.delete_track(conn, audio)
     return result
 
 

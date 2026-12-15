@@ -16,6 +16,7 @@ from conftest import (
     CANARY,
     RunCli,
     StubLrclib,
+    StubPlex,
     cli_env,
     copy_track,
     ledger_rows,
@@ -29,6 +30,7 @@ from plyrix.domain import ORIGIN_PROVED, Kind
 from plyrix.state import db
 from test_drain import hold_the_ledger
 from test_explain import SIBLING, explain_env
+from test_plex_refresh import plex_env, published_one
 
 
 def ledger(tmp_path: Path, sql: str) -> list[tuple[object, ...]]:
@@ -350,3 +352,70 @@ def test_reject_writes_nothing_outside_sidecar_names(
     assert proc.returncode == 70, proc.stderr
     assert b"write tripwire" in proc.stderr
     assert not (lib / "Album" / "planted.jpg").exists()
+
+
+# Plex hears about a reject, and explain weighs the rejected ids as a run does
+
+
+def test_a_reject_queues_its_album_for_plex(
+    tmp_path: Path, stub_lrclib: StubLrclib, stub_plex: StubPlex, run_cli: RunCli
+) -> None:
+    lib = published_one(tmp_path, run_cli, stub_lrclib, stub_plex)
+    env = plex_env(lib, stub_lrclib, stub_plex)
+    refreshed = run_cli(["plex-refresh"], env=env)
+    assert refreshed.returncode == 0, refreshed.stderr
+    assert stub_plex.put_keys() == ["101"]
+
+    rejected = run_cli(["reject", lib / "Album" / "t.flac"], env=env)
+    assert rejected.returncode == 0, rejected.stderr
+    assert not (lib / "Album" / "t.lrc").exists()
+    assert ledger(tmp_path, "SELECT count(*) FROM sidecars") == [(0,)]
+    assert ledger(tmp_path, "SELECT count(*) FROM refresh_removed") == [(1,)]
+
+    again = run_cli(["plex-refresh"], env=env)
+    assert again.returncode == 0, again.stderr
+    assert stub_plex.put_keys() == ["101", "101"]
+    assert ledger(tmp_path, "SELECT count(*) FROM refresh_removed") == [(0,)]
+
+    last = run_cli(["plex-refresh"], env=env)
+    assert last.returncode == 0, last.stderr
+    assert stub_plex.put_keys() == ["101", "101"]
+
+
+def test_a_dry_run_reject_queues_nothing(
+    tmp_path: Path, stub_lrclib: StubLrclib, stub_plex: StubPlex, run_cli: RunCli
+) -> None:
+    lib = published_one(tmp_path, run_cli, stub_lrclib, stub_plex)
+    env = plex_env(lib, stub_lrclib, stub_plex)
+    assert run_cli(["plex-refresh"], env=env).returncode == 0
+    assert stub_plex.put_keys() == ["101"]
+
+    dry = run_cli(["reject", lib / "Album" / "t.flac", "--dry-run"], env=env)
+    assert dry.returncode == 0, dry.stderr
+    assert ledger(tmp_path, "SELECT count(*) FROM refresh_removed") == [(0,)]
+
+    after = run_cli(["plex-refresh"], env=env)
+    assert after.returncode == 0, after.stderr
+    assert stub_plex.put_keys() == ["101"]
+
+
+def test_explain_shows_the_rejected_ids_and_asks_with_them(
+    tmp_path: Path, stub_lrclib: StubLrclib, run_cli: RunCli
+) -> None:
+    lib = tmp_path / "lib"
+    stub_lrclib.search_body = [SIBLING]
+    track = lrc_written_by_a_run(tmp_path, stub_lrclib, run_cli)
+    rejected = run_cli(["reject", track], env=explain_env(lib, stub_lrclib))
+    assert rejected.returncode == 0, rejected.stderr
+
+    proc = run_cli(["explain", track], env=explain_env(lib, stub_lrclib))
+
+    assert proc.returncode == 0, proc.stderr
+    lines = proc.stdout.decode().splitlines()
+    assert "rejected 7" in lines
+    candidates = [line for line in lines if line.startswith("candidate ")]
+    assert [line.split()[1] for line in candidates] == ["7", "8"]
+    assert candidates[0].endswith(" user_rejected")
+    assert " accepted" in candidates[1]
+    assert "verdict synced 8" in lines
+    assert lines.index("rejected 7") < lines.index("verdict synced 8")

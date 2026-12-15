@@ -800,14 +800,18 @@ def write_tracks(
 
 
 def pending_refresh(conn: Connection) -> list[bytes]:
-    """Return the path of each published sidecar whose album Plex hasn't been asked to refresh.
+    """Return the path of each sidecar whose album Plex hasn't been asked to refresh.
 
-    An intent row has no proven file yet, so it waits for its run to publish it.
+    That is each published sidecar still flagged, and each sidecar a reject or remove took away,
+    as its album must still hear that the lyrics are gone. An intent row has no proven file yet,
+    so it waits for its run to publish it.
     """
     rows = _execute(
         conn,
         """
         SELECT path FROM sidecars WHERE status = 'published' AND refresh_pending = 1
+        UNION
+        SELECT path FROM refresh_removed
         ORDER BY path
         """,
         (),
@@ -815,10 +819,24 @@ def pending_refresh(conn: Connection) -> list[bytes]:
     return [bytes(row[0]) for row in rows]
 
 
+def queue_refresh(conn: Connection, paths: list[bytes]) -> None:
+    """Record the sidecars a reject or remove took away, so Plex is told of their albums."""
+    try:
+        conn.execute("BEGIN")
+        conn.executemany(
+            "INSERT OR IGNORE INTO refresh_removed(path) VALUES(?)", [(path,) for path in paths]
+        )
+        conn.execute("COMMIT")
+    except sqlite3.Error as error:
+        _rollback_quietly(conn)
+        raise StateError(_unusable(error)) from None
+
+
 def clear_refresh(conn: Connection, paths: list[bytes]) -> None:
     """Record that Plex accepted a refresh for these sidecars, by exact path, all or none.
 
-    Never by prefix: paths are bytes, and a prefix would also match the folder's subfolders.
+    Never by prefix: paths are bytes, and a prefix would also match the folder's subfolders. A
+    removed sidecar's entry is dropped with them, in the same transaction.
     """
     try:
         conn.execute("BEGIN")
@@ -826,6 +844,7 @@ def clear_refresh(conn: Connection, paths: list[bytes]) -> None:
             "UPDATE sidecars SET refresh_pending = 0 WHERE path = ? AND status = 'published'",
             [(path,) for path in paths],
         )
+        conn.executemany("DELETE FROM refresh_removed WHERE path = ?", [(path,) for path in paths])
         conn.execute("COMMIT")
     except sqlite3.Error as error:
         _rollback_quietly(conn)
