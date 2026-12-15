@@ -83,8 +83,8 @@ dump_init() {
 
   command -v gzip >/dev/null || dump_fail "gzip is needed to check and unpack the dump" 2
 
-  # The port the readiness waits poll when LRCLIB_URL isn't set: LRCLIB_PORT, or with
-  # LRCLIB_COMPOSE_DIR, the port that folder's .env publishes.
+  # The port the readiness waits poll when LRCLIB_URL isn't set: LRCLIB_PORT, or the port the
+  # .env compose reads publishes, the folder's with LRCLIB_COMPOSE_DIR, else the checkout's.
   dump_port=${LRCLIB_PORT:-3300}
   if [ -n "${LRCLIB_COMPOSE_DIR:-}" ]; then
     # A one-file install's folder: its own compose.yaml and its own .env, which compose reads from
@@ -138,6 +138,15 @@ dump_init() {
     if [ -z "${LRCLIB_STOP:-}" ] || [ -z "${LRCLIB_START:-}" ]; then
       "${compose[@]}" config -q lrclib >/dev/null ||
         dump_fail "docker compose can't read $compose_dir/compose.yaml; fix that, or set LRCLIB_STOP and LRCLIB_START" 2
+    fi
+    # The checkout's compose also reads the checkout's .env, and publishes its LRCLIB_PORT when the
+    # script isn't given one, so when compose starts LRCLIB the waits poll the port it resolves.
+    if [ -z "${LRCLIB_COMPOSE_DIR:-}" ] && [ -z "${LRCLIB_START:-}" ] &&
+      [ -z "${LRCLIB_URL:-}" ] && [ -z "${LRCLIB_PORT:-}" ]; then
+      out=$("${compose[@]}" config --environment) ||
+        dump_fail "docker compose can't read $compose_dir/compose.yaml and its .env, so nothing was changed" 2
+      out=$(sed -n 's/^LRCLIB_PORT=//p' <<<"$out")
+      dump_port=${out:-3300}
     fi
   fi
 

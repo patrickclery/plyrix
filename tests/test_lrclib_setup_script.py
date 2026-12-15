@@ -1110,6 +1110,34 @@ def test_a_one_file_installs_waits_poll_the_port_its_env_publishes(
 
 
 @pytest.mark.skipif(shutil.which("docker") is None, reason="docker is not on PATH")
+def test_a_checkout_installs_waits_poll_the_port_its_env_publishes(
+    setup: Setup, stub_lrclib: StubLrclib, tmp_path: Path
+) -> None:
+    # README's Container section has the checkout's .env made from .env.example, which offers
+    # LRCLIB_PORT, and the checkout's compose publishes it. The cron line sets no LRCLIB_URL or
+    # LRCLIB_PORT, so waiting on 3300 would roll every update back.
+    port = stub_lrclib.base_url.rsplit(":", 1)[1].split("/", 1)[0]
+    assert port != "3300"
+    checkout = tmp_path / "checkout"
+    (checkout / "scripts").mkdir(parents=True)
+    shutil.copy2(SCRIPT, checkout / "scripts" / SCRIPT.name)
+    shutil.copytree(ROOT / "scripts" / "lib", checkout / "scripts" / "lib")
+    shutil.copy2(ROOT / "compose.yaml", checkout / "compose.yaml")
+    (checkout / ".env").write_text(f"LRCLIB_PORT={port}\n", encoding="utf-8")
+    folder_docker(setup)
+
+    proc = subprocess.run(
+        [str(checkout / "scripts" / SCRIPT.name), NAME],
+        env={**folder_env(setup), "LRCLIB_READY_TIMEOUT": "5"},
+        capture_output=True, text=True, check=False, timeout=120,
+    )  # fmt: skip
+
+    assert proc.returncode == 0, proc.stderr
+    assert any(probe["path"] == "/api/search" for probe in stub_lrclib.probes)
+    assert (setup.data / "db.sqlite3").read_bytes() == setup.db_bytes
+
+
+@pytest.mark.skipif(shutil.which("docker") is None, reason="docker is not on PATH")
 @pytest.mark.parametrize(
     ("given", "named"),
     [

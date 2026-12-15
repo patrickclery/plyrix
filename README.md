@@ -440,7 +440,7 @@ These are the script's own, read from its environment. The setup script reads th
 | `LRCLIB_START` | The command that starts LRCLIB | `docker compose up -d --no-build --no-deps lrclib` |
 | `LRCLIB_COMPOSE_DIR` | A one-file install's folder, whose `compose.yaml` and `.env` the stop, start and build use | unset: the checkout's `compose.yaml` |
 | `LRCLIB_CONTAINER` | `1` when the script runs in a container that compose starts before LRCLIB: no docker command runs, LRCLIB is never asked anything, and `lrclib-setup.sh` exits 0 at once when a database is in place | `0` |
-| `LRCLIB_URL` | LRCLIB's API, for the readiness waits | `http://127.0.0.1:3300/api`, on `LRCLIB_PORT`, or with `LRCLIB_COMPOSE_DIR` on that folder's `.env` port |
+| `LRCLIB_URL` | LRCLIB's API, for the readiness waits | `http://127.0.0.1:3300/api`, on `LRCLIB_PORT`, or else on the port of the `.env` compose reads: that folder's with `LRCLIB_COMPOSE_DIR`, else the checkout's |
 | `LRCLIB_PORT` | The loopback port LRCLIB is published on | `3300` |
 | `LRCLIB_USER` | `uid:gid` LRCLIB runs as, passed to compose | `1000:1000` |
 | `LRCLIB_DOWNLOAD_RETRIES` | Download attempts in a row that add no bytes before giving up | `10` |
