@@ -2,16 +2,15 @@
 
 import hashlib
 import json
-import math
 import os
 import sys
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field, replace
 
 import requests
 
-from plyrix import __version__, lrc, lrclib, matching, sidecars, tags, walker
+from plyrix import __version__, lookup, lrc, lrclib, matching, sidecars, tags, walker
 from plyrix.config import Settings
 from plyrix.domain import (
     MATCHER_VERSION,
@@ -42,7 +41,6 @@ from plyrix.domain import (
     stale_lookup_due,
     tags_fingerprint,
 )
-from plyrix.lrclib import Status
 from plyrix.state import db
 
 # Failed lookups with no successful search between them. A track settled by /api/get alone doesn't
@@ -51,19 +49,12 @@ MAX_UNAVAILABLE_IN_A_ROW = 5
 # A commit cost about 96 ms on the tested pool, so results are written in batches. A kill loses at
 # most one batch, which costs only lookups.
 FLUSH_EVERY = 200
-# The most rows /api/search returns (SEARCH_RESULT_LIMIT on the pinned rev), with no paging.
-_SEARCH_PAGE = 20
 END_FINISHED = "finished"
 END_LRCLIB_UNAVAILABLE = "lrclib_unavailable"
 END_BUDGET = "budget"
 _WRITTEN = "written"
 _EMPTY_SHA256 = hashlib.sha256(b"").hexdigest()
 _NO_MATCH_PREFIX = "no_match_"
-_PREFLIGHT_STOPS = {
-    lrclib.Preflight.UNAVAILABLE: "LRCLIB is not answering at lrclib_url (PLYRIX_LRCLIB_URL)",
-    lrclib.Preflight.INDEX_NOT_READY: "LRCLIB is unavailable or still rebuilding its search index",
-    lrclib.Preflight.NO_TRACKS: "LRCLIB holds no tracks, so load a dump first",
-}
 
 
 @dataclass
@@ -298,7 +289,7 @@ def run(
     # Before the ledger opens, as a false miss under a dump id would never be looked up again.
     readiness = lrclib.preflight(session, base_url)
     if readiness is not lrclib.Preflight.READY:
-        raise PreflightStop(f"plyrix: {_PREFLIGHT_STOPS[readiness]}; nothing was recorded")
+        raise PreflightStop(f"plyrix: {lookup.PREFLIGHT_STOPS[readiness]}; nothing was recorded")
     conn = (db.connect_snapshot if settings.dry_run else db.connect)(settings.state_db)
     try:
         dump_id = _run_dump_id(settings, conn)
@@ -748,14 +739,13 @@ def _tags_of(path: bytes) -> TrackTags | str:
 
 def _look_up(job: _Job, track: Track, found: TrackTags, audio: _Audio, txt: SidecarState) -> str:
     """Ask LRCLIB about one track, act on the answer, and return the count it ended in."""
-    artist = lookup_artist(found.artist, found.albumartist)
-    title = (found.title or "").strip()
-    duration = found.duration
-    if artist is None or not title or duration is None or not _is_usable_duration(duration):
+    query = lookup.query_for(found)
+    if query is None:
         _remember(job, audio, Outcome.UNTAGGED)
         return "untagged"
+    duration = query.duration
 
-    answered = _lookup(job, artist, title, found.album, duration)
+    answered = _lookup(job, query.artist, query.title, found.album, duration)
     if answered is None:
         return "unavailable"
     verdict, rejected = answered
@@ -889,52 +879,20 @@ def _lookup(
 ) -> tuple[matching.Verdict, bool] | None:
     """Find the best row for a track, or return None when any step of asking failed.
 
-    Every row found so far is judged together after each step, stopping at a valid synced one. A
-    failed step throws away what the others found, as the search might have held a synced row, and
-    a miss recorded now would stay settled under a set dump id.
-
     The flag says the server refused a step and no row was seen, which is a miss for that reason.
 
     Only a lookup that finished and reached a successful search says the server is well, so nothing
     else resets the count of failures.
     """
-    wanted_album = (album or "").strip() or None
-    records: list[dict[str, object]] = []
-    rejected = searched = False
-    verdict = matching.judge(records, artist, title, wanted_album, duration)
-    for status, rows, is_search in _answers(job, artist, title, wanted_album, duration):
-        if status is Status.UNAVAILABLE:
-            job.unavailable_in_a_row += 1
-            return None
-        rejected = rejected or status is Status.REJECTED
-        searched = searched or (is_search and status is Status.FOUND)
-        records.extend(rows)
-        verdict = matching.judge(records, artist, title, wanted_album, duration)
-        if verdict.synced is not None:
-            break
-    if searched:
+    query = lookup.Query(artist, title, (album or "").strip() or None, duration)
+    found = lookup.find(job.session, job.base_url, query)
+    if found.unavailable:
+        job.unavailable_in_a_row += 1
+        return None
+    if found.searched:
         job.unavailable_in_a_row = 0
     _action(job, "looked_up")
-    return verdict, rejected and not records
-
-
-def _answers(
-    job: _Job, artist: str, title: str, album: str | None, duration: float
-) -> Iterator[tuple[Status, list[dict[str, object]], bool]]:
-    """Ask LRCLIB each step of the plan in turn, so a caller that stops also stops the requests.
-
-    Each answer is a status, its rows, and whether it came from a search.
-    """
-    session, base = job.session, job.base_url
-    for step_artist, step_title, step_album in matching.lookup_steps(artist, title, album):
-        status, record = lrclib.get(session, base, step_artist, step_title, step_album, duration)
-        yield status, [] if record is None else [record], False
-    search_artist, search_title = matching.search_form(artist, title)
-    status, rows = lrclib.search(session, base, search_artist, search_title)
-    yield status, rows or [], True
-    if album and rows is not None and len(rows) >= _SEARCH_PAGE:
-        status, rows = lrclib.search(session, base, search_artist, search_title, album)
-        yield status, rows or [], True
+    return found.verdict, found.server_rejected
 
 
 def _remember(
@@ -1068,7 +1026,7 @@ def _revalidate(job: _Job, track: Track, owned: db.OwnedRow, audio: _Audio) -> s
     if isinstance(found, str):
         return found
     duration = found.duration
-    if duration is None or not _is_usable_duration(duration):
+    if duration is None or not lookup.is_usable_duration(duration):
         return Outcome.SYNCED.value
     audio = _with_tags(audio, found)
     try:
@@ -1172,7 +1130,7 @@ def _check_lrc(job: _Job, track: Track) -> _CheckedLrc | str | None:
     if (
         sidecar is None
         or duration is None
-        or not _is_usable_duration(duration)
+        or not lookup.is_usable_duration(duration)
         or lrc.validate(sidecar.text, duration) is not None
     ):
         return None
@@ -1368,10 +1326,6 @@ def _warn_about_no_atomic_publish(counts: Counts) -> None:
             "filesystem can't publish one atomically; nothing was overwritten",
             file=sys.stderr,
         )
-
-
-def _is_usable_duration(duration: float) -> bool:
-    return math.isfinite(duration) and duration > 0
 
 
 def _sidecar_path(track: Track, kind: Kind) -> bytes:

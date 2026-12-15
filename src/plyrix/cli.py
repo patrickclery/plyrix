@@ -13,6 +13,7 @@ from plyrix import (
     config,
     dbupdate,
     doctor,
+    explain,
     guard,
     health,
     hook,
@@ -1081,6 +1082,42 @@ def plex_check(
     reply, counts, verdicts = refresh.check(session, settings, targets)
     shown = verdicts if verbose else []
     _finish_check(settings, report_path, started_at, reply, counts, shown)
+
+
+@app.command("explain")
+def explain_track(
+    # A str, because a Path would turn an empty argument into the working directory.
+    path: Annotated[
+        str,
+        typer.Argument(metavar="PATH", help="A track in the music root, or its .lrc or .txt."),
+    ],
+    config_file: Annotated[
+        Path | None, typer.Option("--config", help="TOML config file to read.")
+    ] = None,
+    state_db: Annotated[
+        Path | None, typer.Option("--state-db", help="State database, outside the library.")
+    ] = None,
+    lrclib_url: Annotated[
+        str | None, typer.Option("--lrclib-url", help="Base URL of your local LRCLIB.")
+    ] = None,
+) -> None:
+    """Show why one track did or did not get lyrics. Changes nothing."""
+    config.warn_unknown_env(os.environ)
+    flags = {"state_db": state_db, "lrclib_url": lrclib_url}
+    overrides: dict[str, object] = {k: v for k, v in flags.items() if v is not None}
+    # Load with no PATH, as a PATH to a file would make it the music root when none is configured.
+    try:
+        settings, _ = config.Settings.load(None, overrides, config_file)
+    except config.ConfigError as error:
+        _stop(error.message, 2)
+    inside, _ = config.contain(settings, [path])
+    if not inside:
+        _stop("plyrix: the path to explain must be inside music_root (PLYRIX_MUSIC_ROOT)", 2)
+    guard.install([settings.music_root], read_only=True)
+    explained = explain.account(settings, inside[0])
+    for line in explained.lines:
+        typer.echo(line)
+    raise typer.Exit(explained.code)
 
 
 @app.command("doctor")
