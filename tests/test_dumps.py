@@ -34,7 +34,7 @@ from lrclib_fixture import (  # noqa: F401
     listing,
     make_db,
 )
-from plyrix import dumps
+from plyrix import __version__, dumps
 
 if TYPE_CHECKING:
     from _typeshed import WriteableBuffer
@@ -621,3 +621,70 @@ def test_lrclib_newest_needs_no_settings_and_writes_nothing(
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout.decode().startswith(f"newest {NEW} ")
     assert list(config_home.iterdir()) == [] and list(state_home.iterdir()) == []
+
+
+def test_lrclib_newest_with_no_dump_exits_1_and_leaks_no_response_text(
+    run_cli: RunCli,
+    dump_server: DumpServer,  # noqa: F811
+) -> None:
+    empty = listing()
+    broken = f"<html>{CANARY}</html>".encode()
+    for status, body in ((200, empty), (500, broken)):
+        dump_server.listing_status = status
+        dump_server.listing_body = body
+
+        proc = run_cli(newest_args(dump_server))
+
+        assert proc.returncode == 1
+        assert proc.stdout == b""
+        lines = proc.stderr.decode().splitlines()
+        assert len(lines) == 1 and lines[0].startswith("plyrix: ")
+        assert CANARY.encode() not in proc.stdout + proc.stderr
+    assert [r for r in dump_server.requests if r[1] != "/listing"] == []
+
+
+def test_lrclib_newest_refuses_a_dump_the_pin_cant_serve(
+    run_cli: RunCli,
+    tmp_path: Path,
+    dump_server: DumpServer,  # noqa: F811
+) -> None:
+    offer_db(dump_server, tmp_path, NEW, user_version=9)
+    too_new = run_cli(newest_args(dump_server))
+
+    dump_server.offer(NEW, gzip.compress(b"x" * 500))
+    not_sqlite = run_cli(newest_args(dump_server))
+
+    for proc in (too_new, not_sqlite):
+        assert proc.returncode == 1
+        assert proc.stdout.decode().splitlines() == [f"refused {NEW}"]
+        assert len(proc.stderr.decode().splitlines()) == 1
+    assert b"user_version is 9" in too_new.stderr
+
+
+@pytest.mark.parametrize(
+    ("args", "flag"),
+    [
+        (["--listing", "file:///etc/passwd", "--base", "http://x"], b"--listing"),
+        (["--listing", "http://x/listing", "--base", "ftp://x"], b"--base"),
+    ],
+)
+def test_lrclib_newest_refuses_a_url_that_isnt_http(
+    run_cli: RunCli,
+    dump_server: DumpServer,  # noqa: F811
+    args: list[str],
+    flag: bytes,
+) -> None:
+    proc = run_cli(["lrclib-newest", *args])
+
+    assert proc.returncode == 2
+    assert proc.stdout == b""
+    assert flag in proc.stderr and proc.stderr.startswith(b"plyrix: ")
+    assert dump_server.requests == []
+
+
+def test_version_prints_the_package_version(run_cli: RunCli) -> None:
+    proc = run_cli(["--version"])
+
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.decode() == f"plyrix {__version__}\n"
+    assert proc.stderr == b""

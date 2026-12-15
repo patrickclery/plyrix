@@ -87,8 +87,24 @@ NOT_A_LIDARR_EVENT = (
 app = typer.Typer(pretty_exceptions_enable=False, add_completion=False, help=HELP)
 
 
+def _print_version(show: bool) -> None:
+    if show:
+        typer.echo(f"plyrix {__version__}")
+        raise typer.Exit(0)
+
+
 @app.callback()
-def main() -> None:
+def main(
+    version: Annotated[
+        bool,
+        typer.Option(
+            "--version",
+            callback=_print_version,
+            is_eager=True,
+            help="Print the plyrix version and exit.",
+        ),
+    ] = False,
+) -> None:
     """Keep later commands as named subcommands."""
 
 
