@@ -23,7 +23,7 @@ from test_workflows import ancestors, is_publishing
 ROOT = Path(__file__).resolve().parents[1]
 RELEASE = ROOT / ".github" / "workflows" / "release.yml"
 RELEASING = ROOT / "RELEASING.md"
-OVERRIDE = ROOT / "examples" / "compose.release.yaml"
+COMPOSE = ROOT / "compose.yaml"
 ORDER = ["verify", "dist", "image-check", "pypi", "image-publish", "github-release"]
 CHECKS = ("verify", "dist", "image-check")
 PUBLISH = ("pypi", "image-publish", "github-release")
@@ -345,9 +345,13 @@ def test_the_github_release_uses_the_tag_message_as_notes() -> None:
 
 def test_the_versions_agree() -> None:
     assert plyrix.__version__ == pyproject_version()
-    match = re.search(rf"image: {re.escape(IMAGE)}:(\S+)", OVERRIDE.read_text(encoding="utf-8"))
-    assert match is not None
-    assert match.group(1) == pyproject_version()
+    lines = [
+        line
+        for line in COMPOSE.read_text(encoding="utf-8").splitlines()
+        if not line.lstrip().startswith("#")
+    ]
+    tags = [m.group(1) for line in lines for m in re.finditer(rf"{re.escape(IMAGE)}:(\S+)", line)]
+    assert tags == [pyproject_version()]
 
 
 def test_releasing_documents_the_hand_procedure() -> None:
@@ -358,7 +362,7 @@ def test_releasing_documents_the_hand_procedure() -> None:
         "chore(release): vX.Y.Z",
         "scripts/publish-check.sh --release vX.Y.Z",
         "src/plyrix/__init__.py",
-        "examples/compose.release.yaml",
+        "compose.yaml",
         "v0.1.0",
         "release-please",
         "pypi",
@@ -550,7 +554,7 @@ def test_the_clone_is_left_without_a_venv_in_the_tree(clone: Clone) -> None:
     assert clone.git("status", "--porcelain") == ""
 
 
-def test_the_release_override_runs_the_ghcr_image(tmp_path: Path) -> None:
+def test_compose_runs_the_release_image_and_builds_only_lrclib(tmp_path: Path) -> None:
     if shutil.which("docker") is None:
         pytest.skip("docker is not on PATH")
     env = {
@@ -564,9 +568,7 @@ def test_the_release_override_runs_the_ghcr_image(tmp_path: Path) -> None:
             "docker",
             "compose",
             "-f",
-            str(ROOT / "compose.yaml"),
-            "-f",
-            str(OVERRIDE),
+            str(COMPOSE),
             "--profile",
             "tools",
             "config",
@@ -581,9 +583,10 @@ def test_the_release_override_runs_the_ghcr_image(tmp_path: Path) -> None:
     )
     assert proc.returncode == 0, proc.stderr
     services = yaml.safe_load(proc.stdout)["services"]
-    assert services["plyrix"]["image"] == f"{IMAGE}:{pyproject_version()}"
-    assert "build" not in services["plyrix"]
-    assert services["plyrix"]["pull_policy"] == "missing"
+    for name in ("lrclib-setup", "plyrix-watch", "plyrix-cron", "plyrix"):
+        assert services[name]["image"] == f"{IMAGE}:{pyproject_version()}", name
+        assert "build" not in services[name], name
+        assert services[name]["pull_policy"] == "missing", name
     # D-19: LRCLIB is still built from the pinned upstream commit.
     lrclib = services["lrclib"]
     assert lrclib["build"]["context"].startswith("https://github.com/tranxuanthang/lrclib.git#")

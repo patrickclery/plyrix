@@ -13,7 +13,7 @@
 #   publish-check.sh --release vX.Y.Z
 #                          before a release tag push: the tag is annotated and at HEAD, its version
 #                          equals pyproject.toml's, plyrix.__version__ and the image tag in
-#                          examples/compose.release.yaml, its message (the release notes) passes
+#                          compose.yaml, its message (the release notes) passes
 #                          scripts/check_public_text.py, `uv lock --check` passes, and the tag
 #                          isn't on origin yet; then the full gate on HEAD
 #   publish-check.sh --external DIR BASE
@@ -198,10 +198,9 @@ release_mode() {
   [ "$pyproject" = "$version" ] || fail "$tag is $version, but pyproject.toml says $pyproject"
   module=$(uv run --quiet python -c 'import plyrix; print(plyrix.__version__)')
   [ "$module" = "$version" ] || fail "$tag is $version, but plyrix.__version__ is $module"
-  image=$(sed -n 's|^ *image: ghcr.io/patrickclery/plyrix:\([^ ]*\) *$|\1|p' \
-    examples/compose.release.yaml)
-  [ "$image" = "$version" ] ||
-    fail "$tag is $version, but examples/compose.release.yaml runs ${image:-no plyrix image}"
+  image=$(sed -n 's|^[^#]*ghcr\.io/patrickclery/plyrix:\([^ "]*\).*$|\1|p' compose.yaml)
+  [ "$(printf '%s\n' "$image" | grep -c .)" -eq 1 ] && [ "$image" = "$version" ] ||
+    fail "$tag is $version, but compose.yaml runs ${image:-no plyrix image}"
   ok "versions agree"
 
   uv lock --check --quiet || fail "uv.lock is out of date; run uv lock and commit"
