@@ -75,18 +75,17 @@ docker compose run --rm plyrix run
 
 plyrix needs a local [LRCLIB](https://github.com/tranxuanthang/lrclib) loaded with the official dump, and never bundles or mirrors the dump. The lyrics come from LRCLIB and its contributors.
 
-The steps below run from a checkout of this repo: `git clone https://github.com/patrickclery/plyrix.git`, then `cd plyrix`.
+These steps are for an install without the Quickstart's compose file, such as a package install, and run from a checkout of this repo: `git clone https://github.com/patrickclery/plyrix.git`, then `cd plyrix`.
 
 1. Pick a folder for LRCLIB's data on a disk with room, and make it as the user that will own it, for example `mkdir /srv/lrclib`.
 2. Build LRCLIB at the pinned upstream commit `e1d863afc430392c8b2f97bea72139292d498432`. This builds from source and pulls no LRCLIB image.
-3. Open https://lrclib.net/db-dumps in a browser and copy the newest file name. The page needs JavaScript, so the script can't look it up. Without a browser, the JSON listing that page reads holds the same names; `scripts/lrclib-update.sh` names it as its default `LRCLIB_DUMP_LISTING`. Its host may change, so the page stays the reference.
-4. Run `scripts/lrclib-setup.sh` with that name. It checks the folder and its free space with `plyrix doctor --lrclib-data` first, then downloads, checks and loads the dump, starts LRCLIB and waits until its search index is ready, which can take hours.
-5. When plyrix is configured, setup records the loaded dump in plyrix's state, and runs use it with no setting. Otherwise run `plyrix lrclib-record NAME --status live` once plyrix is configured, and until then set `dump_id` to that name, with `PLYRIX_DUMP_ID` or in the config file. A dump recorded live wins over a `dump_id` set with `PLYRIX_DUMP_ID` or in the config file, so an update's new dump is used even with `dump_id` still set, and the run warns once that it ignored it. Only `--dump-id` on the command line overrides the live record, for one run. To keep the dump current from then on, see Keeping LRCLIB current.
+3. Run `scripts/lrclib-setup.sh` with no argument. It finds the newest dump in the listing that LRCLIB's db-dumps page, https://lrclib.net/db-dumps, reads, checks the folder and its free space with `plyrix doctor --lrclib-data` using that dump's exact sizes, then downloads, checks and loads the dump, starts LRCLIB and waits until its search index is ready, which can take hours. Give it a dump's file name as its one argument to load that dump instead.
+4. When plyrix is configured, setup records the loaded dump in plyrix's state, and runs use it with no setting. Otherwise run `plyrix lrclib-record NAME --status live` once plyrix is configured, and until then set `dump_id` to that name, with `PLYRIX_DUMP_ID` or in the config file. A dump recorded live wins over a `dump_id` set with `PLYRIX_DUMP_ID` or in the config file, so an update's new dump is used even with `dump_id` still set, and the run warns once that it ignored it. Only `--dump-id` on the command line overrides the live record, for one run. To keep the dump current from then on, see Keeping LRCLIB current.
 
 ```sh
 export LRCLIB_DATA=/srv/lrclib
 MUSIC_ROOT=/nonexistent STATE_DIR=/nonexistent docker compose build lrclib
-PLYRIX="uv run plyrix" scripts/lrclib-setup.sh lrclib-db-dump-20260101T000000Z.sqlite3.gz
+PLYRIX="uv run plyrix" scripts/lrclib-setup.sh
 ```
 
 Run these from the checkout. Compose checks every service's variables for any command, and only plyrix's own container uses `MUSIC_ROOT` and `STATE_DIR`, so placeholders do for building LRCLIB. The script supplies the same placeholders when it builds, stops and starts LRCLIB, and checks that compose can read the file before it downloads anything. It runs `docker compose build lrclib` before the download, which is quick once the image exists, and starts LRCLIB after the swap with `--no-build`, so that start can't fail on reaching GitHub with the new database in place. If LRCLIB doesn't start, the script says so and prints the command to start it. LRCLIB then answers at `http://localhost:3300/api` on this host only. Only the first start builds the search index; after a stop and restart LRCLIB reuses it, and search answered again within a minute on the clean install. A download that breaks part way, on a dropped connection, a stream error, a timeout or a server error, is retried with a growing wait and resumes from the bytes already on disk; by default the script gives up after 10 attempts in a row that add nothing (`LRCLIB_DOWNLOAD_RETRIES`, with `LRCLIB_RETRY_SECONDS` for the first wait). A partial download is never deleted: one that can't be finished is kept, and running the script again resumes it. If the server answers a fresh range request with the whole file, it can't resume, so the script stops, keeps the partial and prints the command to delete it and start from zero. A finished download must match the server's size and pass `gzip -t`; one that is full size but corrupt is deleted, and nothing that fails a check ever replaces a working database. The script keeps the download and prints how to delete it.
@@ -130,9 +129,19 @@ The service runs `plyrix run` at idle IO priority, then `plyrix plex-refresh` af
 
 ### Container
 
-Install Docker with Docker's own steps, https://docs.docker.com/engine/install/, and run these commands as a user in the `docker` group, or with rootless Docker.
+The Quickstart above runs the released image. This section builds plyrix from a checkout of this repo instead, for a change you made or a host that can't reach the registry. Install Docker with Docker's own steps, https://docs.docker.com/engine/install/, and run these commands as a user in the `docker` group, or with rootless Docker.
 
-The released plyrix image is `ghcr.io/patrickclery/plyrix:0.1.0`, for `linux/amd64` and `linux/arm64`. `compose.yaml` runs it, and pulls it only when the host doesn't have it. To build plyrix from this checkout instead, add `-f compose.build.yaml` to each compose command below, as `docker compose -f compose.yaml -f compose.build.yaml`. LRCLIB's image is always built locally from the pinned commit and published nowhere. Building needs room in Docker's own storage, see Disk space. `compose.yaml` runs plyrix beside the pinned LRCLIB, and reads these variables:
+The released plyrix image is `ghcr.io/patrickclery/plyrix:0.1.0`, for `linux/amd64` and `linux/arm64`. `compose.yaml` runs it, and pulls it only when the host doesn't have it. To build plyrix from this checkout, add `-f compose.build.yaml` to each compose command, as `docker compose -f compose.yaml -f compose.build.yaml`. LRCLIB's image is always built locally from the pinned commit and published nowhere. Building needs room in Docker's own storage, see Disk space.
+
+`compose.yaml` has five services:
+
+- `lrclib-setup` loads LRCLIB's newest dump into `LRCLIB_DATA` on the first `up -d`, and exits at once on every later one. It never sees the music library.
+- `lrclib` is the LRCLIB server, built from the pinned commit and started once the setup has finished.
+- `plyrix-watch` runs `plyrix watch`, for lyrics as music lands.
+- `plyrix-cron` runs cron mode, the daily `plyrix run` and then `plyrix plex-refresh`.
+- `plyrix` is the command line, for `docker compose run`. `up` never starts it.
+
+Copy `.env.example` to `.env` and set these variables there:
 
 | Variable | Meaning | Default |
 |---|---|---|
@@ -140,24 +149,19 @@ The released plyrix image is `ghcr.io/patrickclery/plyrix:0.1.0`, for `linux/amd
 | `STATE_DIR` | plyrix's state folder. Make it first, owned by the container's user. | required |
 | `LRCLIB_DATA` | LRCLIB's data folder, as above. plyrix sees it read-only, so `doctor` can check its disk. | required |
 | `CONTAINER_USER` | `uid:gid` plyrix runs as. Use a `STATE_DIR` that uid owns. | `1000:1000` |
+| `LRCLIB_USER` | `uid:gid` LRCLIB and its setup run as. Keep it the same uid as `CONTAINER_USER`, as the setup writes plyrix's state database as this user. | `1000:1000` |
 | `CRON_SCHEDULE` | When cron mode runs, as a cron expression | `@daily` |
-| `PLEX_TOKEN_FILE` | The file holding the Plex token | `./secrets/plyrix_plex_token` |
+| `PLEX_TOKEN_FILE` | The file holding the Plex token. There is no default file: unset means no Plex. | unset |
 
-The library must already exist at `MUSIC_ROOT`, writable by uid 1000, or by the uid in `CONTAINER_USER`, as plyrix writes sidecars beside the tracks; the commands below make the state, config and secrets folders, not the library. Put plyrix's settings, such as the Plex URL and section, in `config/plyrix/config.toml` in the checkout. Put the Plex token in `secrets/plyrix_plex_token`, or point `PLEX_TOKEN_FILE` at another file. Leave the file empty when not using Plex, as an empty token counts as unset. Compose mounts that file as it is on the host, so it must be readable by uid 1000, or by the uid in `CONTAINER_USER`, for example owned by that uid with mode `0400`. The library is mounted writable, because sidecars sit beside the tracks. The code that reads audio cannot write, and the only writer creates `.lrc` and `.txt` files; the write tripwire guards the mount.
+The library must already exist at `MUSIC_ROOT`, writable by uid 1000, or by the uid in `CONTAINER_USER`, as plyrix writes sidecars beside the tracks; make it and the other folders first, as in the Quickstart. Put plyrix's settings, such as the Plex URL and section, in `config/plyrix/config.toml` in the checkout. Keep the Plex token in a file of its own and point `PLEX_TOKEN_FILE` at it, never at the environment or `.env`. Compose mounts that file as it is on the host, so it must be readable by uid 1000, or by the uid in `CONTAINER_USER`, for example owned by that uid with mode `0400`. The library is mounted writable, because sidecars sit beside the tracks. The code that reads audio cannot write, and the only writer creates `.lrc` and `.txt` files; the write tripwire guards the mount.
 
 ```sh
-export MUSIC_ROOT=/srv/music STATE_DIR=/srv/plyrix-state LRCLIB_DATA=/srv/lrclib
-mkdir -p "$STATE_DIR" config/plyrix secrets
-touch secrets/plyrix_plex_token && chmod 0400 secrets/plyrix_plex_token
-docker compose build
-PLYRIX="docker compose -f $PWD/compose.yaml run --rm --no-deps plyrix" \
-  scripts/lrclib-setup.sh lrclib-db-dump-20260101T000000Z.sqlite3.gz
-docker compose run --rm plyrix doctor
-docker compose run --rm plyrix run
-docker compose up -d
+docker compose -f compose.yaml -f compose.build.yaml up -d
+docker compose -f compose.yaml -f compose.build.yaml run --rm plyrix doctor
+docker compose -f compose.yaml -f compose.build.yaml run --rm plyrix run
 ```
 
-The setup script runs doctor through compose with `--no-deps`, so doctor neither starts LRCLIB nor waits for it to be healthy, which can take hours while LRCLIB builds its search index. Started on an empty folder, LRCLIB makes an empty database and reports healthy, and doctor then reports that database as empty and exits 1. `$PWD/compose.yaml` stands for this checkout's absolute path, so the command works from any folder. `docker compose run --rm plyrix run` runs once. Because LRCLIB's service sets `pull_policy: build`, every `up` rebuilds its image, and the build fetches its pinned source from GitHub; `docker compose up -d --no-build` starts the images already built without that. plyrix's image is pulled once, when the host doesn't have it. `docker compose up -d` starts cron mode, which runs `plyrix run` and then `plyrix plex-refresh` on `CRON_SCHEDULE`, at idle IO priority where the filesystem honours it. In cron mode, the scheduler's "job succeeded" or "job failed" line reflects only `plex-refresh`, the last command, so read the run's counts lines in the container's log, or its `report_file`, for the run's own result. Cron mode logs "process reaping disabled, not pid 1" at start, which is harmless: tini is pid 1 and reaps. Through compose, doctor's `--lrclib-data` check says the folder can't be written from here, because plyrix sees LRCLIB's data read-only; that line is expected. The LRCLIB update script runs on the host, not in this cron, as it stops and starts LRCLIB; see Keeping LRCLIB current.
+`docker compose run --rm plyrix run` runs once. Because LRCLIB's service sets `pull_policy: build`, every `up` rebuilds its image, and the build fetches its pinned source from GitHub; `docker compose up -d --no-build` starts the images already built without that. plyrix's image is pulled once, when the host doesn't have it. Cron mode runs `plyrix run` and then `plyrix plex-refresh` on `CRON_SCHEDULE`, at idle IO priority where the filesystem honours it. In cron mode, the scheduler's "job succeeded" or "job failed" line reflects only `plex-refresh`, the last command, so read the run's counts lines in the container's log, or its `report_file`, for the run's own result. Cron mode logs "process reaping disabled, not pid 1" at start, which is harmless: tini is pid 1 and reaps. Through compose, doctor's `--lrclib-data` check says the folder can't be written from here, because plyrix sees LRCLIB's data read-only; that line is expected. The LRCLIB update script runs on the host, not in this cron, as it stops and starts LRCLIB; see Keeping LRCLIB current.
 
 ## Run
 
@@ -308,7 +312,7 @@ Plex answers many requests without checking the token, so a token can only be pr
 
 ## Watching for new music
 
-`plyrix watch` runs until you stop it, and gets lyrics for music as it lands in `music_root`, with no manual run. From a checkout it is `uv run plyrix watch`. With the compose file it is `docker compose run --rm plyrix watch` for now; a later release adds a service. Ctrl-C, SIGTERM or SIGHUP stops it cleanly. It reads the same settings as `plyrix run`, and exits with code 2 under `dry_run`, or when `music_root` is not a folder.
+`plyrix watch` runs until you stop it, and gets lyrics for music as it lands in `music_root`, with no manual run. From a checkout it is `uv run plyrix watch`. With the compose file it is the `plyrix-watch` service, which `docker compose up -d` starts. Its health check runs `plyrix health`, and `docker compose ps` shows it as `(healthy)`. Ctrl-C, SIGTERM or SIGHUP stops it cleanly. It reads the same settings as `plyrix run`, and exits with code 2 under `dry_run`, or when `music_root` is not a folder.
 
 ### What it does
 

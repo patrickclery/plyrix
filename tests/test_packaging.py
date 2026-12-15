@@ -245,6 +245,11 @@ def test_install_credits_lrclib_and_names_the_setup_steps() -> None:
     assert "plyrix doctor --lrclib-data" in section
     assert "docker compose build lrclib" in section
     assert "dump_id" in section
+    # No browser step: the setup finds the newest dump itself.
+    flat = " ".join(section.split())
+    assert "in a browser" not in flat
+    assert "copy the newest file name" not in flat
+    assert "scripts/lrclib-setup.sh` with no argument" in flat
 
 
 def quickstart() -> str:
@@ -1217,27 +1222,48 @@ def test_readme_container_install() -> None:
     flat = " ".join(section.split())
 
     for needed in (
-        "docker compose build",
-        "docker compose run --rm plyrix doctor",
-        "docker compose run --rm plyrix run",
-        "docker compose up -d",
+        "docker compose -f compose.yaml -f compose.build.yaml up -d",
+        "docker compose -f compose.yaml -f compose.build.yaml run --rm plyrix doctor",
+        "docker compose -f compose.yaml -f compose.build.yaml run --rm plyrix run",
+        "`lrclib-setup`",
+        "`lrclib`",
+        "`plyrix-watch`",
+        "`plyrix-cron`",
+        "`plyrix`",
+        ".env.example",
         "CRON_SCHEDULE",
-        "--no-deps",
         "MUSIC_ROOT",
         "STATE_DIR",
         "PLEX_TOKEN_FILE",
         "CONTAINER_USER",
+        "LRCLIB_USER",
         "config/plyrix/config.toml",
     ):
         assert needed in section, needed
     assert "readable by uid 1000" in flat
     assert f"ghcr.io/patrickclery/plyrix:{VERSION}" in flat
     assert "`linux/amd64` and `linux/arm64`" in flat
-    assert "docker compose -f compose.yaml -f compose.build.yaml" in flat
     assert "examples/compose." not in flat
     assert "built locally" in flat and "published nowhere" in flat
     assert "both services set `pull_policy: build`" not in flat
     assert "writable" in flat
+    # The token has no default file, and the two users are one uid.
+    row = next(line for line in section.splitlines() if line.startswith("| `PLEX_TOKEN_FILE`"))
+    assert "./secrets/plyrix_plex_token" not in section
+    assert "no default" in row.lower() and "no Plex" in row
+    assert "the same uid" in flat
+
+
+def test_watching_names_the_compose_service() -> None:
+    readme = README.read_text(encoding="utf-8")
+    start = readme.index("## Watching for new music")
+    section = readme[start : readme.index("### What it does", start)]
+    flat = " ".join(section.split())
+
+    assert "`plyrix-watch`" in flat
+    assert "`plyrix health`" in flat
+    assert "a later release adds a service" not in flat
+    assert "uv run plyrix watch" in flat
 
 
 # The optional drain line, and the override for a containerized Lidarr (Phase 7 D-20)

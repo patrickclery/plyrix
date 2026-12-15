@@ -363,6 +363,7 @@ def test_releasing_documents_the_hand_procedure() -> None:
         "scripts/publish-check.sh --release vX.Y.Z",
         "src/plyrix/__init__.py",
         "compose.yaml",
+        "the Quickstart's two raw URLs in README",
         "v0.1.0",
         "release-please",
         "pypi",
