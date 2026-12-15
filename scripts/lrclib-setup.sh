@@ -34,7 +34,8 @@
 #   7. Poll LRCLIB's search until its index is ready. If the start or the wait fails on a reload,
 #      the old database set is put back and LRCLIB started on it; a first install has nothing to
 #      put back, so its new database stays in place. Then record the dump live in plyrix when
-#      plyrix is configured, or print the dump_id to configure, delete the previous set, and say
+#      plyrix is configured (in a container, only when this uid owns the state folder,
+#      XDG_STATE_HOME), or print the dump_id to configure, delete the previous set, and say
 #      how to delete the download, which is kept.
 # The run takes the lock lrclib-update.sh takes (exit 75 when it is held; in a container, exit 0
 # when a database is in place, as the update owns it), and first finishes or undoes a swap that a
@@ -215,8 +216,19 @@ if [ "$container" -eq 1 ]; then
 else
   echo "lrclib-setup: LRCLIB is ready with $name"
 fi
+# In a container the setup runs as LRCLIB_USER and plyrix's services as CONTAINER_USER. A record
+# made by a uid other than the state folder's owner would leave a state database those services
+# can't write, so it is left to the plyrix service, which runs as the owner.
+state_owned=1
+if [ "$container" -eq 1 ] && [ -d "${XDG_STATE_HOME:-}" ]; then
+  state_folder=$XDG_STATE_HOME
+  [ ! -d "$state_folder/plyrix" ] || state_folder=$state_folder/plyrix
+  [ "$(stat -c %u "$state_folder")" = "$(id -u)" ] || state_owned=0
+fi
 # plyrix may not be configured yet on a first install, so this only has to work when it is.
-if plyrix_wait "${plyrix_cmd[@]}" lrclib-record "$name" --status live >/dev/null 2>&1; then
+if [ "$state_owned" -eq 0 ]; then
+  recorded="lrclib-setup: STATE_DIR belongs to another uid than LRCLIB_USER, so $name wasn't recorded; keep LRCLIB_USER and CONTAINER_USER the same uid, or run: docker compose run --rm plyrix lrclib-record $name --status live"
+elif plyrix_wait "${plyrix_cmd[@]}" lrclib-record "$name" --status live >/dev/null 2>&1; then
   recorded="lrclib-setup: plyrix recorded $name as LRCLIB's live dump, so dump_id needs no setting"
 else
   recorded="Once plyrix is configured, run: plyrix lrclib-record $name --status live. Until then, set dump_id to $name (PLYRIX_DUMP_ID, or dump_id in the config file)."

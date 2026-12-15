@@ -1587,6 +1587,39 @@ def test_container_mode_with_a_database_in_place_skips_before_any_request(
     assert dump_server.requests == []
 
 
+@pytest.mark.parametrize("other_uid", [False, True])
+def test_container_mode_records_only_as_the_state_folders_owner(
+    setup: Setup,
+    other_uid: bool,
+    dump_server: DumpServer,  # noqa: F811
+) -> None:
+    # The setup runs as LRCLIB_USER; a state database it made as another uid than CONTAINER_USER
+    # would stop plyrix-watch and plyrix-cron writing their own state.
+    first_install(setup)
+    offer_newest(setup, dump_server)
+    env = container_env(setup)
+    Path(env["XDG_STATE_HOME"], "plyrix").mkdir(parents=True)
+    if other_uid:
+        setup.fake(
+            "id", f'[ "$1" = -u ] && echo {os.getuid() + 1} && exit 0\nexec /usr/bin/id "$@"'
+        )
+
+    proc = run_container(setup, **newest_env(setup, dump_server))
+
+    assert proc.returncode == 0, proc.stderr
+    assert (setup.data / "db.sqlite3").read_bytes() == setup.db_bytes
+    records = [line for line in setup.events() if "lrclib-record" in line]
+    if other_uid:
+        assert records == []
+        assert proc.stdout.splitlines()[-2] == (
+            "lrclib-setup: STATE_DIR belongs to another uid than LRCLIB_USER, so "
+            f"{NAME} wasn't recorded; keep LRCLIB_USER and CONTAINER_USER the same uid, or run: "
+            f"docker compose run --rm plyrix lrclib-record {NAME} --status live"
+        )
+    else:
+        assert records == [f"doctor lrclib-record {NAME} --status live"]
+
+
 def test_container_mode_refuses_a_dump_lrclib_cant_serve_before_any_swap(setup: Setup) -> None:
     # The served dump is SQLite, but not LRCLIB's tables, so it passes the header check alone.
     # With no LRCLIB to ask, only lrclib-verify stands between it and a live record.
