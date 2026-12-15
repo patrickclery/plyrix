@@ -101,6 +101,27 @@ def test_a_miss_after_a_fallback_stores_0(
     assert stored_fallback(tmp_path) == [(0,)]
 
 
+def test_an_untagged_track_after_a_fallback_stores_0(
+    tmp_path: Path, stub_lrclib: StubLrclib, run_cli: RunCli
+) -> None:
+    lib = tmp_path / "lib"
+    track = copy_track(lib)
+    stub_lrclib.body = INSTRUMENTAL
+    first = run_lib(run_cli, stub_lrclib, lib)
+    assert first.returncode == 0, first.stderr
+    assert stored_fallback(tmp_path) == [(1,)]
+    shutil.copyfile(FIXTURES / "notags.flac", track)
+
+    second = run_lib(run_cli, stub_lrclib, lib)
+
+    assert second.returncode == 0, second.stderr
+    assert nonzero(second.stdout)["untagged"] == 1
+    with sqlite3.connect(state_db_path(tmp_path)) as conn:
+        assert conn.execute("SELECT outcome, lrclib_id, title_fallback FROM tracks").fetchall() == [
+            ("untagged", None, 0)
+        ]
+
+
 def test_a_row_whose_timing_failed_is_no_fallback_even_with_a_remaster_title(
     tmp_path: Path, stub_lrclib: StubLrclib, run_cli: RunCli
 ) -> None:

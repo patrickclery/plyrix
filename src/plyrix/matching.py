@@ -331,12 +331,15 @@ def recorded_fallback(
 ) -> bool | None:
     """Say what a track's result records as its title fallback: None keeps the stored value (D-28).
 
-    A no_match records False whatever its id, as that id may be an accepted row whose timing failed.
+    A result that gave the track no lyrics (no_match, untagged, unreadable) records False, whatever
+    its id, as a no_match's id may be an accepted row whose timing failed. Any other result records
+    whether its id came through a fallback, and keeps the stored value when it names no id or no
+    lookup was made, as a .lrc kept on disk still came from the row that set it.
     """
-    if fallbacks is None:
-        return None
-    if outcome is Outcome.NO_MATCH or lrclib_id is None:
+    if outcome in (Outcome.NO_MATCH, Outcome.UNTAGGED, Outcome.UNREADABLE):
         return False
+    if fallbacks is None or lrclib_id is None:
+        return None
     return lrclib_id in fallbacks
 
 

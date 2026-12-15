@@ -295,7 +295,11 @@ def test_recorded_fallback_rules() -> None:
 
     assert recorded_fallback(None, Outcome.SYNCED, 7) is None
     assert recorded_fallback(both, Outcome.NO_MATCH, 7) is False
-    assert recorded_fallback(both, Outcome.SYNCED, None) is False
+    # A .lrc kept because no replacement was found still came from the row that set the flag.
+    assert recorded_fallback(both, Outcome.SYNCED, None) is None
+    # A result with no lyrics and no lookup is no fallback, whatever was stored before.
+    for outcome in (Outcome.UNTAGGED, Outcome.UNREADABLE, Outcome.NO_MATCH):
+        assert recorded_fallback(None, outcome, None) is False
     for outcome in (Outcome.SYNCED, Outcome.PLAIN, Outcome.INSTRUMENTAL):
         assert recorded_fallback(both, outcome, 7) is True
         assert recorded_fallback(both, outcome, 8) is False
