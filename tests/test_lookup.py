@@ -22,7 +22,7 @@ from conftest import (
     state_db_path,
     tags_with,
 )
-from plyrix import pipeline, tags
+from plyrix import lookup, lrclib, pipeline, tags
 from plyrix.sidecars import encode
 
 NOT_FOUND: tuple[int, object] = (404, {"name": "TrackNotFound"})
@@ -580,3 +580,19 @@ def test_lookup_a_good_search_then_a_failed_one_does_not_reset_the_breaker(
     assert proc.returncode == 1, proc.stderr
     assert nonzero(proc.stdout) == {"unavailable": 5}
     assert track_rows(tmp_path) == []
+
+
+def test_find_with_a_rejected_synced_row_asks_the_next_step(stub_lrclib: StubLrclib) -> None:
+    stub_lrclib.search_body = [SIBLING]
+    query = lookup.Query("Fixture Artist", "Fixture Title", "Fixture Album", 3.0)
+    session = lrclib.new_session()
+
+    found = lookup.find(session, stub_lrclib.base_url, query, frozenset({7}))
+
+    assert found.verdict.synced is not None
+    assert found.verdict.synced.id == 8
+    assert paths(stub_lrclib) == ["/api/get", "/api/get", "/api/search"]
+    # With nothing rejected the first answer settles it, as before.
+    stub_lrclib.requests.clear()
+    assert lookup.find(session, stub_lrclib.base_url, query).verdict.synced is not None
+    assert paths(stub_lrclib) == ["/api/get"]

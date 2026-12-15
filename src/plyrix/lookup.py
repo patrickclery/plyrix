@@ -76,32 +76,40 @@ def query_for(found: TrackTags) -> Query | None:
     return Query(artist, title, (found.album or "").strip() or None, duration)
 
 
-def find(session: requests.Session, base: str, query: Query) -> Found:
+def find(
+    session: requests.Session,
+    base: str,
+    query: Query,
+    rejected: frozenset[int] = frozenset(),
+) -> Found:
     """Find the best row for a track, asking LRCLIB each step of the plan in turn.
 
     Every row found so far is judged together after each step, stopping at a valid synced one. A
     failed step throws away what the others found, as the search might have held a synced row, and
-    a miss recorded now would stay settled under a set dump id.
+    a miss recorded now would stay settled under a set dump id. A row whose id is in rejected never
+    stops the plan, so the next step is still asked.
     """
     records: list[dict[str, object]] = []
     steps: list[StepAnswer] = []
-    rejected = searched = False
-    verdict = _judge(records, query)
+    server_rejected = searched = False
+    verdict = _judge(records, query, rejected)
     for answer in _answers(session, base, query):
         steps.append(answer)
         if answer.status is Status.UNAVAILABLE:
             return Found(verdict, False, searched, True, steps, records)
-        rejected = rejected or answer.status is Status.REJECTED
+        server_rejected = server_rejected or answer.status is Status.REJECTED
         searched = searched or (answer.search and answer.status is Status.FOUND)
         records.extend(answer.rows)
-        verdict = _judge(records, query)
+        verdict = _judge(records, query, rejected)
         if verdict.synced is not None:
             break
-    return Found(verdict, rejected and not records, searched, False, steps, records)
+    return Found(verdict, server_rejected and not records, searched, False, steps, records)
 
 
-def _judge(records: list[dict[str, object]], query: Query) -> matching.Verdict:
-    return matching.judge(records, query.artist, query.title, query.album, query.duration)
+def _judge(
+    records: list[dict[str, object]], query: Query, rejected: frozenset[int]
+) -> matching.Verdict:
+    return matching.judge(records, query.artist, query.title, query.album, query.duration, rejected)
 
 
 def _answers(session: requests.Session, base: str, query: Query) -> Iterator[StepAnswer]:

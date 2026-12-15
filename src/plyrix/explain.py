@@ -90,14 +90,20 @@ def account(settings: Settings, path: bytes) -> Explained:
     conn = db.connect_snapshot(settings.state_db, no_wait=True)
     try:
         code = 0
+        rejected = _rejected_ids(conn, path)
         lines = _skipped(settings, path)
         if not lines:
-            lines, code = _read_and_ask(settings, path)
+            lines, code = _read_and_ask(settings, path, rejected)
         lines.extend(_ledger_lines(conn, path))
         lines.extend(_sidecar_lines(conn, path))
     finally:
         conn.close()
     return Explained(lines, code)
+
+
+def _rejected_ids(conn: db.Connection, path: bytes) -> frozenset[int]:
+    """Return the LRCLIB ids the user rejected for this track, none until the ledger holds them."""
+    return frozenset()
 
 
 def _skipped(settings: Settings, path: bytes) -> list[str]:
@@ -142,7 +148,9 @@ def _shares_a_stem(root: bytes, settings: Settings, path: bytes) -> bool:
     return same > 1
 
 
-def _read_and_ask(settings: Settings, path: bytes) -> tuple[list[str], int]:
+def _read_and_ask(
+    settings: Settings, path: bytes, rejected: frozenset[int]
+) -> tuple[list[str], int]:
     """Return the tags read and what the lookup plan asked and answered, with the exit code."""
     try:
         found = tags.read(path)
@@ -160,12 +168,17 @@ def _read_and_ask(settings: Settings, path: bytes) -> tuple[list[str], int]:
     query = lookup.query_for(found)
     if query is None:
         return [*lines, "not looked up: untagged"], 0
-    asked, code = _ask_lrclib(settings, query)
+    asked, code = _ask_lrclib(settings, query, rejected)
     return [*lines, *asked], code
 
 
-def _ask_lrclib(settings: Settings, query: lookup.Query) -> tuple[list[str], int]:
-    """Return what the lookup plan asked and answered, and the exit code that goes with it."""
+def _ask_lrclib(
+    settings: Settings, query: lookup.Query, rejected: frozenset[int]
+) -> tuple[list[str], int]:
+    """Return what the lookup plan asked and answered, and the exit code that goes with it.
+
+    The candidate lines and the verdict line weigh the one rejected set the plan was given.
+    """
     search_artist, search_title = matching.search_form(query.artist, query.title)
     lines = [f"search artist {_value(search_artist)} title {_value(search_title)}"]
     session = lrclib.new_session()
@@ -174,11 +187,12 @@ def _ask_lrclib(settings: Settings, query: lookup.Query) -> tuple[list[str], int
     if readiness is not lrclib.Preflight.READY:
         lines.append(f"lookup could not run: {lookup.PREFLIGHT_STOPS[readiness]}")
         return lines, EXIT_LRCLIB_NOT_READY
-    result = lookup.find(session, base, query)
+    result = lookup.find(session, base, query, rejected)
     lines.extend(_step_line(number, step) for number, step in enumerate(result.steps, start=1))
     if result.unavailable:
         lines.append("lookup could not run: LRCLIB stopped answering")
         return lines, EXIT_LRCLIB_NOT_READY
+    lines.extend(_candidate_lines(result.records, query, rejected))
     lines.append(_verdict_line(result.verdict))
     return lines, 0
 
@@ -220,6 +234,42 @@ def _step_line(number: int, step: lookup.StepAnswer) -> str:
         f"step {number} {kind} {step.status.name.lower()} artist {_value(step.artist)} "
         f"title {_value(step.title)} album {_value(step.album)} rows {len(step.rows)}"
     )
+
+
+def _candidate_lines(
+    records: list[dict[str, object]], query: lookup.Query, rejected: frozenset[int]
+) -> list[str]:
+    """One line per distinct row id, at its first sighting, in the order LRCLIB returned them."""
+    lines = []
+    seen: set[int] = set()
+    for found in matching.assess(
+        records, query.artist, query.title, query.album, query.duration, rejected
+    ):
+        candidate = found.candidate
+        if candidate.id is not None:
+            if candidate.id in seen:
+                continue
+            seen.add(candidate.id)
+        duration = None if candidate.duration is None else f"{candidate.duration:.1f}"
+        line = (
+            f"candidate {_value(candidate.id)} artist {_value(candidate.artist)} "
+            f"title {_value(candidate.title)} album {_value(candidate.album)} "
+            f"duration {_value(duration)} synced {_line_count(candidate.synced)} "
+            f"plain {_line_count(candidate.plain)} "
+            f"instrumental {'yes' if candidate.instrumental else 'no'} "
+            f"{'accepted' if found.miss is None else found.miss.value}"
+        )
+        if found.timing_ok is not None:
+            line += f" timing {'ok' if found.timing_ok else 'failed'}"
+        lines.append(line)
+    return lines
+
+
+def _line_count(text: str | None) -> str:
+    """Say how many lines a lyric text has, never the text itself."""
+    if text is None:
+        return "none"
+    return f"{sum(1 for line in text.splitlines() if line.strip())} lines"
 
 
 def _verdict_line(verdict: matching.Verdict) -> str:

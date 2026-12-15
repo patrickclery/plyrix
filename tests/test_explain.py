@@ -15,7 +15,9 @@ from pathlib import Path
 import pytest
 
 from conftest import (
+    CANARY,
     FIXTURES,
+    RECORD,
     RunCli,
     StubLrclib,
     cli_env,
@@ -26,7 +28,7 @@ from conftest import (
     state_db_path,
     tags_with,
 )
-from plyrix import explain, tags
+from plyrix import explain, lrc, tags
 from plyrix.domain import MATCHER_VERSION
 from plyrix.state import db
 from test_drain import closed_url, hold_the_ledger
@@ -372,3 +374,89 @@ def test_explain_escapes_control_characters(
         "\x1b" not in line and "\n" not in line and "\r" not in line for line in explained.lines
     )
     assert "tag title Bad\\x1b[31mTitle\\n" in explained.lines
+
+
+PLAIN_ONLY = {**RECORD, "syncedLyrics": None}
+WRONG_ARTIST = {**RECORD, "id": 9, "artistName": "Another Artist"}
+SIBLING = {
+    **RECORD,
+    "id": 8,
+    "syncedLyrics": "[00:00.50] one\n[00:01.50] two\n\n[00:02.50] three\n",
+}
+BEYOND_END = "[00:01.00] one\n[59:00.00] two\n"
+
+
+def candidate_lines(stdout: bytes) -> list[str]:
+    return [line for line in stdout.decode().splitlines() if line.startswith("candidate ")]
+
+
+def test_explain_lists_each_candidate_with_its_reason(
+    tmp_path: Path, stub_lrclib: StubLrclib, run_cli: RunCli
+) -> None:
+    lib = tmp_path / "lib"
+    track = copy_track(lib)
+    stub_lrclib.status, stub_lrclib.body = NOT_FOUND
+    stub_lrclib.search_body = [PLAIN_ONLY, WRONG_ARTIST]
+
+    proc = run_cli(["explain", track], env=explain_env(lib, stub_lrclib))
+
+    assert proc.returncode == 0, proc.stderr
+    accepted, doubtful = candidate_lines(proc.stdout)
+    assert accepted.startswith("candidate 7 artist Fixture Artist title Fixture Title ")
+    assert "album Fixture Album duration 3.0 synced none plain 1 lines instrumental no" in accepted
+    assert accepted.endswith(" accepted")
+    assert doubtful.startswith("candidate 9 artist Another Artist ")
+    assert "synced 4 lines plain 1 lines instrumental no doubtful_artist" in doubtful
+    assert CANARY.encode() not in proc.stdout
+
+
+def test_explain_shows_the_timing_check(
+    tmp_path: Path, stub_lrclib: StubLrclib, run_cli: RunCli
+) -> None:
+    lib = tmp_path / "lib"
+    track = copy_track(lib)
+    stub_lrclib.status, stub_lrclib.body = NOT_FOUND
+    stub_lrclib.search_body = [{**RECORD, "syncedLyrics": BEYOND_END}, SIBLING]
+    assert lrc.validate(BEYOND_END, 3.0) is not None
+
+    proc = run_cli(["explain", track], env=explain_env(lib, stub_lrclib))
+
+    assert proc.returncode == 0, proc.stderr
+    failed, passed = candidate_lines(proc.stdout)
+    assert failed.startswith("candidate 7 ")
+    assert failed.endswith(" accepted timing failed")
+    assert passed.startswith("candidate 8 ")
+    assert "synced 3 lines" in passed
+    assert passed.endswith(" accepted timing ok")
+
+
+def test_explain_prints_a_candidate_seen_twice_once(
+    tmp_path: Path, stub_lrclib: StubLrclib, run_cli: RunCli
+) -> None:
+    lib = tmp_path / "lib"
+    track = copy_track(lib)
+    stub_lrclib.body = PLAIN_ONLY
+    stub_lrclib.search_body = [PLAIN_ONLY]
+
+    proc = run_cli(["explain", track], env=explain_env(lib, stub_lrclib))
+
+    assert proc.returncode == 0, proc.stderr
+    assert len(candidate_lines(proc.stdout)) == 1
+    assert proc.stdout.decode().count("step ") >= 3
+
+
+def test_explain_weighs_candidates_and_verdict_with_one_rejected_set(
+    tmp_path: Path, stub_lrclib: StubLrclib, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    track = copy_track(tmp_path / "lib")
+    settings = settings_for(tmp_path, stub_lrclib, monkeypatch)
+    stub_lrclib.search_body = [SIBLING]
+    monkeypatch.setattr(explain, "_rejected_ids", lambda _conn, _path: frozenset({7}))
+
+    explained = explain.account(settings, bytes(track))
+
+    candidates = [line for line in explained.lines if line.startswith("candidate ")]
+    assert [line.split()[1] for line in candidates] == ["7", "8"]
+    assert candidates[0].endswith(" user_rejected")
+    assert candidates[1].endswith(" accepted timing ok")
+    assert "verdict synced 8" in explained.lines
