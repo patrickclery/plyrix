@@ -403,7 +403,7 @@ The schedule belongs to the host, because the script stops and starts LRCLIB wit
 
 With the container, set `PLYRIX="docker compose -f /srv/src/plyrix/compose.yaml run --rm --no-deps plyrix"`, with `MUSIC_ROOT` and `STATE_DIR` set as for compose. `--no-deps` matters, as LRCLIB is down for part of a swap.
 
-For the Quickstart's one-file install, run the script from a checkout of the same version, and point it at the install's folder with `LRCLIB_COMPOSE_DIR`. The script then stops and starts LRCLIB with that folder's `compose.yaml` and `.env`, so LRCLIB keeps that install's `LRCLIB_USER`, `LRCLIB_PORT` and pin; without it, the checkout's file would recreate LRCLIB with the checkout's defaults. `LRCLIB_DATA` must name the same folder as that `.env`. With the install in `/srv/plyrix`:
+For the Quickstart's one-file install, run the script from a checkout of the same version, and point it at the install's folder with `LRCLIB_COMPOSE_DIR`. The script then stops and starts LRCLIB with that folder's `compose.yaml` and `.env`, so LRCLIB keeps that install's `LRCLIB_DATA`, `LRCLIB_USER`, `LRCLIB_PORT` and pin; without it, the checkout's file would recreate LRCLIB with the checkout's defaults. Before it changes anything, the script reads those three from the `.env` as compose does, and waits for LRCLIB on that `LRCLIB_PORT`. `LRCLIB_DATA` must name the same folder as that `.env`, and `LRCLIB_USER` or `LRCLIB_PORT`, if set for the script, must match it; otherwise the script exits 2 with nothing changed. With the install in `/srv/plyrix`:
 
 ```sh
 @daily cd /srv/src/plyrix && LRCLIB_COMPOSE_DIR=/srv/plyrix LRCLIB_DATA=/srv/lrclib PLYRIX="docker compose --project-directory /srv/plyrix run --rm --no-deps plyrix" scripts/lrclib-update.sh
@@ -440,7 +440,7 @@ These are the script's own, read from its environment. The setup script reads th
 | `LRCLIB_START` | The command that starts LRCLIB | `docker compose up -d --no-build --no-deps lrclib` |
 | `LRCLIB_COMPOSE_DIR` | A one-file install's folder, whose `compose.yaml` and `.env` the stop, start and build use | unset: the checkout's `compose.yaml` |
 | `LRCLIB_CONTAINER` | `1` when the script runs in a container that compose starts before LRCLIB: no docker command runs, LRCLIB is never asked anything, and `lrclib-setup.sh` exits 0 at once when a database is in place | `0` |
-| `LRCLIB_URL` | LRCLIB's API, for the readiness waits | `http://127.0.0.1:3300/api` |
+| `LRCLIB_URL` | LRCLIB's API, for the readiness waits | `http://127.0.0.1:3300/api`, on `LRCLIB_PORT`, or with `LRCLIB_COMPOSE_DIR` on that folder's `.env` port |
 | `LRCLIB_PORT` | The loopback port LRCLIB is published on | `3300` |
 | `LRCLIB_USER` | `uid:gid` LRCLIB runs as, passed to compose | `1000:1000` |
 | `LRCLIB_DOWNLOAD_RETRIES` | Download attempts in a row that add no bytes before giving up | `10` |

@@ -81,12 +81,15 @@
 #                         download; --no-deps keeps compose from starting the one-shot lrclib-setup)
 #   LRCLIB_COMPOSE_DIR    a one-file install's folder, holding its compose.yaml and .env: compose
 #                         then runs with --project-directory there, so LRCLIB is stopped and
-#                         started with that install's pin, LRCLIB_USER and LRCLIB_PORT, not the
-#                         checkout's (default: unset, the checkout's compose.yaml). LRCLIB_DATA
-#                         must name the folder that .env names.
+#                         started with that install's pin, LRCLIB_DATA, LRCLIB_USER and
+#                         LRCLIB_PORT, not the checkout's (default: unset, the checkout's
+#                         compose.yaml). Before anything else, the script reads those three from
+#                         that .env as compose does: LRCLIB_DATA must name the same folder, and a
+#                         LRCLIB_USER or LRCLIB_PORT given to the script must match, or it exits 2.
 #   MUSIC_ROOT, STATE_DIR passed to compose if set; else a placeholder, as only the plyrix-image
 #                         services use them. With LRCLIB_COMPOSE_DIR, the folder's .env sets them
-#   LRCLIB_URL            LRCLIB's API (default: http://127.0.0.1:${LRCLIB_PORT:-3300}/api)
+#   LRCLIB_URL            LRCLIB's API (default: http://127.0.0.1:${LRCLIB_PORT:-3300}/api, with
+#                         LRCLIB_COMPOSE_DIR the LRCLIB_PORT of that folder's .env)
 #   LRCLIB_DOWNLOAD_RETRIES  download attempts in a row that add no bytes before giving up
 #                         (default: 10); one that adds bytes starts the count again
 #   LRCLIB_RETRY_SECONDS  first wait between download attempts, doubled after each attempt that

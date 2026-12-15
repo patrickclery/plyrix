@@ -39,6 +39,7 @@ NAME = "lrclib-db-dump-20261030T182259Z.sqlite3.gz"
 OLD_DB = b"the old database, which a failed run must leave alone"
 REAL_CURL = shutil.which("curl")
 REAL_GZIP = shutil.which("gzip")
+REAL_DOCKER = shutil.which("docker")
 # A fake PLYRIX answers --version, wherever it comes among its arguments, without a log line, so
 # the event lists the tests assert on hold only what the script was asked to do.
 ANSWER_VERSION = f'case " $* " in *" --version "*) echo "plyrix {__version__}"; exit 0 ;; esac\n'
@@ -1056,25 +1057,97 @@ def test_the_host_start_never_starts_lrclib_setup(tmp_path: Path) -> None:
     assert depends["lrclib-setup"]["condition"] == "service_completed_successfully"
 
 
+def folder_docker(setup: Setup, *, fail_up: bool = False) -> None:
+    """Fake docker that logs each call and hands `compose config` to the real one, to read .env."""
+    fail = 'case " $* " in *" up "*) echo "docker: up failed" >&2; exit 1 ;; esac\n'
+    setup.fake(
+        "docker",
+        'printf "docker %s\\n" "$*" >>"$EVENTS"\n'
+        f'case " $* " in *" config "*) exec "{REAL_DOCKER}" "$@" ;; esac\n'
+        + (fail if fail_up else ""),
+    )
+
+
+def one_file_install(setup: Setup, tmp_path: Path, **values: str) -> Path:
+    """Return a one-file install's folder, its .env naming setup's LRCLIB_DATA unless overridden."""
+    folder = tmp_path / "one-file install"
+    folder.mkdir()
+    shutil.copy2(ROOT / "compose.yaml", folder / "compose.yaml")
+    lines = {
+        "MUSIC_ROOT": f"{tmp_path}/music",
+        "LRCLIB_DATA": str(setup.data),
+        "STATE_DIR": f"{tmp_path}/state",
+        **values,
+    }
+    (folder / ".env").write_text(
+        "".join(f"{name}={value}\n" for name, value in lines.items()), encoding="utf-8"
+    )
+    return folder
+
+
+def folder_env(setup: Setup) -> dict[str, str]:
+    """Return setup's environment as a cron line would give it: no LRCLIB_URL, stop or start."""
+    dropped = ("LRCLIB_STOP", "LRCLIB_START", "LRCLIB_URL")
+    return {k: v for k, v in setup.env.items() if k not in dropped and not k.startswith("COMPOSE_")}
+
+
+@pytest.mark.skipif(shutil.which("docker") is None, reason="docker is not on PATH")
+def test_a_one_file_installs_waits_poll_the_port_its_env_publishes(
+    setup: Setup, stub_lrclib: StubLrclib, tmp_path: Path
+) -> None:
+    # The cron line README gives sets no LRCLIB_URL or LRCLIB_PORT, and the install's LRCLIB
+    # answers on its .env's port. Waiting on 3300 would roll every update back.
+    port = stub_lrclib.base_url.rsplit(":", 1)[1].split("/", 1)[0]
+    assert port != "3300"
+    folder = one_file_install(setup, tmp_path, LRCLIB_PORT=port)
+    folder_docker(setup)
+
+    proc = run_with(folder_env(setup), LRCLIB_COMPOSE_DIR=str(folder), LRCLIB_READY_TIMEOUT="5")
+
+    assert proc.returncode == 0, proc.stderr
+    assert any(probe["path"] == "/api/search" for probe in stub_lrclib.probes)
+    assert (setup.data / "db.sqlite3").read_bytes() == setup.db_bytes
+
+
+@pytest.mark.skipif(shutil.which("docker") is None, reason="docker is not on PATH")
+@pytest.mark.parametrize(
+    ("given", "named"),
+    [
+        ({}, "LRCLIB_DATA"),
+        ({"LRCLIB_PORT": "3301"}, "LRCLIB_PORT"),
+        ({"LRCLIB_USER": "4242:4242"}, "LRCLIB_USER"),
+    ],
+)
+def test_a_one_file_install_that_names_another_folder_user_or_port_changes_nothing(
+    setup: Setup, tmp_path: Path, given: dict[str, str], named: str
+) -> None:
+    # compose would re-point the install's LRCLIB at the script's folder, user or port.
+    other = tmp_path / "other lrclib"
+    other.mkdir()
+    values = {"LRCLIB_DATA": str(other)} if named == "LRCLIB_DATA" else {}
+    folder = one_file_install(setup, tmp_path, **values)
+    folder_docker(setup)
+    before = setup.old_install()
+
+    proc = run_with(folder_env(setup), LRCLIB_COMPOSE_DIR=str(folder), **given)
+
+    assert proc.returncode == 2
+    assert proc.stderr.splitlines()[-1].startswith(f"lrclib-setup: {named} isn't ")
+    assert "nothing was changed" in proc.stderr or "that .env decides" in proc.stderr
+    assert [line for line in setup.events() if not line.startswith("docker ")] == []
+    assert not any(" config --environment" not in line for line in setup.events())
+    assert setup.downloads() == []
+    assert setup.old_install() == before
+
+
 @pytest.mark.skipif(shutil.which("docker") is None, reason="docker is not on PATH")
 def test_a_one_file_installs_folder_starts_lrclib_with_that_folders_env(
     setup: Setup, tmp_path: Path
 ) -> None:
     # The update route for the Quickstart: the install's own compose.yaml and .env, so LRCLIB keeps
     # that install's user and port, never the checkout's defaults.
-    folder = tmp_path / "one-file install"
-    folder.mkdir()
-    shutil.copy2(ROOT / "compose.yaml", folder / "compose.yaml")
-    (folder / ".env").write_text(
-        f"MUSIC_ROOT={tmp_path}/music\nLRCLIB_DATA={setup.data}\nSTATE_DIR={tmp_path}/state\n"
-        "LRCLIB_USER=4242:4343\nLRCLIB_PORT=13999\n",
-        encoding="utf-8",
-    )
-    setup.fake(
-        "docker",
-        'printf "docker %s\\n" "$*" >>"$EVENTS"\n'
-        'case " $* " in *" up "*) echo "docker: up failed" >&2; exit 1 ;; esac',
-    )
+    folder = one_file_install(setup, tmp_path, LRCLIB_USER="4242:4343", LRCLIB_PORT="13999")
+    folder_docker(setup, fail_up=True)
     env = {k: v for k, v in setup.env.items() if k not in ("LRCLIB_STOP", "LRCLIB_START")}
 
     proc = run_with(env, LRCLIB_COMPOSE_DIR=str(folder))
