@@ -853,6 +853,24 @@ def working_files() -> list[str]:
     return [name for name in names if (ROOT / name).is_file()]
 
 
+def clone_for_release_proofs(source: Path, path: Path, bare: Path, env: dict[str, str]) -> None:
+    """Clone source with no tag and an `origin` that holds none.
+
+    A release is checked in a checkout that already holds the release tag, and a plain clone would
+    copy that tag and point `origin` at the checkout, so every proof that makes the same tag
+    would fail with "already exists" or "already on origin" (found by the 06-05 rehearsal).
+    """
+    subprocess.run(
+        ["git", "clone", "-q", "--no-hardlinks", "--no-tags", str(source), str(path)],
+        env=env,
+        check=True,
+    )
+    subprocess.run(["git", "init", "-q", "--bare", str(bare)], env=env, check=True)
+    subprocess.run(
+        ["git", "-C", str(path), "remote", "set-url", "origin", str(bare)], env=env, check=True
+    )
+
+
 @pytest.fixture(scope="module")
 def clone(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Clone]:
     if shutil.which("gitleaks") is None:
@@ -870,9 +888,7 @@ def clone(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Clone]:
     deny_list.write_text(CLONE_DENY_LIST, encoding="utf-8")
     path = base / "clone"
     env = uv_env({**base_env(), "PLYRIX_DENY_LIST": str(deny_list), NESTED: "1"})
-    subprocess.run(
-        ["git", "clone", "-q", "--no-hardlinks", str(ROOT), str(path)], env=env, check=True
-    )
+    clone_for_release_proofs(ROOT, path, base / "origin.git", env)
     repo = Clone(path, env)
     # The working tree as it is now, so the proofs run on what is about to be committed.
     for name in working_files():
@@ -883,6 +899,37 @@ def clone(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Clone]:
     if repo.run("git", "diff", "--cached", "--quiet").returncode != 0:
         repo.git("commit", "-q", "--no-verify", "-m", "overlay the release files")
     yield repo
+
+
+def test_a_release_checkouts_tag_reaches_neither_the_clone_nor_its_origin(
+    tmp_path: Path,
+) -> None:
+    env = base_env()
+    source = tmp_path / "source"
+    subprocess.run(["git", "init", "-q", str(source)], env=env, check=True)
+    subprocess.run(
+        ["git", "-C", str(source), "commit", "-q", "--allow-empty", "-m", "first"],
+        env=env,
+        check=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(source), "tag", "-a", "v0.1.0", "-m", "notes"], env=env, check=True
+    )
+    clone_for_release_proofs(source, tmp_path / "clone", tmp_path / "origin.git", env)
+
+    def git(*args: str) -> str:
+        done = subprocess.run(
+            ["git", "-C", str(tmp_path / "clone"), *args],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return done.stdout.strip()
+
+    assert git("tag", "-l") == ""
+    assert git("ls-remote", "--tags", "origin") == ""
+    assert git("remote", "get-url", "origin") == str(tmp_path / "origin.git")
 
 
 @pytest.fixture
