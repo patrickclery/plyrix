@@ -36,6 +36,12 @@ body:
       render: text
     validations:
       required: true
+  - type: textarea
+    id: explain
+    attributes:
+      label: Output of plyrix explain (optional)
+      description: Only for a problem with one track. `plyrix explain` prints that track's tags and its path, so remove or replace both before you paste, or leave this empty. It prints no lyric text.
+      render: text
   - type: dropdown
     id: install
     attributes:
@@ -50,9 +56,19 @@ body:
     id: version
     attributes:
       label: plyrix version
-      description: The image tag, `plyrix_version` in a `--report` file, or `uv tool list`.
+      description: The output of `plyrix --version`. If you can't run it, the image tag, `plyrix_version` in a `--report` file, or `uv tool list` will do.
     validations:
       required: true
+  - type: input
+    id: server
+    attributes:
+      label: Media server and version
+      description: The server that should show the lyrics, with its version, such as Plex, Jellyfin or Navidrome. Write "none" if there isn't one.
+  - type: input
+    id: filesystem
+    attributes:
+      label: Filesystem or mount
+      description: What the music library is on, such as ext4, ZFS, NFS, SMB or a FUSE mount, and whether it is mounted into a container.
   - type: checkboxes
     id: removed
     attributes:

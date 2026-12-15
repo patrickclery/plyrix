@@ -174,6 +174,37 @@ def test_the_bug_form_warns_and_asks_for_doctor_and_counts() -> None:
     assert all(option["required"] is True for option in confirm["attributes"]["options"])
 
 
+def test_the_bug_form_asks_for_the_version_command_the_server_and_the_filesystem() -> None:
+    fields = by_id(body_of(form(BUG)))
+    assert list(fields).count("version") == 1
+    version = fields["version"]
+    assert version["type"] == "input"
+    assert required(version)
+    assert "plyrix --version" in version["attributes"]["description"]
+    for name in ["server", "filesystem"]:
+        item = fields[name]
+        assert item["type"] == "input"
+        assert not required(item)
+        assert item["attributes"]["label"].strip()
+        assert item["attributes"]["description"].strip()
+    for name in ["what", "doctor", "counts", "install", "version", "removed"]:
+        assert name in fields, name
+
+
+def test_the_bug_form_takes_explain_only_with_a_warning() -> None:
+    fields = by_id(body_of(form(BUG)))
+    explain = fields["explain"]
+    assert explain["type"] == "textarea"
+    assert explain["attributes"]["render"] == "text"
+    assert not required(explain)
+    description = explain["attributes"]["description"].lower()
+    assert "plyrix explain" in description
+    assert "tags" in description
+    assert "path" in description
+    assert "remove" in description
+    assert "replace" in description
+
+
 def test_the_feature_form_keeps_plyrix_local_and_read_only() -> None:
     data = form(FEATURE)
     assert "enhancement" in data["labels"]
