@@ -608,17 +608,18 @@ dump_recover() {
 
 # A container can't stop LRCLIB, which may be running on these files after an earlier `up -d` or a
 # reboot, so a swap over an old database that a crash left part way is left to lrclib-update.sh on
-# the host, which stops LRCLIB before it moves anything. Nothing is touched and the journal stays.
+# the host, which stops LRCLIB before it moves anything. Its recovery of these steps puts the
+# previous database back; it never finishes the update. Nothing is touched and the journal stays.
 # With a database in place LRCLIB can start, so this exits 0; with none it exits 1, as LRCLIB
 # started on no db.sqlite3 makes an empty one.
 _dump_defer_to_host() {
   local step=$1
-  local why="only scripts/lrclib-update.sh on the host, which stops LRCLIB first, may finish or undo it, so nothing was touched"
+  local why="only scripts/lrclib-update.sh on the host, which stops LRCLIB first, may undo it, so nothing was touched"
   if [ -e "$LRCLIB_DATA/db.sqlite3" ]; then
-    echo "$dump_tag: an update to $dump_name stopped at $step; $why. Run it to finish the update"
+    echo "$dump_tag: an update to $dump_name stopped at $step; $why. Until then plyrix's state may not name the dump LRCLIB serves; run scripts/lrclib-update.sh on the host to undo it"
     exit 0
   fi
-  dump_fail "an update to $dump_name stopped at $step with no database in place; $why. Run it before LRCLIB starts"
+  dump_fail "an update to $dump_name stopped at $step with no database in place; $why. Run it on the host to undo it before LRCLIB starts"
 }
 
 _dump_recover_unfinished() {

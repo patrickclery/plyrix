@@ -1806,7 +1806,9 @@ def test_container_mode_leaves_a_crashed_swap_over_an_old_database_to_the_host(
 
     assert proc.returncode == 0, proc.stderr
     assert f"an update to {NAME} stopped at {step}" in proc.stdout
-    assert "lrclib-update.sh on the host" in proc.stdout
+    # The host's recovery of these steps puts the previous database back; it never finishes them.
+    assert "run scripts/lrclib-update.sh on the host to undo it" in proc.stdout
+    assert "finish" not in proc.stdout
     assert files_and_bytes(setup.data) == before
     assert setup.events() == []
     assert setup.downloads() == []
@@ -1826,6 +1828,7 @@ def test_container_mode_with_a_crashed_swap_and_no_database_keeps_lrclib_from_st
 
     assert proc.returncode == 1
     assert "no database in place" in proc.stderr and "lrclib-update.sh" in proc.stderr
+    assert "finish" not in proc.stderr
     assert files_and_bytes(setup.data) == before
     assert setup.events() == []
 
