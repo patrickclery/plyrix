@@ -648,6 +648,11 @@ _dump_recover_unfinished() {
     return 0
   fi
   echo "$dump_tag: the last update to $dump_name stopped at $step, so the previous database is put back"
+  # A container setup under the lock exits 0 at starting, so the restore of a swap that reached it
+  # is journaled as a rollback before the stop, as dump_rollback's is, or `up -d` could start LRCLIB
+  # part way through it. Not at moving_old, whose -wal may still be the old one at its own name,
+  # which a full restore, as rolling_back's recovery does with db.sqlite3.previous present, deletes.
+  if [ "$step" = starting ] && [ -e "$db.previous" ]; then dump_step rolling_back; fi
   "${stop_cmd[@]}" || true
   if [ "$step" = moving_old ]; then
     # Nothing new is in place yet: each old file is either still at its name or renamed aside.

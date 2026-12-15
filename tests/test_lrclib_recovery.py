@@ -117,6 +117,33 @@ def test_a_crash_while_starting_removes_the_new_set_and_restores_the_old(update:
     assert (update.data / JOURNAL).read_text(encoding="utf-8") == f"rolled_back {NEW}\n"
 
 
+@pytest.mark.parametrize(
+    ("step", "seen"), [("starting", "rolling_back"), ("moving_old", "moving_old")]
+)
+def test_recovery_journals_a_rollback_before_it_stops_lrclib_only_after_the_swap_started(
+    update: Update, step: str, seen: str
+) -> None:
+    # A container setup under the lock exits 0 at starting, so a restore that would remove the
+    # new set must read as a rollback before LRCLIB is stopped. moving_old keeps its step, as a
+    # full restore from rolling_back would delete an old -wal still at its own name.
+    before = old_contents(update)
+    if step == "starting":
+        aside(update, *OLD_NAMES, "db.sqlite3.tantivy")
+        new_database_in_place(update)
+    else:
+        aside(update, "db.sqlite3")
+    journal(update, f"{step} {NEW}\n")
+    stop = update.fake("stop-journal", f'cat "{update.data / JOURNAL}" >>"$EVENTS"')
+
+    proc = update.run(LRCLIB_STOP=str(stop))
+
+    assert proc.returncode == 0, proc.stderr
+    assert update.events()[0] == f"{seen} {NEW}"
+    assert old_contents(update) == before
+    assert previous_names(update) == []
+    assert update.dump_statuses() == [(NEW, "rolled_back")]
+
+
 def test_a_crash_before_a_rollback_restored_anything_puts_the_old_set_back(
     update: Update,
 ) -> None:
