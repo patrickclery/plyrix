@@ -5,6 +5,11 @@ name: release
 # registry before verify, dist and image-check pass and the `pypi` environment's reviewer approves
 # the pypi job; image-publish and github-release follow it.
 #
+# image-publish pushes the exact X.Y.Z image first. The gate and the scan then run on the
+# published amd64 and arm64 images by digest, and only after all four pass do X.Y and the moving
+# tag point at that same index digest. Which names a tag may take comes from scripts/image-tags.sh
+# and the repo's tags, so an older release never takes a name from a newer one.
+#
 # Only a stable vX.Y.Z tag is released. The trigger, verify (through scripts/image-tags.sh) and
 # scripts/publish-check.sh --release accept that one shape; a pre-release tag starts nothing.
 
@@ -203,11 +208,14 @@ jobs:
         run: |
           set -euo pipefail
           names=$(git tag --list | scripts/image-tags.sh "$TAG" -)
+          image=$(sed -n 1p <<<"$names")
+          moving=$(sed -n '2,$p' <<<"$names")
           {
             echo "version=${TAG#v}"
-            echo "tags<<TAGS"
-            printf '%s\n' "$names"
-            echo "TAGS"
+            echo "image=$image"
+            echo "moving<<MOVING"
+            if [ -n "$moving" ]; then printf '%s\n' "$moving"; fi
+            echo "MOVING"
           } >>"$GITHUB_OUTPUT"
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -216,21 +224,93 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      # Only the exact version is pushed here. Nothing that people follow points at this image until
+      # it has passed its gate and scan below, as published, on both architectures.
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        id: build
         with:
           context: .
           platforms: linux/amd64,linux/arm64
           push: true
-          tags: ${{ steps.tags.outputs.tags }}
+          tags: ${{ steps.tags.outputs.image }}
           provenance: mode=max
           sbom: true
+      # The index holds one image per architecture and two attestation entries (platform
+      # unknown/unknown). The gate and the scan each take one image, so pick them out by digest.
+      - name: Per-architecture digests
+        id: digests
+        env:
+          IMAGE: ghcr.io/patrickclery/plyrix
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          manifest=$(docker buildx imagetools inspect "$IMAGE@$DIGEST" --format '{{json .Manifest}}')
+          pick() {
+            jq -r --arg arch "$1" '
+              [.manifests[]
+               | select(.platform.os == "linux" and .platform.architecture == $arch)
+               | .digest]
+              | if length == 1 then .[0] else empty end' <<<"$manifest"
+          }
+          amd64=$(pick amd64)
+          arm64=$(pick arm64)
+          if [ -z "$amd64" ] || [ -z "$arm64" ]; then
+            echo "the image index does not hold exactly one amd64 and one arm64 image" >&2
+            exit 1
+          fi
+          {
+            echo "amd64=$amd64"
+            echo "arm64=$arm64"
+          } >>"$GITHUB_OUTPUT"
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "0.13.7"
+          python-version: "3.14"
+          enable-cache: false
+      - run: uv sync --locked
+      - name: Image gate on the published amd64 digest
+        env:
+          PLYRIX_DOCKER_GATE: "1"
+          PLYRIX_GATE_IMAGE: ghcr.io/patrickclery/plyrix@${{ steps.digests.outputs.amd64 }}
+        run: uv run pytest tests/gates/test_image.py -m docker_image
+      - name: Image gate on the published arm64 digest under QEMU
+        env:
+          PLYRIX_DOCKER_GATE: "1"
+          PLYRIX_GATE_IMAGE: ghcr.io/patrickclery/plyrix@${{ steps.digests.outputs.arm64 }}
+          DOCKER_DEFAULT_PLATFORM: linux/arm64
+        run: uv run pytest tests/gates/test_image.py -m docker_image
       - uses: anchore/scan-action@27805bf3b4e84b4a5c980df22ed233c00390a439 # v7.4.2
         with:
-          image: ghcr.io/patrickclery/plyrix:${{ steps.tags.outputs.version }}
+          image: ghcr.io/patrickclery/plyrix@${{ steps.digests.outputs.amd64 }}
           fail-build: true
           severity-cutoff: high
           only-fixed: true
           output-format: table
+      - uses: anchore/scan-action@27805bf3b4e84b4a5c980df22ed233c00390a439 # v7.4.2
+        with:
+          image: ghcr.io/patrickclery/plyrix@${{ steps.digests.outputs.arm64 }}
+          fail-build: true
+          severity-cutoff: high
+          only-fixed: true
+          output-format: table
+      # The last step. Each name is made from the same index digest that was gated and scanned, a
+      # copy of that index, and is read back: a name that points anywhere else fails the job.
+      - name: Move the other tags
+        env:
+          IMAGE: ghcr.io/patrickclery/plyrix
+          DIGEST: ${{ steps.build.outputs.digest }}
+          MOVING: ${{ steps.tags.outputs.moving }}
+        run: |
+          set -euo pipefail
+          while IFS= read -r name; do
+            if [ -z "$name" ]; then continue; fi
+            docker buildx imagetools create --tag "$name" "$IMAGE@$DIGEST"
+            actual=$(docker buildx imagetools inspect "$name" --format '{{json .Manifest}}' | jq -r .digest)
+            if [ "$actual" != "$DIGEST" ]; then
+              echo "$name points at $actual, not at the checked $DIGEST" >&2
+              exit 1
+            fi
+          done <<<"$MOVING"
 
   github-release:
     needs: image-publish

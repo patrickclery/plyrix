@@ -4,6 +4,7 @@ The workflow rules read release.yml. The release-mode proofs run on a clone of t
 full gate runs on real files; `origin` in the clone is a local path, so nothing touches a network.
 """
 
+import json
 import os
 import re
 import shutil
@@ -394,13 +395,292 @@ def test_latest_comes_only_from_the_tag_script_and_only_on_a_stable_tag() -> Non
         if step["with"]["push"] is not False
     ]
     assert [name for name, _ in pushing] == ["image-publish"]
-    assert pushing[0][1]["with"]["tags"] == "${{ steps.tags.outputs.tags }}"
+    # 06-01 changed this on purpose: the one pushing build takes only the exact version, and the
+    # other names move afterwards, from the same digest, in the step that checks it.
+    assert pushing[0][1]["with"]["tags"] == "${{ steps.tags.outputs.image }}"
     script = TAG_SCRIPT.read_text(encoding="utf-8")
     assert script.count("latest") == 1
     for tag in ["v0.1.0", "v2.10.3"]:
         assert image_tags(tag).stdout.splitlines()[-1] == f"{IMAGE}:latest"
     for tag in NOT_RELEASE_TAGS:
         assert "latest" not in image_tags(tag).stdout, tag
+
+
+# image-publish: the exact version first, checked as published, then the other names (D-13, D-35)
+
+PUBLISH_IMAGE = "ghcr.io/patrickclery/plyrix"
+INDEX_DIGEST = "sha256:" + "a" * 64
+AMD64_DIGEST = "sha256:" + "1" * 64
+ARM64_DIGEST = "sha256:" + "2" * 64
+ATTESTATION_DIGEST = "sha256:" + "3" * 64
+STUB_DOCKER = """\
+#!/usr/bin/env bash
+printf '%s\\n' "$*" >>"$STUB_LOG"
+if [[ "$1 $2 $3" == "buildx imagetools inspect" ]]; then
+  if [[ "$4" == *@* ]]; then
+    cat "$STUB_INDEX"
+  else
+    printf '{"digest": "%s"}\\n' "$STUB_NAME_DIGEST"
+  fi
+  exit 0
+fi
+if [[ "$1 $2 $3" == "buildx imagetools create" ]]; then
+  exit 0
+fi
+echo "stub docker: unexpected call: $*" >&2
+exit 99
+"""
+
+
+def publish_steps() -> list[dict[str, Any]]:
+    steps = jobs()["image-publish"]["steps"]
+    assert isinstance(steps, list)
+    return steps
+
+
+def publish_step(name: str) -> dict[str, Any]:
+    found = [s for s in publish_steps() if s.get("name") == name]
+    assert len(found) == 1, name
+    return found[0]
+
+
+def manifest_index(*entries: tuple[str, str, str]) -> str:
+    """An image index as `imagetools inspect` prints it: (os, architecture, digest) per entry."""
+    return json.dumps(
+        {
+            "mediaType": "application/vnd.oci.image.index.v1+json",
+            "digest": INDEX_DIGEST,
+            "size": 1,
+            "manifests": [
+                {
+                    "mediaType": "application/vnd.oci.image.manifest.v1+json",
+                    "digest": digest,
+                    "size": 1,
+                    "platform": {"os": os_name, "architecture": arch},
+                }
+                for os_name, arch, digest in entries
+            ],
+        }
+    )
+
+
+class StepRun:
+    """Run one workflow step's own `run` text under bash, with a stub docker first on PATH."""
+
+    def __init__(self, tmp_path: Path, step: dict[str, Any], values: dict[str, str]) -> None:
+        self.tmp = tmp_path
+        self.output = tmp_path / "github-output"
+        self.output.write_text("", encoding="utf-8")
+        self.log = tmp_path / "docker.log"
+        self.log.write_text("", encoding="utf-8")
+        bindir = tmp_path / "bin"
+        bindir.mkdir()
+        docker = bindir / "docker"
+        docker.write_text(STUB_DOCKER, encoding="utf-8")
+        docker.chmod(0o755)
+        # An expression in `env` is the one place the workflow takes a value from another step;
+        # the test supplies that value under the same name.
+        assert set(step["env"]) == set(values) | {
+            k for k, v in step["env"].items() if "${{" not in str(v)
+        }
+        env = {k: str(v) for k, v in step["env"].items() if "${{" not in str(v)}
+        self.env = {
+            **os.environ,
+            **env,
+            **values,
+            "PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}",
+            "GITHUB_OUTPUT": str(self.output),
+            "STUB_LOG": str(self.log),
+        }
+        self.run_text = str(step["run"])
+
+    def go(self, index: str = "", name_digest: str = "") -> subprocess.CompletedProcess[str]:
+        index_file = self.tmp / "index.json"
+        index_file.write_text(index, encoding="utf-8")
+        self.env["STUB_INDEX"] = str(index_file)
+        self.env["STUB_NAME_DIGEST"] = name_digest
+        return subprocess.run(
+            ["bash", "-c", self.run_text],
+            env=self.env,
+            cwd=self.tmp,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def outputs(self) -> str:
+        return self.output.read_text(encoding="utf-8")
+
+    def docker_calls(self) -> list[str]:
+        return self.log.read_text(encoding="utf-8").splitlines()
+
+
+def test_the_first_push_is_the_exact_version_only() -> None:
+    job = jobs()["image-publish"]
+    build = step_uses(job, "docker/build-push-action")
+    assert len(build) == 1
+    assert build[0]["id"] == "build"
+    assert build[0]["with"]["tags"] == "${{ steps.tags.outputs.image }}"
+    assert "steps.tags.outputs.tags" not in RELEASE.read_text(encoding="utf-8")
+
+
+def test_the_tags_step_gives_the_exact_version_first_and_the_rest_as_moving(
+    tmp_path: Path,
+) -> None:
+    step = next(s for s in publish_steps() if s.get("id") == "tags")
+    repo = tmp_path / "repo"
+    (repo / "scripts").mkdir(parents=True)
+    shutil.copy2(TAG_SCRIPT, repo / "scripts" / "image-tags.sh")
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+    subprocess.run([*git, "init", "-q"], cwd=repo, check=True)
+    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "x"], cwd=repo, check=True)
+    for name in ("v0.1.0", "v0.1.1", "v0.2.0"):
+        subprocess.run([*git, "tag", name], cwd=repo, check=True)
+
+    def outputs_for(tag: str) -> str:
+        output = tmp_path / f"out-{tag}"
+        output.write_text("", encoding="utf-8")
+        result = subprocess.run(
+            ["bash", "-c", str(step["run"])],
+            cwd=repo,
+            env={**os.environ, "TAG": tag, "GITHUB_OUTPUT": str(output)},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 0, result.stderr
+        return output.read_text(encoding="utf-8")
+
+    assert outputs_for("v0.2.0").splitlines() == [
+        "version=0.2.0",
+        f"image={PUBLISH_IMAGE}:0.2.0",
+        "moving<<MOVING",
+        f"{PUBLISH_IMAGE}:0.2",
+        f"{PUBLISH_IMAGE}:latest",
+        "MOVING",
+    ]
+    assert outputs_for("v0.1.0").splitlines() == [
+        "version=0.1.0",
+        f"image={PUBLISH_IMAGE}:0.1.0",
+        "moving<<MOVING",
+        "MOVING",
+    ]
+
+
+def test_the_digest_step_picks_one_image_per_architecture(tmp_path: Path) -> None:
+    step = publish_step("Per-architecture digests")
+    assert step["id"] == "digests"
+    run = StepRun(tmp_path, step, {"DIGEST": INDEX_DIGEST})
+    index = manifest_index(
+        ("linux", "amd64", AMD64_DIGEST),
+        ("linux", "arm64", ARM64_DIGEST),
+        ("unknown", "unknown", ATTESTATION_DIGEST),
+        ("unknown", "unknown", "sha256:" + "4" * 64),
+    )
+    result = run.go(index=index)
+    assert result.returncode == 0, result.stderr
+    assert run.outputs().splitlines() == [f"amd64={AMD64_DIGEST}", f"arm64={ARM64_DIGEST}"]
+    assert run.docker_calls() == [
+        f"buildx imagetools inspect {PUBLISH_IMAGE}@{INDEX_DIGEST} --format {{{{json .Manifest}}}}"
+    ]
+
+
+@pytest.mark.parametrize(
+    "entries",
+    [
+        [("linux", "amd64", AMD64_DIGEST), ("unknown", "unknown", ATTESTATION_DIGEST)],
+        [("linux", "amd64", AMD64_DIGEST), ("linux", "amd64", "sha256:" + "5" * 64)]
+        + [("linux", "arm64", ARM64_DIGEST)],
+        [("linux", "arm64", ARM64_DIGEST)],
+        [],
+    ],
+    ids=["no-arm64", "two-amd64", "no-amd64", "empty"],
+)
+def test_the_digest_step_fails_without_both_architectures(
+    tmp_path: Path, entries: list[tuple[str, str, str]]
+) -> None:
+    run = StepRun(tmp_path, publish_step("Per-architecture digests"), {"DIGEST": INDEX_DIGEST})
+    result = run.go(index=manifest_index(*entries))
+    assert result.returncode != 0
+    assert run.outputs() == ""
+
+
+def test_the_published_digests_are_gated_and_scanned_before_the_names_move() -> None:
+    job = jobs()["image-publish"]
+    steps = publish_steps()
+
+    def position(predicate: Any) -> list[int]:
+        return [i for i, step in enumerate(steps) if predicate(step)]
+
+    builds = position(lambda s: str(s.get("uses", "")).startswith("docker/build-push-action@"))
+    digests = position(lambda s: s.get("id") == "digests")
+    gates = position(lambda s: "tests/gates/test_image.py" in str(s.get("run", "")))
+    scans = position(lambda s: str(s.get("uses", "")).startswith("anchore/scan-action@"))
+    moves = position(lambda s: s.get("name") == "Move the other tags")
+    assert len(builds) == len(digests) == len(moves) == 1
+    assert len(gates) == len(scans) == 2
+    assert builds[0] < digests[0] < min(gates) < max(gates) < min(scans) < max(scans) < moves[0]
+    assert moves[0] == len(steps) - 1
+
+    gate = "uv run pytest tests/gates/test_image.py -m docker_image"
+    amd64, arm64 = (steps[i] for i in gates)
+    assert " ".join(str(amd64["run"]).split()) == gate
+    assert " ".join(str(arm64["run"]).split()) == gate
+    assert amd64["env"] == {
+        "PLYRIX_DOCKER_GATE": "1",
+        "PLYRIX_GATE_IMAGE": f"{PUBLISH_IMAGE}@${{{{ steps.digests.outputs.amd64 }}}}",
+    }
+    assert arm64["env"] == {
+        "PLYRIX_DOCKER_GATE": "1",
+        "PLYRIX_GATE_IMAGE": f"{PUBLISH_IMAGE}@${{{{ steps.digests.outputs.arm64 }}}}",
+        "DOCKER_DEFAULT_PLATFORM": "linux/arm64",
+    }
+    first, second = (steps[i] for i in scans)
+    assert first["with"]["image"] == f"{PUBLISH_IMAGE}@${{{{ steps.digests.outputs.amd64 }}}}"
+    assert second["with"]["image"] == f"{PUBLISH_IMAGE}@${{{{ steps.digests.outputs.arm64 }}}}"
+    for step in [amd64, arm64, first, second]:
+        assert "if" not in step, step
+        assert "continue-on-error" not in step, step
+    for scan in (first, second):
+        assert scan["with"]["fail-build"] is True
+        assert scan["with"]["severity-cutoff"] == "high"
+        assert scan["with"]["only-fixed"] is True
+    for setup in step_uses(job, "astral-sh/setup-uv"):
+        assert setup["with"]["enable-cache"] is False
+    assert "uv sync --locked" in runs(job)
+    assert "if" not in job
+    assert "continue-on-error" not in job
+
+
+def test_the_move_step_tags_the_same_digest(tmp_path: Path) -> None:
+    step = publish_step("Move the other tags")
+    names = [f"{PUBLISH_IMAGE}:0.2", f"{PUBLISH_IMAGE}:latest"]
+    values = {"DIGEST": INDEX_DIGEST, "MOVING": "\n".join(names) + "\n"}
+    run = StepRun(tmp_path, step, values)
+    result = run.go(name_digest=INDEX_DIGEST)
+    assert result.returncode == 0, result.stderr
+    expected: list[str] = []
+    for name in names:
+        expected.append(f"buildx imagetools create --tag {name} {PUBLISH_IMAGE}@{INDEX_DIGEST}")
+        expected.append(f"buildx imagetools inspect {name} --format {{{{json .Manifest}}}}")
+    assert run.docker_calls() == expected
+
+
+def test_the_move_step_fails_when_a_name_points_at_another_digest(tmp_path: Path) -> None:
+    values = {"DIGEST": INDEX_DIGEST, "MOVING": f"{PUBLISH_IMAGE}:0.2\n"}
+    run = StepRun(tmp_path, publish_step("Move the other tags"), values)
+    result = run.go(name_digest="sha256:" + "9" * 64)
+    assert result.returncode != 0
+
+
+@pytest.mark.parametrize("moving", ["", "\n", "\n\n"])
+def test_the_move_step_with_no_names_makes_no_docker_call(tmp_path: Path, moving: str) -> None:
+    run = StepRun(
+        tmp_path, publish_step("Move the other tags"), {"DIGEST": INDEX_DIGEST, "MOVING": moving}
+    )
+    result = run.go()
+    assert result.returncode == 0, result.stderr
+    assert run.docker_calls() == []
 
 
 def test_nothing_publishes_lrclib_npm_or_cargo() -> None:

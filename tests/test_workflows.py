@@ -23,7 +23,13 @@ EXPRESSION = re.compile(r"\$\{\{")
 # Status functions that let a job start after a need failed or was skipped.
 OVERRIDES = ("always()", "failure()", "cancelled()")
 PUSH_ONLY = "github.event_name == 'push'"
-PUBLISH_COMMANDS = ("gh release create", "docker push", "twine upload", "uv publish")
+PUBLISH_COMMANDS = (
+    "gh release create",
+    "docker push",
+    "docker buildx imagetools create",
+    "twine upload",
+    "uv publish",
+)
 # The whole line, so `echo`, `|| true` or a `-k` filter around the gate does not count as the gate.
 GATE_SWITCH = "PLYRIX_DOCKER_GATE"
 GATE_LINE = re.compile(
@@ -559,11 +565,19 @@ def test_publish_rule_control_wants_every_gate_and_scan_step_to_hold() -> None:
         "      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0\n"
         "        with:\n          push: ${{ github.event_name == 'push' }}\n",
         "      - run: docker push ghcr.io/example/image:1\n",
+        "      - run: docker buildx imagetools create --tag ghcr.io/example/image:2 x@sha256:0\n",
         "      - run: uvx twine upload dist/*\n",
         "      - run: uv publish\n",
         "      - run: |\n          set -euo pipefail\n          gh release create v1 dist/*\n",
     ],
-    ids=["push-expression", "docker-push", "twine-upload", "uv-publish", "gh-release"],
+    ids=[
+        "push-expression",
+        "docker-push",
+        "imagetools-create",
+        "twine-upload",
+        "uv-publish",
+        "gh-release",
+    ],
 )
 def test_publish_rule_control_sees_every_way_to_publish(steps_text: str) -> None:
     jobs = "  publish:\n    steps:\n" + steps_text
