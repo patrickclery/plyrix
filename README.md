@@ -50,11 +50,11 @@ curl -fLO https://raw.githubusercontent.com/patrickclery/plyrix/v0.1.0/.env.exam
 cp .env.example .env
 ```
 
-Edit `.env`: set `MUSIC_ROOT` (the library's real absolute path, with no symlink), `LRCLIB_DATA` and `STATE_DIR`. Then make the folders as the user plyrix runs as, which is uid 1000 unless `CONTAINER_USER` and `LRCLIB_USER` say otherwise, so Docker doesn't make them as root:
+Edit `.env`: set `MUSIC_ROOT` (the library's real absolute path, with no symlink), `LRCLIB_DATA` and `STATE_DIR`. Then make the folders as the user plyrix runs as, which is uid 1000 unless `CONTAINER_USER` and `LRCLIB_USER` say otherwise, so Docker doesn't make them as root. This reads only those three lines of `.env`, which is compose's file and not a shell script:
 
 ```sh
-set -a; . ./.env; set +a
-mkdir -p "$MUSIC_ROOT" "$LRCLIB_DATA" "$STATE_DIR" config/plyrix
+for v in MUSIC_ROOT LRCLIB_DATA STATE_DIR; do mkdir -p "$(sed -n "s/^$v=//p" .env)"; done
+mkdir -p config/plyrix
 ```
 
 The first `up -d` builds LRCLIB, then downloads and loads the dump. It prints nothing for hours and looks hung. Follow it with `docker compose logs -f lrclib-setup` in a second terminal. Closing the terminal doesn't stop the download, and running `docker compose up -d` again picks up the wait. Later starts return in seconds, as the setup sees the database and exits.

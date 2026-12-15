@@ -262,9 +262,11 @@ def answer_env(env_file: Path, run: Path, listing_url: str, base_url: str) -> No
         text, count = re.subn(rf"^{name}=.*$", f"{name}={run / folder}", text, flags=re.MULTILINE)
         assert count == 1, f".env.example must set {name} on one line"
     ids = f"{os.getuid()}:{os.getgid()}"
+    # A cron line as compose's dotenv takes it, unquoted with spaces, which no shell could source.
     text += (
         f"LRCLIB_PORT={LRCLIB_PORT}\nLRCLIB_USER={ids}\nCONTAINER_USER={ids}\n"
         f"LRCLIB_DUMP_LISTING={listing_url}\nLRCLIB_DUMP_BASE={base_url}\n"
+        "CRON_SCHEDULE=0 3 * * *\n"
     )
     env_file.write_text(text, encoding="utf-8")
 
@@ -565,12 +567,42 @@ curl -fLO {RELEASE_URL_PREFIX}compose.yaml
 curl -fLO {RELEASE_URL_PREFIX}.env.example
 cp .env.example .env
 """,
-        """set -a; . ./.env; set +a
-mkdir -p "$MUSIC_ROOT" "$LRCLIB_DATA" "$STATE_DIR" config/plyrix
+        """for v in MUSIC_ROOT LRCLIB_DATA STATE_DIR; do mkdir -p "$(sed -n "s/^$v=//p" .env)"; done
+mkdir -p config/plyrix
 """,
         "docker compose up -d\n",
         "docker compose run --rm plyrix run\n",
     )
+
+
+def test_the_folder_block_reads_the_paths_and_runs_no_line_of_env(tmp_path: Path) -> None:
+    # Compose's dotenv takes an unquoted cron line, which a shell would run as the command `3`.
+    folder = tmp_path / "plyrix"
+    folder.mkdir()
+    (folder / ".env").write_text(
+        (CHECKOUT / ".env.example").read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    answer_env(folder / ".env", folder, "http://127.0.0.1:9/listing", "http://127.0.0.1:9")
+    with (folder / ".env").open("a", encoding="utf-8") as env_file:
+        env_file.write("DRAIN_SCHEDULE=*/5 * * * *\n")
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    ran = tmp_path / "ran"
+    (tools / "3").write_text(f'#!/bin/sh\ntouch "{ran}"\n', encoding="utf-8")
+    (tools / "3").chmod(0o755)
+    script = QUICKSTART_BLOCKS[1] + 'printf "%s" "${MUSIC_ROOT-unset}"\n'
+
+    proc = subprocess.run(
+        ["bash", "-e", "-c", script],
+        cwd=folder, env=gate_env(os.environ) | {"PATH": f"{tools}:{os.environ['PATH']}"},
+        capture_output=True, text=True, check=False, timeout=60,
+    )  # fmt: skip
+
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout == "unset"
+    assert not ran.exists()
+    for name in ("music", "lrclib", "state", "config/plyrix"):
+        assert (folder / name).is_dir(), name
 
 
 def test_the_gate_changes_only_the_release_url() -> None:
