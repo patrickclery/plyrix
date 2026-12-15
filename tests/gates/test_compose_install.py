@@ -680,9 +680,10 @@ def test_the_folder_block_needs_only_a_posix_sed(tmp_path: Path) -> None:
     for tool in ("docker", "sed"):
         (tools / tool).chmod(0o755)
 
+    base = cli_env(tmp_path, {})
     proc = subprocess.run(
         ["sh", "-e", "-c", QUICKSTART_BLOCKS[1]],
-        cwd=folder, env={**os.environ, "PATH": f"{tools}:{os.environ['PATH']}"},
+        cwd=folder, env=cli_env(tmp_path, {"PATH": f"{tools}:{base['PATH']}"}),
         capture_output=True, text=True, check=False, timeout=60,
     )  # fmt: skip
 
