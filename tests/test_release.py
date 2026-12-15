@@ -757,6 +757,64 @@ def test_releasing_states_the_image_tag_policy_and_dry_run() -> None:
     assert "imagetools inspect" in text
 
 
+def releasing_text() -> str:
+    return " ".join(RELEASING.read_text(encoding="utf-8").split())
+
+
+def test_releasing_covers_a_first_release() -> None:
+    text = releasing_text()
+    assert "pending trusted publisher" in text
+    for value in [
+        "project `plyrix`",
+        "owner `patrickclery`",
+        "repository `plyrix`",
+        "workflow `release.yml`",
+        "environment `pypi`",
+    ]:
+        assert value in text, value
+    # A missing package and a private one both answer an anonymous pull with 403, so the package's
+    # visibility is read with the signed-in API first.
+    assert "gh api users/patrickclery/packages/container/plyrix --jq .visibility" in text
+    assert "both answer 403" in text
+    assert "DOCKER_CONFIG" in text
+    assert "docker pull --platform linux/amd64 ghcr.io/patrickclery/plyrix:X.Y.Z" in text
+    assert "docker pull --platform linux/arm64 ghcr.io/patrickclery/plyrix:X.Y.Z" in text
+    assert "git worktree add --detach ../plyrix-release COMMIT" in text
+    assert "tag of one release at a time" in text
+    assert "image publishes queue one at a time" in text.lower()
+    assert "still counts as an existing version" in text
+
+
+def test_releasing_publishes_the_draft_by_hand_last() -> None:
+    text = releasing_text()
+    assert text.count("--draft=false") == 1
+    publish = text.index("--draft=false")
+    assert text.index("--jq .visibility") < publish
+    assert text.index("docker pull --platform linux/arm64") < publish
+    assert text.index("DOCKER_CONFIG") < publish
+    assert "as the last step" in text
+    assert "leaves a draft GitHub Release" in text
+    assert "--latest=false" in text
+
+
+def test_releasing_says_how_to_fix_a_failed_release() -> None:
+    assert "\n## If a release fails\n" in RELEASING.read_text(encoding="utf-8")
+    text = releasing_text()
+    assert "next patch" in text
+    assert "A version is never reused" in text
+    assert "a pushed tag is never moved or deleted" in text
+    assert "gh release delete vX.Y.Z" in text
+
+
+def test_releasing_says_the_candidate_is_a_commit() -> None:
+    text = releasing_text()
+    assert "The release candidate is a commit on `main`, never a tag" in text
+    assert "No rc tag is made or pushed" in text
+    assert "anchore/grype:v0.122.1" not in text
+    assert "anchore/grype:v0.118.0" in text
+    assert "-c /grype.yaml" in text
+
+
 # publish-check.sh --release, on a clone of this repo
 
 
