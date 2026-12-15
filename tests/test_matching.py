@@ -10,7 +10,7 @@ from hypothesis import strategies as st
 
 from plyrix import matching
 from plyrix._lay_folds import FOLDS, TABLE_SIZE
-from plyrix.domain import MATCHER_VERSION, MissReason
+from plyrix.domain import MATCHER_VERSION, MissReason, Outcome
 from plyrix.matching import (
     Candidate,
     assess,
@@ -20,8 +20,10 @@ from plyrix.matching import (
     lookup_steps,
     prepare,
     primary_artist,
+    recorded_fallback,
     search_form,
     stripped_title,
+    title_fallback,
 )
 
 ARTIST = "Fixture Artist"
@@ -162,6 +164,30 @@ def candidate(**fields: object) -> Candidate:
     ("fields", "track", "expected"),
     [
         ({"trackName": "Song (Remastered 2011)"}, {"title": "Song"}, None),
+        ({"trackName": "Song (Remastered 2011)", "duration": 102.0}, {"title": "Song"}, None),
+        ({"trackName": "Song (Remastered 2011)", "duration": 98.0}, {"title": "Song"}, None),
+        (
+            {"trackName": "Song (Remastered 2011)", "duration": 102.01},
+            {"title": "Song"},
+            MissReason.DOUBTFUL_DURATION,
+        ),
+        (
+            {"trackName": "Song (Remastered 2011)", "duration": 97.99},
+            {"title": "Song"},
+            MissReason.DOUBTFUL_DURATION,
+        ),
+        ({"trackName": "Song", "duration": 102.0}, {"title": "Song (Remastered 2011)"}, None),
+        ({"trackName": "Song", "duration": 98.0}, {"title": "Song (Remastered 2011)"}, None),
+        (
+            {"trackName": "Song", "duration": 102.01},
+            {"title": "Song (Remastered 2011)"},
+            MissReason.DOUBTFUL_DURATION,
+        ),
+        (
+            {"trackName": "Song", "duration": 97.99},
+            {"title": "Song (Remastered 2011)"},
+            MissReason.DOUBTFUL_DURATION,
+        ),
         ({"trackName": "Song"}, {"title": "Song (Remastered 2011)"}, None),
         ({"trackName": "Song (Album Version)"}, {"title": "Song - Single"}, None),
         ({"trackName": "Song (Live)"}, {"title": "Song"}, MissReason.DOUBTFUL_VERSION),
@@ -225,6 +251,54 @@ def test_check(
     wanted = {"artist": ARTIST, "title": TITLE, "album": ALBUM, "duration": DURATION, **track}
 
     assert check(candidate(**fields), **wanted) is expected  # type: ignore[arg-type]
+
+
+def test_a_remaster_outside_the_tolerance_gets_nothing() -> None:
+    far = record(trackName="Song (Remastered 2011)", duration=DURATION + 2.5)
+
+    verdict = judge([far], ARTIST, "Song", ALBUM, DURATION)
+
+    assert verdict.synced is None
+    assert verdict.plain == ()
+    assert verdict.miss is MissReason.DOUBTFUL_DURATION
+    assert verdict.title_fallbacks == frozenset()
+
+
+@pytest.mark.parametrize("word", ["Live", "Acoustic", "Remix", "Extended"])
+def test_a_version_word_never_falls_back(word: str) -> None:
+    versioned = candidate(trackName=f"Song ({word})")
+    plain = candidate(trackName="Song")
+
+    assert check(versioned, ARTIST, "Song", ALBUM, DURATION) is MissReason.DOUBTFUL_VERSION
+    assert check(plain, ARTIST, f"Song ({word})", ALBUM, DURATION) is MissReason.DOUBTFUL_VERSION
+
+
+def test_a_remaster_row_is_chosen_and_named_a_fallback() -> None:
+    row = record(id=9, trackName="Song (Remastered 2011)")
+
+    verdict = judge([row], ARTIST, "Song", ALBUM, DURATION)
+
+    assert verdict.synced is not None
+    assert verdict.synced.id == 9
+    assert verdict.title_fallbacks == frozenset({9})
+
+
+def test_title_fallback_says_whether_the_qualifiers_differ() -> None:
+    assert title_fallback(candidate(trackName="Song"), "Song (Remastered 2011)") is True
+    assert title_fallback(candidate(trackName="Song (Remastered 2011)"), "Song") is True
+    assert title_fallback(candidate(trackName="Song"), "Song") is False
+    assert title_fallback(candidate(trackName="Song (Explicit)"), "Song") is True
+
+
+def test_recorded_fallback_rules() -> None:
+    both = frozenset({7})
+
+    assert recorded_fallback(None, Outcome.SYNCED, 7) is None
+    assert recorded_fallback(both, Outcome.NO_MATCH, 7) is False
+    assert recorded_fallback(both, Outcome.SYNCED, None) is False
+    for outcome in (Outcome.SYNCED, Outcome.PLAIN, Outcome.INSTRUMENTAL):
+        assert recorded_fallback(both, outcome, 7) is True
+        assert recorded_fallback(both, outcome, 8) is False
 
 
 def test_the_stricter_titles_look_settled_misses_up_again() -> None:

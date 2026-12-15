@@ -469,6 +469,50 @@ def test_a_result_with_no_reason_or_hash_reads_back_as_none(tmp_path: Path) -> N
     conn.close()
 
 
+def test_write_tracks_keeps_a_stored_fallback_on_none(tmp_path: Path) -> None:
+    conn = db.connect(tmp_path / "state.db")
+    run_id = db.begin_run(conn, "test")
+    sql = "SELECT title_fallback FROM tracks"
+
+    db.write_tracks(conn, [a_row(run_id)], [])
+    assert rows_of(conn, sql) == [(None,)]
+    db.write_tracks(conn, [a_row(run_id, title_fallback=True)], [])
+    assert rows_of(conn, sql) == [(1,)]
+    db.write_tracks(conn, [a_row(run_id, size=10)], [])
+    assert rows_of(conn, sql) == [(1,)]
+    assert db.track_detail(conn, b"/lib/caf\xe9/t.flac") is not None
+    db.write_tracks(conn, [a_row(run_id, title_fallback=False)], [])
+    assert rows_of(conn, sql) == [(0,)]
+    detail = db.track_detail(conn, b"/lib/caf\xe9/t.flac")
+    assert detail is not None and detail.title_fallback is False
+    conn.close()
+
+
+def test_a_row_from_before_the_fallback_column_reads_null(tmp_path: Path) -> None:
+    path = tmp_path / "state.db"
+    old = sqlite3.connect(path)
+    for index, migration in enumerate(db.SCHEMA[:8]):
+        old.executescript(f"BEGIN;{migration};PRAGMA user_version={index + 1};COMMIT;")
+    old.execute("INSERT INTO runs(id, started_at, version) VALUES(1, 'then', 'old')")
+    old.execute(
+        """
+        INSERT INTO tracks(path, size, mtime_ns, outcome, dump_id, matcher_version, run_id,
+                           checked_at)
+        VALUES(?, 1, 1, 'no_match', 'd', 1, 1, 'then')
+        """,
+        (b"/lib/a.flac",),
+    )
+    old.commit()
+    old.close()
+
+    conn = db.connect(path)
+
+    assert rows_of(conn, "SELECT title_fallback FROM tracks") == [(None,)]
+    detail = db.track_detail(conn, b"/lib/a.flac")
+    assert detail is not None and detail.title_fallback is None
+    conn.close()
+
+
 def test_a_newer_result_replaces_the_old_one(tmp_path: Path) -> None:
     conn = db.connect(tmp_path / "state.db")
     run_id = db.begin_run(conn, "test")
