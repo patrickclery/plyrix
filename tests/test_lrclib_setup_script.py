@@ -1566,24 +1566,48 @@ def test_container_mode_must_be_0_or_1(setup: Setup, value: str) -> None:
     assert setup.events() == []
 
 
-def test_container_mode_still_exits_75_when_the_lock_is_held(setup: Setup) -> None:
+def run_container_under_lock(setup: Setup) -> "subprocess.CompletedProcess[str]":
     lock = setup.data / ".plyrix-update.lock"
     holder = subprocess.Popen(
         ["flock", str(lock), "-c", "echo held; sleep 60"], stdout=subprocess.PIPE, text=True
     )
     try:
         assert holder.stdout is not None and holder.stdout.readline() == "held\n"
-        before = setup.old_install()
-
-        proc = run_container(setup)
+        return run_container(setup)
     finally:
         holder.kill()
         holder.wait()
 
+
+def test_container_mode_with_no_database_still_exits_75_when_the_lock_is_held(
+    setup: Setup,
+) -> None:
+    first_install(setup)
+    before = every_file(setup.data)
+
+    proc = run_container_under_lock(setup)
+
     assert proc.returncode == 75
     assert "another update of LRCLIB_DATA is running" in proc.stderr
     assert setup.events() == []
-    assert setup.old_install() == before
+    assert every_file(setup.data) == before
+
+
+def test_container_mode_with_a_database_exits_0_while_an_update_holds_the_lock(
+    setup: Setup,
+) -> None:
+    # A host update can hold the lock for hours, and an exit 75 here would fail every `up -d`.
+    before = files_and_bytes(setup.data)
+
+    proc = run_container_under_lock(setup)
+
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.splitlines() == [
+        "lrclib-setup: an update of LRCLIB_DATA is running and LRCLIB has a database, "
+        "so the setup has nothing to do"
+    ]
+    assert setup.events() == []
+    assert files_and_bytes(setup.data) == before
 
 
 # The User-Agent on every curl call

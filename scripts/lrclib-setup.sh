@@ -34,8 +34,9 @@
 #      put back, so its new database stays in place. Then record the dump live in plyrix when
 #      plyrix is configured, or print the dump_id to configure, delete the previous set, and say
 #      how to delete the download, which is kept.
-# The run takes the lock lrclib-update.sh takes (exit 75 when it is held), and first finishes or
-# undoes a swap that a crash left part way. When that recovery finds this same dump already in
+# The run takes the lock lrclib-update.sh takes (exit 75 when it is held; in a container, exit 0
+# when a database is in place, as the update owns it), and first finishes or undoes a swap that a
+# crash left part way. When that recovery finds this same dump already in
 # place, from a first load cut short or a swap left unrecorded, it isn't loaded again: setup goes
 # straight to step 7, or is done.
 #
@@ -81,7 +82,7 @@
 #   LRCLIB_POLL_SECONDS   seconds between polls (default: 30)
 #
 # Exit codes: 0 ready, 1 a download, check or wait failed, 2 a bad argument or folder, or doctor's,
-# 75 an update or another setup holds the lock.
+# 75 an update or another setup holds the lock (in a container, only while no database is in place).
 set -euo pipefail
 
 usage() {

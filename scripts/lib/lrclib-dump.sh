@@ -322,10 +322,18 @@ _dump_api() {
 # Take the lock every update and setup run shares, on fd 9, exiting 75 when another run holds it.
 # The lock lives beside what it guards, and is never removed: a lock on a removed file guards
 # nothing. The kernel lets it go when this process ends, however it ends.
+# In a container a held lock with a database in place is an update that owns LRCLIB_DATA, so the
+# one-shot has nothing to do and exits 0, or LRCLIB and the services behind it would not start on
+# an `up -d` for as long as the update runs. With no database it still exits 75, as LRCLIB
+# started on no db.sqlite3 makes an empty one.
 dump_lock() {
   command -v flock >/dev/null || dump_fail "flock (util-linux) is needed to keep two updates apart" 2
   exec 9>>"$LRCLIB_DATA/.plyrix-update.lock"
   if ! flock -n 9; then
+    if [ "$container" -eq 1 ] && [ -e "$LRCLIB_DATA/db.sqlite3" ]; then
+      echo "$dump_tag: an update of LRCLIB_DATA is running and LRCLIB has a database, so the setup has nothing to do"
+      exit 0
+    fi
     echo "$dump_tag: another update of LRCLIB_DATA is running, so nothing was done" >&2
     exit 75
   fi
