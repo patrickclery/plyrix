@@ -235,9 +235,16 @@ NOT_RELEASE_TAGS = [
 ]
 
 
-def image_tags(*args: str) -> subprocess.CompletedProcess[str]:
+def image_tags(*args: str, stdin: str | None = None) -> subprocess.CompletedProcess[str]:
     # Run as the workflow runs it, with no interpreter in front, so a lost executable bit fails.
-    return subprocess.run([str(TAG_SCRIPT), *args], capture_output=True, text=True, check=False)
+    return subprocess.run(
+        [str(TAG_SCRIPT), *args],
+        input=stdin,
+        capture_output=True,
+        text=True,
+        check=False,
+        stdin=None if stdin is not None else subprocess.DEVNULL,
+    )
 
 
 def test_the_tag_script_is_executable_in_the_index() -> None:
@@ -302,6 +309,75 @@ def test_image_tags_need_an_argument() -> None:
     assert result.returncode != 0
     assert result.stdout == ""
     assert "usage" in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("tag", "existing", "expected"),
+    [
+        ("v0.1.0", ["v0.1.0"], ["0.1.0", "0.1", "latest"]),
+        ("v0.1.1", ["v0.1.0", "v0.1.1", "v0.2.0"], ["0.1.1", "0.1"]),
+        ("v0.1.1", ["v0.1.1", "v0.1.2", "v0.2.0"], ["0.1.1"]),
+        ("v0.2.0", ["v0.1.9", "v0.2.0"], ["0.2.0", "0.2", "latest"]),
+        # Numeric order, not text order: 0.10.0 is above 0.9.0.
+        ("v0.10.0", ["v0.9.0", "v0.10.0"], ["0.10.0", "0.10", "latest"]),
+        ("v0.1.0", [], ["0.1.0", "0.1", "latest"]),
+        # None of these is a release tag, so none of them can outrank one.
+        (
+            "v0.1.0",
+            ["v0.1.0", "v1.0.0-rc.1", "nightly", "v9", "v2.0.0.1"],
+            ["0.1.0", "0.1", "latest"],
+        ),
+    ],
+)
+def test_the_moving_tags_follow_the_highest_version(
+    tag: str, existing: list[str], expected: list[str]
+) -> None:
+    result = image_tags(tag, "-", stdin="".join(f"{name}\n" for name in existing))
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [f"{IMAGE}:{name}" for name in expected]
+
+
+def test_one_argument_still_gives_all_three_names() -> None:
+    result = image_tags("v0.1.1")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [f"{IMAGE}:{n}" for n in ("0.1.1", "0.1", "latest")]
+
+
+@pytest.mark.parametrize("second", ["v0.1.0", "--", "", "- "])
+def test_a_second_argument_other_than_a_dash_is_refused(second: str) -> None:
+    result = image_tags("v0.1.0", second, stdin="v0.1.0\n")
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert "usage" in result.stderr
+
+
+def test_the_tag_script_still_refuses_a_bad_tag_when_it_reads_the_list() -> None:
+    result = image_tags("v0.1.0-rc.1", "-", stdin="v0.1.0\n")
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert "is not a vX.Y.Z release tag" in result.stderr
+
+
+def test_the_publish_job_reads_every_tag() -> None:
+    job = jobs()["image-publish"]
+    checkout = step_uses(job, "actions/checkout")
+    assert len(checkout) == 1
+    # A default checkout holds one tag, so the policy would see no other version.
+    assert checkout[0]["with"]["fetch-depth"] == 0
+    step = next(s for s in job["steps"] if s.get("id") == "tags")
+    lines = [" ".join(line.split()) for line in str(step["run"]).splitlines()]
+    assert lines[0] == "set -euo pipefail"
+    assert any('git tag --list | scripts/image-tags.sh "$TAG" -' in line for line in lines)
+
+
+def test_the_publish_job_runs_one_at_a_time_across_tags() -> None:
+    job = jobs()["image-publish"]
+    assert job["concurrency"] == {
+        "group": "release-image-publish",
+        "queue": "max",
+        "cancel-in-progress": False,
+    }
+    assert "${{" not in job["concurrency"]["group"]
 
 
 def test_latest_comes_only_from_the_tag_script_and_only_on_a_stable_tag() -> None:

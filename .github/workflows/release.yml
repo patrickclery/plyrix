@@ -180,6 +180,13 @@ jobs:
     needs: pypi
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    # One group for every tag, on purpose: two releases pushed close together publish their images
+    # one after the other, and a waiting job is not cancelled. It reads the tags as they are when
+    # its turn comes, so the names it moves follow the highest version then.
+    concurrency:
+      group: release-image-publish
+      queue: max
+      cancel-in-progress: false
     permissions:
       contents: read
       packages: write
@@ -187,16 +194,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # A default checkout holds one tag, and the tag policy needs every one.
+          fetch-depth: 0
       - name: Image tags
         id: tags
         env:
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
+          names=$(git tag --list | scripts/image-tags.sh "$TAG" -)
           {
             echo "version=${TAG#v}"
             echo "tags<<TAGS"
-            scripts/image-tags.sh "$TAG"
+            printf '%s\n' "$names"
             echo "TAGS"
           } >>"$GITHUB_OUTPUT"
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
