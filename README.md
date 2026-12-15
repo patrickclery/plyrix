@@ -482,6 +482,26 @@ The dump has no published checksum or signature. The gzip check, SQLite's quick_
 
 On 2026-11-15 the update, the rollback and the refusal were run end to end against the pinned LRCLIB build, with an invented database, by the opt-in gate in `tests/gates/test_lrclib_update_gate.py`.
 
+## Servers
+
+plyrix writes plain `.lrc` and `.txt` files beside each track. This table says which servers were tried with them, at which version and on which date. A server not tried is marked untested, with no claim either way.
+
+| Server | Version tested | Date | Shows `.lrc` | Shows `.txt` | To notice a lyric file added later | Status |
+|---|---|---|---|---|---|---|
+| Plex | PMS 1.43.4.10903, with Plex Pass | 2026-11-10 to 2026-11-11 | yes, timed in Plexamp | attaches; display not tested | an album metadata refresh, which `plyrix plex-refresh` sends; see [Plex](#plex) | tested |
+| Jellyfin | 12.4.0 | 2026-12-14 | yes | yes | nothing with real-time monitoring on, a library scan with it off | tested |
+| Navidrome | 0.65.0 | 2026-12-14 | yes | yes | nothing with its default watcher, a quick scan with the watcher off | tested |
+| Emby | - | - | not tested | not tested | not tested | untested |
+| Kodi | - | - | not tested | not tested | not tested | untested |
+| Music Assistant | - | - | not tested | not tested | not tested | untested |
+| Subsonic clients | - | - | not tested | not tested | not tested | untested |
+
+plyrix writes no embedded lyrics, so a client that prefers lyrics embedded in the audio file may show those instead.
+
+Jellyfin and Navidrome were tried by `tests/gates/test_server_compat.py`, which re-runs the test.
+
+The tested Plex server has Plex Pass. Whether Plex shows local lyrics without it is not known. plyrix's own lookups go only to your LRCLIB. A Plex album refresh is Plex's own action, and plyrix has not measured its network use, for example whether it asks Plex's online metadata agents.
+
 ## Plex
 
 A Plex library scan doesn't attach new sidecars, but an album metadata refresh does. `plyrix plex-refresh` asks your local Plex Media Server to refresh each album that gained or changed a sidecar, one album per request, waiting `plex_pace` seconds after each.

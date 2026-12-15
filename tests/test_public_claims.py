@@ -422,6 +422,134 @@ def test_the_license_section_and_the_footer() -> None:
     assert readme().count(ANY_SERVER) == 1
 
 
+# The Servers table, and every server claim held to it (CMP-03, D-31, D-32, D-36)
+
+# The tested three, plus Plexamp, the Plex player the Plex test used.
+TESTED = ("Plex", "Plexamp", "Jellyfin", "Navidrome")
+UNTESTED = ("Emby", "Kodi", "Music Assistant", "Subsonic", "Airsonic", "Ampache", "Gonic")
+TABLE_DATE = re.compile(r"\d{4}-\d{2}-\d{2}( to \d{4}-\d{2}-\d{2})?")
+SERVER_ROWS = [
+    "Plex",
+    "Jellyfin",
+    "Navidrome",
+    "Emby",
+    "Kodi",
+    "Music Assistant",
+    "Subsonic clients",
+]
+PLEX_LISTS_BOTH = "With both `.lrc` and `.txt`, Plex lists both"
+
+
+def names_in(line: str, names: tuple[str, ...]) -> list[str]:
+    """Names found in a line as whole words, case-sensitively, so Plexamp is not Plex."""
+    return [name for name in names if re.search(rf"(?<!\w){re.escape(name)}(?!\w)", line)]
+
+
+def server_claim_problems(lines: list[str]) -> list[str]:
+    """Lines that name an untested server at all, or call a tested one untested (D-32)."""
+    problems = []
+    for line in lines:
+        lowered = line.lower()
+        if names_in(line, UNTESTED):
+            problems.append(line)
+        elif names_in(line, TESTED) and ("untested" in lowered or "not tested" in lowered):
+            problems.append(line)
+    return problems
+
+
+def plex_txt_disagrees(plex_text: str, cell: str) -> bool:
+    """Whether the Plex row's .txt cell and the Plex section give opposite answers (CMP-03)."""
+    lists = PLEX_LISTS_BOTH in " ".join(plex_text.split())
+    attached = cell.strip().startswith("attaches")
+    return lists != attached
+
+
+def server_rows(text: str) -> list[list[str]]:
+    """The body rows of the first table in text, as lists of stripped cells."""
+    rows = [line for line in text.splitlines() if line.startswith("|")]
+    body = [row for row in rows[2:]]
+    return [[cell.strip() for cell in row.strip().strip("|").split("|")] for row in body]
+
+
+def readme_without_servers() -> list[str]:
+    text = readme()
+    return text.replace(section("Servers"), "\n").splitlines()
+
+
+def site_lines() -> list[str]:
+    found = []
+    for path in sorted((ROOT / "site" / "src").rglob("*")):
+        posix = path.as_posix()
+        if path.suffix not in (".mdx", ".astro") or "content/docs/docs" in posix:
+            continue
+        found += path.read_text(encoding="utf-8").splitlines()
+    return found
+
+
+def test_the_servers_table_lists_the_tested_and_the_untested() -> None:
+    servers = section("Servers")
+    rows = server_rows(servers)
+    assert [row[0] for row in rows] == SERVER_ROWS
+    assert all(len(row) == 7 for row in rows)
+    versions = ["PMS 1.43.4.10903, with Plex Pass", "12.4.0", "0.65.0"]
+    dates = ["2026-11-10 to 2026-11-11", "2026-12-14", "2026-12-14"]
+    for row, version, date in zip(rows[:3], versions, dates, strict=True):
+        assert row[1] == version
+        assert row[2] == date
+        assert TABLE_DATE.fullmatch(row[2])
+        assert row[-1] == "tested"
+    plex = rows[0]
+    assert plex[4] == "attaches; display not tested"
+    assert not plex_txt_disagrees(section("Plex"), plex[4])
+    for row in rows[3:]:
+        assert row[1:3] == ["-", "-"]
+        assert row[3:6] == ["not tested"] * 3
+        assert row[-1] == "untested"
+
+
+def test_the_servers_table_parser_finds_nothing_in_a_section_without_a_table() -> None:
+    assert server_rows("## Servers\n\nNo table here.\n") == []
+
+
+def test_the_plex_txt_check_flags_a_disagreement() -> None:
+    plex = section("Plex")
+    assert plex_txt_disagrees(plex, "not tested")
+    assert plex_txt_disagrees("Plex shows the .lrc.", "attaches; display not tested")
+    assert not plex_txt_disagrees(plex, "attaches; display not tested")
+
+
+def test_the_date_rule_takes_a_day_or_a_range_and_nothing_else() -> None:
+    for good in ("2026-12-14", "2026-11-10 to 2026-11-11"):
+        assert TABLE_DATE.fullmatch(good), good
+    for bad in ("2026-11-10 and 2026-11-11", "-", "2026-11"):
+        assert not TABLE_DATE.fullmatch(bad), bad
+
+
+def test_every_server_named_outside_the_table_is_tested() -> None:
+    assert server_claim_problems(readme_without_servers()) == []
+    assert server_claim_problems(site_lines()) == []
+
+
+def test_the_server_claim_check_flags_a_false_claim() -> None:
+    planted = ["Emby shows plyrix's lyrics.", "Emby is untested.", "Navidrome: not tested yet."]
+    assert server_claim_problems(planted) == planted
+    assert server_claim_problems(["Plexamp scrolls them.", "Jellyfin 12.4.0 shows them."]) == []
+    assert server_claim_problems(["Plexamp is not tested."]) == ["Plexamp is not tested."]
+    assert server_claim_problems(["Subsonic clients differ."]) == ["Subsonic clients differ."]
+
+
+def test_the_servers_section_states_what_is_not_known_about_plex() -> None:
+    text = " ".join(section("Servers").split())
+    assert "Plex Pass" in text
+    assert "not known" in text
+    assert "embedded" in text
+    assert "network use" in text and "has not measured" in text
+
+
+def test_the_any_server_line_names_only_tested_servers() -> None:
+    assert server_claim_problems([ANY_SERVER]) == []
+
+
 # The site's source is in the checker's scope (05-05)
 
 
