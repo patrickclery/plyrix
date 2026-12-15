@@ -63,7 +63,7 @@ The first `up -d` builds LRCLIB, then downloads and loads the dump. It prints no
 docker compose up -d
 ```
 
-`docker compose ps` shows `lrclib` as `(healthy)` once its search index is built, which can take hours after a first load. Then run the whole library once now, instead of waiting for the daily run:
+`docker compose ps` shows `lrclib` as `(healthy)` once its search index is built, which can take hours after a first load. The setup keeps the dump's download, the size of the download row in Disk space, in the `dl` folder inside `LRCLIB_DATA`, and nothing deletes it later. Once `lrclib` is healthy, delete it to free that space: `rm "$(sed -n 's/^LRCLIB_DATA=//p' .env)"/dl/lrclib-db-dump-*.sqlite3.gz`. Then run the whole library once now, instead of waiting for the daily run:
 
 ```sh
 docker compose run --rm plyrix run

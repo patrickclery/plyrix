@@ -220,4 +220,9 @@ dump_step live
 # Setup always keeps the download, and says how to delete it.
 dump_cleanup --keep-download
 echo "$recorded"
-echo "The download is kept; once you're done with it: rm $gz"
+if [ "$container" -eq 1 ]; then
+  # $gz is the container's path, which the host doesn't have.
+  echo "The download is kept; once LRCLIB is healthy, delete dl/$name in LRCLIB_DATA on the host"
+else
+  echo "The download is kept; once you're done with it: rm $gz"
+fi

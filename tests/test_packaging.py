@@ -295,6 +295,14 @@ def test_the_quickstart_names_the_long_first_start_and_the_first_run() -> None:
         assert needed in flat, needed
 
 
+def test_the_quickstart_says_the_download_is_kept_and_how_to_delete_it() -> None:
+    flat = " ".join(quickstart().split())
+
+    assert "The setup keeps the dump's download" in flat
+    assert "nothing deletes it later" in flat
+    assert "/dl/lrclib-db-dump-*.sqlite3.gz" in flat
+
+
 def test_the_quickstart_states_the_tested_versions() -> None:
     flat = " ".join(quickstart().split())
 

@@ -1499,6 +1499,11 @@ def test_container_mode_runs_no_docker_and_never_asks_lrclib(
     lines = proc.stdout.splitlines()
     assert any(f"{NAME} is loaded" in line and "builds its search index" in line for line in lines)
     assert "waiting for LRCLIB" not in proc.stdout
+    # The container's own path to the download means nothing on the host.
+    assert lines[-1] == (
+        f"The download is kept; once LRCLIB is healthy, delete dl/{NAME} in LRCLIB_DATA on the host"
+    )
+    assert str(setup.data) not in lines[-1]
 
 
 def test_container_mode_with_a_database_in_place_skips_before_any_request(
