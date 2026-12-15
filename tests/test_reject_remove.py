@@ -4,19 +4,30 @@ Every command runs in a child, through run_cli or run_patched, as a command inst
 tripwire, which is process-wide and can't be undone in the pytest process.
 """
 
+import hashlib
+import os
 import sqlite3
+import subprocess
+import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 from conftest import (
     CANARY,
     RunCli,
     StubLrclib,
+    cli_env,
     copy_track,
     ledger_rows,
+    non_notice_lines,
     nonzero,
     run_lib,
+    snap,
     state_db_path,
 )
+from plyrix.domain import ORIGIN_PROVED, Kind
+from plyrix.state import db
+from test_drain import hold_the_ledger
 from test_explain import SIBLING, explain_env
 
 
@@ -78,3 +89,264 @@ def test_a_rejected_only_row_leaves_the_track_with_no_match_user_rejected(
     assert not (lib / "Album" / "t.lrc").exists()
     assert nonzero(second.stdout)["no_match_user_rejected"] == 1
     assert nonzero(second.stdout)["no_match"] == 1
+
+
+# reject's edges: no id, edited or adopted files, a dry run, the lock, and a second reject
+
+# One named patch applied in the child before the command runs, so a patched function is only ever
+# patched, and the write tripwire only ever installed, in a child.
+PATCHED_COMMAND = """
+import os
+import sys
+
+from plyrix import cli, removal, sidecars
+
+patch, *args = sys.argv[1:]
+if patch == "fail_unlink":
+    sidecars.remove_checked = lambda *_: sidecars.Removal.FAILED
+elif patch == "plant_write":
+
+    def plant(conn, audio, dry_run):
+        with open(os.path.join(os.path.dirname(audio), b"planted.jpg"), "wb") as handle:
+            handle.write(b"x")
+
+    removal.reject = plant
+else:
+    sys.exit(2)
+cli.app(args)
+"""
+TABLES = ("sidecars", "tracks", "rejections", "refresh_removed")
+
+
+def run_patched(
+    tmp_path: Path, patch: str, args: Sequence[str | bytes | Path], env: dict[str, str]
+) -> "subprocess.CompletedProcess[bytes]":
+    """Run a command in a child that applies one named patch first, and return the result."""
+    return subprocess.run(
+        [sys.executable, "-c", PATCHED_COMMAND, patch, *args],
+        env=cli_env(tmp_path, env),
+        capture_output=True,
+        check=False,
+        timeout=120,
+    )
+
+
+def dump(tmp_path: Path) -> dict[str, list[tuple[object, ...]]]:
+    """Return every row of the tables reject touches, for a before and after."""
+    return {table: ledger(tmp_path, f"SELECT * FROM {table} ORDER BY 1") for table in TABLES}
+
+
+def test_reject_with_no_id_changes_nothing_and_exits_1(
+    tmp_path: Path, stub_lrclib: StubLrclib, run_cli: RunCli
+) -> None:
+    lib = tmp_path / "lib"
+    track = copy_track(lib)
+    before = snap(track)
+
+    never_run = run_cli(["reject", track], env=explain_env(lib, stub_lrclib))
+
+    assert never_run.returncode == 1
+    assert non_notice_lines(never_run.stderr) == [
+        b"plyrix: this track has no LRCLIB match to reject"
+    ]
+    assert never_run.stdout == b""
+    assert not state_db_path(tmp_path).exists()
+    assert snap(track) == before
+
+    adopted = lib / "Album" / "t.txt"
+    adopted.write_bytes(b"words a person wrote\n")
+    adopt(tmp_path, adopted, None)
+    held = dump(tmp_path)
+
+    no_id = run_cli(["reject", track], env=explain_env(lib, stub_lrclib))
+
+    assert no_id.returncode == 1
+    assert non_notice_lines(no_id.stderr) == [b"plyrix: this track has no LRCLIB match to reject"]
+    assert dump(tmp_path) == held
+    assert adopted.read_bytes() == b"words a person wrote\n"
+
+
+def adopt(tmp_path: Path, sidecar: Path, lrclib_id: int | None) -> None:
+    """Record a file as one plyrix adopted and proved, in a ledger made for the purpose."""
+    conn = db.connect(state_db_path(tmp_path))
+    try:
+        run_id = db.begin_run(conn, "test")
+        data = sidecar.read_bytes()
+        db.adopt(
+            conn,
+            os.fsencode(sidecar.resolve()),
+            Kind.TXT,
+            hashlib.sha256(data).hexdigest(),
+            len(data),
+            None,
+            ORIGIN_PROVED,
+            lrclib_id,
+            "",
+            run_id,
+        )
+    finally:
+        conn.close()
+
+
+def test_reject_takes_the_id_from_the_sidecar_row(
+    tmp_path: Path, stub_lrclib: StubLrclib, run_cli: RunCli
+) -> None:
+    lib = tmp_path / "lib"
+    track = lrc_written_by_a_run(tmp_path, stub_lrclib, run_cli)
+    with sqlite3.connect(state_db_path(tmp_path)) as conn:
+        conn.execute("UPDATE tracks SET lrclib_id = NULL")
+
+    proc = run_cli(["reject", track], env=explain_env(lib, stub_lrclib))
+
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.decode().splitlines() == ["rejected 7", "removed Album/t.lrc"]
+    assert not (lib / "Album" / "t.lrc").exists()
+    assert ledger(tmp_path, "SELECT lrclib_id FROM rejections") == [(7,)]
+
+
+def test_reject_leaves_an_edited_file_and_says_so(
+    tmp_path: Path, stub_lrclib: StubLrclib, run_cli: RunCli
+) -> None:
+    lib = tmp_path / "lib"
+    track = lrc_written_by_a_run(tmp_path, stub_lrclib, run_cli)
+    lrc_file = lib / "Album" / "t.lrc"
+    lrc_file.write_bytes(lrc_file.read_bytes() + b"[00:09.00] added by a person\n")
+    edited = lrc_file.read_bytes()
+
+    proc = run_cli(["reject", track], env=explain_env(lib, stub_lrclib))
+
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.decode().splitlines() == ["rejected 7", "left_edited Album/t.lrc"]
+    assert lrc_file.read_bytes() == edited
+    assert len(ledger_rows(tmp_path)) == 1
+    assert ledger(tmp_path, "SELECT lrclib_id FROM rejections") == [(7,)]
+    assert ledger(tmp_path, "SELECT count(*) FROM tracks") == [(0,)]
+
+
+def test_reject_on_an_adopted_file_with_an_id_records_and_removes_nothing(
+    tmp_path: Path, stub_lrclib: StubLrclib, run_cli: RunCli
+) -> None:
+    lib = tmp_path / "lib"
+    track = copy_track(lib)
+    adopted = lib / "Album" / "t.txt"
+    adopted.write_bytes(b"words a person wrote\n")
+    adopt(tmp_path, adopted, 7)
+
+    proc = run_cli(["reject", track], env=explain_env(lib, stub_lrclib))
+
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.decode().splitlines() == ["rejected 7", "left_not_written Album/t.txt"]
+    assert adopted.read_bytes() == b"words a person wrote\n"
+    assert len(ledger_rows(tmp_path)) == 1
+    assert ledger(tmp_path, "SELECT lrclib_id FROM rejections") == [(7,)]
+
+
+def test_reject_dry_run_changes_nothing(
+    tmp_path: Path, stub_lrclib: StubLrclib, run_cli: RunCli
+) -> None:
+    lib = tmp_path / "lib"
+    track = lrc_written_by_a_run(tmp_path, stub_lrclib, run_cli)
+    lrc_file = lib / "Album" / "t.lrc"
+    files = snap(lrc_file)
+    held = dump(tmp_path)
+
+    proc = run_cli(["reject", track, "--dry-run"], env=explain_env(lib, stub_lrclib))
+
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.decode().splitlines() == [
+        "rejected 7",
+        "removed Album/t.lrc",
+        "dry run: nothing changed",
+    ]
+    assert snap(lrc_file) == files
+    assert dump(tmp_path) == held
+
+
+def test_reject_waits_its_turn(tmp_path: Path, stub_lrclib: StubLrclib, run_cli: RunCli) -> None:
+    lib = tmp_path / "lib"
+    track = lrc_written_by_a_run(tmp_path, stub_lrclib, run_cli)
+    held = dump(tmp_path)
+    holder = hold_the_ledger(tmp_path)
+    try:
+        proc = run_cli(["reject", track], env=explain_env(lib, stub_lrclib))
+    finally:
+        holder.close()
+
+    assert proc.returncode == 75
+    assert b"another plyrix run is using the state database" in proc.stderr
+    assert (lib / "Album" / "t.lrc").exists()
+    assert dump(tmp_path) == held
+
+
+def test_reject_outside_music_root_exits_2(
+    tmp_path: Path, stub_lrclib: StubLrclib, run_cli: RunCli
+) -> None:
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    outside = copy_track(tmp_path / "elsewhere")
+
+    proc = run_cli(["reject", outside], env=explain_env(lib, stub_lrclib))
+
+    assert proc.returncode == 2
+    assert b"must be inside music_root" in proc.stderr
+
+
+def test_reject_a_sidecar_path_rejects_its_track(
+    tmp_path: Path, stub_lrclib: StubLrclib, run_cli: RunCli
+) -> None:
+    lib = tmp_path / "lib"
+    lrc_written_by_a_run(tmp_path, stub_lrclib, run_cli)
+
+    proc = run_cli(["reject", lib / "Album" / "t.lrc"], env=explain_env(lib, stub_lrclib))
+
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.decode().splitlines() == ["rejected 7", "removed Album/t.lrc"]
+    assert not (lib / "Album" / "t.lrc").exists()
+
+
+def test_reject_twice_exits_1_the_second_time(
+    tmp_path: Path, stub_lrclib: StubLrclib, run_cli: RunCli
+) -> None:
+    lib = tmp_path / "lib"
+    track = lrc_written_by_a_run(tmp_path, stub_lrclib, run_cli)
+    first = run_cli(["reject", track], env=explain_env(lib, stub_lrclib))
+    assert first.returncode == 0, first.stderr
+    held = dump(tmp_path)
+
+    second = run_cli(["reject", track], env=explain_env(lib, stub_lrclib))
+
+    assert second.returncode == 1
+    assert non_notice_lines(second.stderr) == [b"plyrix: this track has no LRCLIB match to reject"]
+    assert ledger(tmp_path, "SELECT count(*) FROM rejections") == [(1,)]
+    assert dump(tmp_path) == held
+
+
+def test_reject_a_failed_unlink_exits_3_and_keeps_the_row(
+    tmp_path: Path, stub_lrclib: StubLrclib, run_cli: RunCli
+) -> None:
+    lib = tmp_path / "lib"
+    track = lrc_written_by_a_run(tmp_path, stub_lrclib, run_cli)
+    lrc_file = lib / "Album" / "t.lrc"
+    written = lrc_file.read_bytes()
+
+    proc = run_patched(tmp_path, "fail_unlink", ["reject", track], explain_env(lib, stub_lrclib))
+
+    assert proc.returncode == 3, proc.stderr
+    assert proc.stdout.decode().splitlines() == ["rejected 7", "failed Album/t.lrc"]
+    assert lrc_file.read_bytes() == written
+    assert len(ledger_rows(tmp_path)) == 1
+    assert ledger(tmp_path, "SELECT count(*) FROM tracks") == [(1,)]
+    assert ledger(tmp_path, "SELECT lrclib_id FROM rejections") == [(7,)]
+
+
+def test_reject_writes_nothing_outside_sidecar_names(
+    tmp_path: Path, stub_lrclib: StubLrclib, run_cli: RunCli
+) -> None:
+    lib = tmp_path / "lib"
+    track = lrc_written_by_a_run(tmp_path, stub_lrclib, run_cli)
+
+    proc = run_patched(tmp_path, "plant_write", ["reject", track], explain_env(lib, stub_lrclib))
+
+    assert proc.returncode == 70, proc.stderr
+    assert b"write tripwire" in proc.stderr
+    assert not (lib / "Album" / "planted.jpg").exists()
