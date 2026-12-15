@@ -295,8 +295,11 @@ def test_recorded_fallback_rules() -> None:
 
     assert recorded_fallback(None, Outcome.SYNCED, 7) is None
     assert recorded_fallback(both, Outcome.NO_MATCH, 7) is False
-    # A .lrc kept because no replacement was found still came from the row that set the flag.
-    assert recorded_fallback(both, Outcome.SYNCED, None) is None
+    # A .lrc of plyrix's kept with no lookup, or no replacement, came from the row that set it.
+    assert recorded_fallback(None, Outcome.SYNCED, None) is None
+    # A result naming no row, such as a user's own timed .lrc, is no fallback.
+    assert recorded_fallback(both, Outcome.SYNCED, None) is False
+    assert recorded_fallback(frozenset(), Outcome.SYNCED, None) is False
     # A result with no lyrics and no lookup is no fallback, whatever was stored before.
     for outcome in (Outcome.UNTAGGED, Outcome.UNREADABLE, Outcome.NO_MATCH):
         assert recorded_fallback(None, outcome, None) is False

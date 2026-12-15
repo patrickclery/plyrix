@@ -332,15 +332,17 @@ def recorded_fallback(
     """Say what a track's result records as its title fallback: None keeps the stored value (D-28).
 
     A result that gave the track no lyrics (no_match, untagged, unreadable) records False, whatever
-    its id, as a no_match's id may be an accepted row whose timing failed. Any other result records
-    whether its id came through a fallback, and keeps the stored value when it names no id or no
-    lookup was made, as a .lrc kept on disk still came from the row that set it.
+    its id, as a no_match's id may be an accepted row whose timing failed. fallbacks is None when
+    nothing was looked up for this result, and then the stored value is kept, as a .lrc of plyrix's
+    kept on disk still came from the row that set it. Otherwise the result records whether its id
+    came through a fallback, and one that names no id, such as a user's own timed .lrc, records
+    False.
     """
     if outcome in (Outcome.NO_MATCH, Outcome.UNTAGGED, Outcome.UNREADABLE):
         return False
-    if fallbacks is None or lrclib_id is None:
+    if fallbacks is None:
         return None
-    return lrclib_id in fallbacks
+    return lrclib_id is not None and lrclib_id in fallbacks
 
 
 def _split_title(title: str) -> tuple[str, frozenset[str]]:

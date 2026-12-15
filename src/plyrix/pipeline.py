@@ -1057,10 +1057,10 @@ def _replace_stale(
     answered = _lookup(job, artist, title, found.album, duration, audio.path)
     if answered is None:
         return "unavailable"
-    audio = replace(audio, title_fallbacks=answered[0].title_fallbacks)
     chosen = answered[0].synced
     if chosen is None or chosen.synced is None:
         return _keep_stale(job, audio)
+    audio = replace(audio, title_fallbacks=answered[0].title_fallbacks)
     count = _replace(job, track, sidecars.encode(chosen.synced), chosen.id, owned)
     if count != _WRITTEN:
         return count
@@ -1101,7 +1101,7 @@ def _act_on_unproved_lrc(job: _Job, track: Track, state: SidecarState) -> str:
         _action(job, "adopted")
     else:
         db.set_origin(job.conn, path, ORIGIN_TIMED, sidecar.sha256, sidecar.size, sidecar.mtime_ns)
-    _remember(job, checked.audio, Outcome.SYNCED)
+    _remember(job, replace(checked.audio, title_fallbacks=frozenset()), Outcome.SYNCED)
     return Outcome.SYNCED.value
 
 
