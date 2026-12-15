@@ -48,7 +48,7 @@ def flat(text: str) -> str:
 def test_each_new_command_has_its_exit_codes() -> None:
     assert exit_codes(COMMANDS, "Explain exit codes") == {0, 1, 2, 70, 75}
     assert exit_codes(COMMANDS, "Reject exit codes") == {0, 1, 2, 3, 70, 75}
-    assert exit_codes(COMMANDS, "Remove exit codes") == {0, 2, 3, 70, 75}
+    assert exit_codes(COMMANDS, "Remove exit codes") == {0, 1, 2, 3, 70, 75}
 
 
 def test_the_command_docs_state_their_limits() -> None:

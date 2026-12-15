@@ -785,7 +785,7 @@ A rejection is keyed by the audio file's path, so renaming the track loses it: t
 | 2 | PATH is outside `music_root`, or a setting or the state database is wrong. |
 | 3 | A file could not be removed. The rejection is recorded and the track is kept in the state database, so running reject again picks it up. |
 | 70 | The write tripwire stopped the command. |
-| 75 | Another plyrix run is using the state database. |
+| 75 | Another plyrix run is using the state database, or `music_root` is missing or empty, as an unmounted library is. Nothing changed. |
 
 ### Remove
 
@@ -805,10 +805,11 @@ remove keeps what each track's last lookup found, so it does not stop the next r
 | Code | Meaning |
 |---|---|
 | 0 | Every file plyrix wrote under PATH was removed, or nothing was there to remove. Files left as listed do not change this. |
+| 1 | PATH does not exist. |
 | 2 | PATH is outside `music_root`, or a setting or the state database is wrong. |
 | 3 | A file could not be removed. The next try picks it up. |
 | 70 | The write tripwire stopped the command. |
-| 75 | Another plyrix run is using the state database. |
+| 75 | Another plyrix run is using the state database, or `music_root` is missing or empty, as an unmounted library is. Nothing changed. |
 
 ## Troubleshooting
 

@@ -47,6 +47,11 @@ NO_PLEX = (
     "plyrix: Plex is not configured: plex_url (PLYRIX_PLEX_URL) is not set, so nothing to refresh"
 )
 NO_MATCH_TO_REJECT = "plyrix: this track has no LRCLIB match to reject"
+ROOT_NOT_READY = (
+    "plyrix: music_root (PLYRIX_MUSIC_ROOT) is missing or empty, so check that it is mounted; "
+    "nothing was changed"
+)
+NO_PATH_TO_REMOVE = "plyrix: the path to remove does not exist"
 NOT_MUSIC = "plyrix: plex_section (PLYRIX_PLEX_SECTION) is not a music library on this Plex server"
 PLEX_DOWN = "plyrix: Plex didn't answer at plex_url (PLYRIX_PLEX_URL), so nothing was refreshed"
 PLEX_REFUSED = (
@@ -1164,16 +1169,21 @@ def reject_track(
         _stop(error.message, 2)
     given = _inside_music_root(settings, path, "reject")
     guard.install([settings.music_root], read_only=dry_run)
+    root = os.path.realpath(os.fsencode(settings.music_root))
     try:
+        # An unmounted library names no track, and a wrong "no track" would hide that.
+        removal.check_ready(root)
         audio = explain.target(settings, given)
         # A ledger that was never made holds no match, and looking must not make one.
         if not settings.state_db.exists():
             _stop(NO_MATCH_TO_REJECT, 1)
         conn = db.connect(settings.state_db)
         try:
-            rejected = removal.reject(conn, audio, dry_run)
+            rejected = removal.reject(conn, root, audio, dry_run)
         finally:
             conn.close()
+    except removal.NotReady:
+        _stop(ROOT_NOT_READY, 75)
     except explain.NotATrack as error:
         _stop(error.message, 1)
     except db.StateError as error:
@@ -1183,7 +1193,6 @@ def reject_track(
         _stop(f"{TRIPPED}{violation}", EXIT_TRIPPED)
     if not rejected.ids:
         _stop(NO_MATCH_TO_REJECT, 1)
-    root = os.path.realpath(os.fsencode(settings.music_root))
     for lrclib_id in sorted(rejected.ids):
         typer.echo(f"rejected {lrclib_id}")
     for verdict, paths in (
@@ -1232,16 +1241,23 @@ def remove_sidecars(
         _stop(error.message, 2)
     given = _inside_music_root(settings, path, "remove")
     guard.install([settings.music_root], read_only=dry_run)
+    root = os.path.realpath(os.fsencode(settings.music_root))
     target = _resolved_target(settings, given)
     result = removal.Removals()
     try:
+        # An unmounted library looks like one whose files are all gone, so nothing is judged then.
+        removal.check_ready(root)
+        if not os.path.lexists(target):
+            _stop(NO_PATH_TO_REMOVE, 1)
         # A ledger that was never made holds nothing to remove, and looking must not make one.
         if settings.state_db.exists():
             conn = db.connect(settings.state_db)
             try:
-                result = removal.remove_under(conn, target, dry_run)
+                result = removal.remove_under(conn, root, target, dry_run)
             finally:
                 conn.close()
+    except removal.NotReady:
+        _stop(ROOT_NOT_READY, 75)
     except db.StateError as error:
         _stop_if_tripped()
         _stop(error.message, error.exit_code)
@@ -1254,7 +1270,6 @@ def remove_sidecars(
         typer.echo(f"missing={len(result.missing)}")
     if result.failed:
         typer.echo(f"failed={len(result.failed)}")
-    root = os.path.realpath(os.fsencode(settings.music_root))
     for verdict, paths in (
         ("left_edited", result.left_edited),
         ("left_not_written", result.left_not_written),

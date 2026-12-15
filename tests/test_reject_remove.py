@@ -109,7 +109,7 @@ if patch == "fail_unlink":
     sidecars.remove_checked = lambda *_: sidecars.Removal.FAILED
 elif patch == "plant_write":
 
-    def plant(conn, audio, dry_run):
+    def plant(conn, root, audio, dry_run):
         with open(os.path.join(os.path.dirname(audio), b"planted.jpg"), "wb") as handle:
             handle.write(b"x")
 
@@ -783,6 +783,51 @@ def test_remove_keeps_the_rows_of_a_folder_that_vanished(
     again = run_cli(["remove", lib / "Album"], env=env)
     assert again.stdout.decode().splitlines()[0] == "removed=1"
     assert not (lib / "Album" / "t.lrc").exists()
+
+
+def test_an_unmounted_music_root_removes_and_forgets_nothing(
+    tmp_path: Path, stub_lrclib: StubLrclib, run_cli: RunCli
+) -> None:
+    lib, first, _ = lib_of_two_tracks(tmp_path, stub_lrclib, run_cli)
+    held = dump(tmp_path)
+    # An unmount leaves the mount point an empty folder.
+    away = tmp_path / "away"
+    (lib / "Album").rename(away)
+    env = explain_env(lib, stub_lrclib)
+
+    for args in (
+        ["remove", lib],
+        ["remove", lib / "Album"],
+        ["remove", lib, "--dry-run"],
+        ["reject", first],
+    ):
+        proc = run_cli(args, env=env)
+
+        assert proc.returncode == 75, (args, proc.stderr)
+        assert b"music_root (PLYRIX_MUSIC_ROOT) is missing or empty" in proc.stderr
+        assert proc.stdout == b""
+        assert dump(tmp_path) == held
+
+    away.rename(lib / "Album")
+    assert first.with_suffix(".lrc").exists()
+    back = run_cli(["remove", lib / "Album"], env=env)
+    assert back.stdout.decode().splitlines()[0] == "removed=2"
+
+
+def test_remove_a_path_that_does_not_exist_exits_1(
+    tmp_path: Path, stub_lrclib: StubLrclib, run_cli: RunCli
+) -> None:
+    lib, first, _ = lib_of_two_tracks(tmp_path, stub_lrclib, run_cli)
+    (lib / "Other").mkdir()
+    held = dump(tmp_path)
+    (lib / "Album").rename(tmp_path / "away")
+
+    proc = run_cli(["remove", lib / "Album"], env=explain_env(lib, stub_lrclib))
+
+    assert proc.returncode == 1
+    assert non_notice_lines(proc.stderr) == [b"plyrix: the path to remove does not exist"]
+    assert proc.stdout == b""
+    assert dump(tmp_path) == held
 
 
 def test_a_dry_run_reject_does_not_count_a_gone_file(

@@ -47,6 +47,16 @@ def sidecar_state(conn: db.Connection, track: Track, kind: Kind) -> SidecarView:
     return SidecarView(SidecarState.OWNED, owned.origin)
 
 
+class NotReady(Exception):
+    """music_root is missing or empty, as an unmounted library looks, so nothing may be removed."""
+
+
+def check_ready(root: bytes) -> None:
+    """Raise NotReady unless music_root passes the check the drain and rename cleanup use."""
+    if not walker.holds_anything(root):
+        raise NotReady
+
+
 @dataclass
 class Removals:
     """What a removal did, or in a dry run would do, file by file.
@@ -143,7 +153,11 @@ def reap_orphans(conn: db.Connection, root: bytes, directory: bytes, dry_run: bo
         track = sidecar_track(directory, os.path.basename(path), kind)
         if track is not None and track.stem not in stems:
             orphans.append((path, kind, owned))
-    if not stems or not orphans or not walker.holds_anything(root):
+    if not stems or not orphans:
+        return reaped
+    try:
+        check_ready(root)
+    except NotReady:
         return reaped
     remover = _Remover(conn, dry_run, tell_plex=False)
     for path, kind, owned in orphans:
@@ -196,15 +210,17 @@ class Cleanup:
             self.tally("write_failed", path)
 
 
-def reject(conn: db.Connection, audio: bytes, dry_run: bool) -> Rejected:
+def reject(conn: db.Connection, root: bytes, audio: bytes, dry_run: bool) -> Rejected:
     """Record the LRCLIB ids a track's lyrics came from as rejected, and remove those lyric files.
 
     A track the ledger holds no id for is left alone and comes back with no ids. The rejection is
     recorded first, so a reject that stops partway is finished by running it again. Each lyric file
     plyrix wrote from a rejected id follows the rule every removal does (_Remover), a file from
     another id or that plyrix only adopted is left and named, and the track's own row is
-    forgotten, so the next run looks it up again, unless a removal failed.
+    forgotten, so the next run looks it up again, unless a removal failed. Raises NotReady, having
+    changed nothing, when music_root is not ready.
     """
+    check_ready(root)
     ids = db.sidecar_ids(conn, audio)
     result = Rejected(ids=ids)
     if not ids:
@@ -229,15 +245,16 @@ def reject(conn: db.Connection, audio: bytes, dry_run: bool) -> Rejected:
     return result
 
 
-def remove_under(conn: db.Connection, path: bytes, dry_run: bool) -> Removals:
+def remove_under(conn: db.Connection, root: bytes, path: bytes, dry_run: bool) -> Removals:
     """Remove the sidecars plyrix wrote at or under a path, and nothing else.
 
     The path is a folder (every row under it, at any depth), an audio file (its `.lrc` and `.txt`)
     or one lyric file. Rows drive the work, so a file plyrix has no row for is never seen. Each
     file follows the rule every removal does (_Remover). The `tracks` rows are kept, so the next
     run writes the files again unless the folder is in excludes. Each removed path is queued for
-    the next Plex refresh.
+    the next Plex refresh. Raises NotReady, having changed nothing, when music_root is not ready.
     """
+    check_ready(root)
     result = Removals()
     remover = _Remover(conn, dry_run, tell_plex=True)
     for found, kind, owned in _rows_for(conn, path):
