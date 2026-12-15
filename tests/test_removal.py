@@ -263,7 +263,7 @@ def test_a_folder_that_cannot_be_listed_is_never_cleaned(
     finally:
         conn.close()
 
-    assert reaped == removal.Reaped()
+    assert reaped == removal.Removals()
     assert ledger_rows(tmp_path) == rows
     assert (lib / "Album" / "01 Old.lrc").exists()
 
@@ -422,7 +422,7 @@ def test_an_unready_music_root_is_never_cleaned(
     finally:
         conn.close()
 
-    assert reaped == reaped_dry == removal.Reaped()
+    assert reaped == reaped_dry == removal.Removals()
     assert snap(lrc) == before
     assert any(path.endswith(b"01 Old.lrc") for path in sidecar_paths(settings))
 

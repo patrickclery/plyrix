@@ -74,7 +74,7 @@ def test_the_command_docs_name_what_each_prints() -> None:
     explain = subsection(COMMANDS, "Explain")
 
     # The counts and lines reject and remove print are read from the dataclasses behind them.
-    printed = {field.name for field in fields(removal.Removed)}
+    printed = {field.name for field in fields(removal.Removals)}
     assert printed == {field.name for field in fields(removal.Rejected)} - {"ids"}
     for name in printed:
         assert f"`{name}`" in remove, name

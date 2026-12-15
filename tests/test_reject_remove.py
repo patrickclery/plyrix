@@ -223,7 +223,8 @@ def test_reject_leaves_an_edited_file_and_says_so(
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout.decode().splitlines() == ["rejected 7", "left_edited Album/t.lrc"]
     assert lrc_file.read_bytes() == edited
-    assert len(ledger_rows(tmp_path)) == 1
+    # A changed file is no longer plyrix's, as the README says and as rename cleanup does (WR-03).
+    assert ledger_rows(tmp_path) == []
     assert ledger(tmp_path, "SELECT lrclib_id FROM rejections") == [(7,)]
     assert ledger(tmp_path, "SELECT count(*) FROM tracks") == [(0,)]
 
@@ -502,7 +503,22 @@ def test_remove_leaves_edited_adopted_and_foreign_files(
         "left_not_written Album/u.txt",
     ]
     assert {path: path.read_bytes() for path in files} == files
-    assert dump(tmp_path) == held
+    # The edited file's row is forgotten, as it is no longer plyrix's; nothing else changes.
+    after = dump(tmp_path)
+    assert [os.path.basename(row[3]) for row in ledger_rows(tmp_path)] == [b"u.txt"]
+    assert {table: rows for table, rows in after.items() if table != "sidecars"} == {
+        table: rows for table, rows in held.items() if table != "sidecars"
+    }
+
+    again = run_cli(["remove", lib / "Album"], env=explain_env(lib, stub_lrclib))
+
+    assert again.returncode == 0, again.stderr
+    assert again.stdout.decode().splitlines() == [
+        "removed=0",
+        "left_edited=0",
+        "left_not_written=1",
+        "left_not_written Album/u.txt",
+    ]
 
 
 def test_remove_one_track_or_one_lyric_file(
@@ -702,6 +718,88 @@ def test_remove_a_failed_unlink_exits_3_and_keeps_the_row(
     ]
     assert lrc_file.read_bytes() == written
     assert len(ledger_rows(tmp_path)) == 1
+    assert ledger(tmp_path, "SELECT count(*) FROM refresh_removed") == [(0,)]
+
+
+# One rule for every removal (WR-08): a gone file is never counted as removed, and its row goes only
+# when its folder still lists audio, as an unmount looks the same as a removal.
+
+
+def test_remove_forgets_a_gone_file_beside_its_audio_and_counts_nothing(
+    tmp_path: Path, stub_lrclib: StubLrclib, run_cli: RunCli
+) -> None:
+    lib, first, second = lib_of_two_tracks(tmp_path, stub_lrclib, run_cli)
+    first.with_suffix(".lrc").unlink()
+    env = explain_env(lib, stub_lrclib)
+
+    dry = run_cli(["remove", lib / "Album", "--dry-run"], env=env)
+
+    assert dry.returncode == 0, dry.stderr
+    assert dry.stdout.decode().splitlines()[0] == "removed=1"
+
+    proc = run_cli(["remove", lib / "Album"], env=env)
+
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.decode().splitlines() == [
+        "removed=1",
+        "left_edited=0",
+        "left_not_written=0",
+    ]
+    assert not second.with_suffix(".lrc").exists()
+    assert ledger_rows(tmp_path) == []
+    assert ledger(tmp_path, "SELECT count(*) FROM refresh_removed") == [(1,)]
+
+
+def test_remove_keeps_the_rows_of_a_folder_that_vanished(
+    tmp_path: Path, stub_lrclib: StubLrclib, run_cli: RunCli
+) -> None:
+    lib = tmp_path / "lib"
+    copy_track(lib, "Album", "t.flac")
+    copy_track(lib, "Other", "u.flac")
+    assert run_lib(run_cli, stub_lrclib, lib).returncode == 0
+    rows = ledger_rows(tmp_path)
+    away = tmp_path / "away"
+    (lib / "Album").rename(away)
+    env = explain_env(lib, stub_lrclib)
+
+    for args in (["--dry-run"], []):
+        proc = run_cli(["remove", lib, *args], env=env)
+
+        assert proc.returncode == 0, proc.stderr
+        assert proc.stdout.decode().splitlines()[:5] == [
+            "removed=1",
+            "left_edited=0",
+            "left_not_written=0",
+            "missing=1",
+            "missing Album/t.lrc",
+        ]
+    assert [os.path.basename(row[3]) for row in ledger_rows(tmp_path)] == [b"t.lrc"]
+    assert ledger_rows(tmp_path) == [row for row in rows if row[3].endswith(b"t.lrc")]
+
+    away.rename(lib / "Album")
+    back = run_lib(run_cli, stub_lrclib, lib)
+
+    assert back.returncode == 0, back.stderr
+    again = run_cli(["remove", lib / "Album"], env=env)
+    assert again.stdout.decode().splitlines()[0] == "removed=1"
+    assert not (lib / "Album" / "t.lrc").exists()
+
+
+def test_a_dry_run_reject_does_not_count_a_gone_file(
+    tmp_path: Path, stub_lrclib: StubLrclib, run_cli: RunCli
+) -> None:
+    lib = tmp_path / "lib"
+    track = lrc_written_by_a_run(tmp_path, stub_lrclib, run_cli)
+    (lib / "Album" / "t.lrc").unlink()
+    env = explain_env(lib, stub_lrclib)
+
+    dry = run_cli(["reject", track, "--dry-run"], env=env)
+    proc = run_cli(["reject", track], env=env)
+
+    assert dry.returncode == proc.returncode == 0, proc.stderr
+    assert dry.stdout.decode().splitlines() == ["rejected 7", "dry run: nothing changed"]
+    assert proc.stdout.decode().splitlines() == ["rejected 7"]
+    assert ledger_rows(tmp_path) == []
     assert ledger(tmp_path, "SELECT count(*) FROM refresh_removed") == [(0,)]
 
 

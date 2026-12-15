@@ -1190,6 +1190,7 @@ def reject_track(
         ("removed", rejected.removed),
         ("left_edited", rejected.left_edited),
         ("left_not_written", rejected.left_not_written),
+        ("missing", rejected.missing),
         ("failed", rejected.failed),
     ):
         for found in paths:
@@ -1232,7 +1233,7 @@ def remove_sidecars(
     given = _inside_music_root(settings, path, "remove")
     guard.install([settings.music_root], read_only=dry_run)
     target = _resolved_target(settings, given)
-    result = removal.Removed()
+    result = removal.Removals()
     try:
         # A ledger that was never made holds nothing to remove, and looking must not make one.
         if settings.state_db.exists():
@@ -1249,12 +1250,15 @@ def remove_sidecars(
     typer.echo(f"removed={len(result.removed)}")
     typer.echo(f"left_edited={len(result.left_edited)}")
     typer.echo(f"left_not_written={len(result.left_not_written)}")
+    if result.missing:
+        typer.echo(f"missing={len(result.missing)}")
     if result.failed:
         typer.echo(f"failed={len(result.failed)}")
     root = os.path.realpath(os.fsencode(settings.music_root))
     for verdict, paths in (
         ("left_edited", result.left_edited),
         ("left_not_written", result.left_not_written),
+        ("missing", result.missing),
         ("failed", result.failed),
     ):
         for found in paths:
