@@ -864,7 +864,7 @@ What plyrix does not do, or has not been tried on. Each item links to its detail
 - remove does not stop later runs: the next run writes the files again unless the folder is in `excludes`. See [Remove](#remove).
 - Lidarr: what was measured is one Lidarr version on one date, a rename leaves sidecars behind, one Lidarr Extended script deletes every `.lrc` in an album folder, sidecars arriving inside a download were not tested, and plyrix inside Lidarr's own container was not tested end to end. See [Lidarr](#lidarr).
 - Whether the dump's synced lyrics carry `[offset:]` tags, and how players treat them, is not known. It was not checked.
-- Whether the lyrics may be used is not known: LRCLIB publishes no licence or terms for the lyric text. See [Lyrics and legal](#lyrics-and-legal).
+- Whether the lyrics may be used is not known: LRCLIB publishes no licence for the lyric text. See [Lyrics and legal](#lyrics-and-legal).
 
 ## Related projects
 
@@ -882,14 +882,15 @@ plyrix ships no lyrics: not in this repo, its packages, its images or its site. 
 What is known, checked 2026-12-15:
 
 - LRCLIB's server code is MIT licensed, by its repository.
+- LRCLIB publishes Terms of Use (https://lrclib.net/terms) for its website and separate terms for its API. Both say lyrics may be protected by copyright and that you are responsible for your own use of them. LRCLIB does not claim to own third-party lyrics.
 - plyrix ships no lyrics and no dump, and grants no rights in either.
 
 What is not known, checked 2026-12-15:
 
-- LRCLIB publishes no licence or terms for the dump or for the lyric text in it. None was found on https://lrclib.net/db-dumps, at https://lrclib.net/llms.txt or in its repository.
+- Neither document mentions the database dump, and no licence for the dump or for the lyric text in it was found there, on https://lrclib.net/db-dumps, at https://lrclib.net/llms.txt or in LRCLIB's repository.
 - Lyric text is generally owned by its rightsholders, who may not have licensed what contributors uploaded.
 
-What you do with your local copy is your responsibility. This is not legal advice. This statement is checked again before the first release.
+What you do with your local copy is your responsibility. This is not legal advice. This statement was checked again on 2026-12-15, before the first release.
 
 Questions and concerns go in a GitHub issue. Report a security problem privately through https://github.com/patrickclery/plyrix/security/advisories/new.
 
