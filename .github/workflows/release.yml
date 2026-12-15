@@ -323,9 +323,11 @@ jobs:
         with:
           name: dist
           path: dist/
-      - name: Create the GitHub Release
+      # A draft is seen only by people with write access. The maintainer publishes it by hand, last
+      # (RELEASING.md), once the image is public and the checks without a login have passed.
+      - name: Draft the GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
-        run: gh release create "$TAG" dist/* --verify-tag --notes-from-tag
+        run: gh release create "$TAG" dist/* --draft --verify-tag --notes-from-tag

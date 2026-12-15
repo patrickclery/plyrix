@@ -694,9 +694,28 @@ def test_nothing_publishes_lrclib_npm_or_cargo() -> None:
 def test_the_github_release_uses_the_tag_message_as_notes() -> None:
     job = jobs()["github-release"]
     commands = runs(job)
-    assert 'gh release create "$TAG" dist/* --verify-tag --notes-from-tag' in commands
+    # 06-01 (D-05, D-23): the notes come from the tag, and the Release is created as a draft.
+    assert 'gh release create "$TAG" dist/* --draft --verify-tag --notes-from-tag' in commands
     step = next(s for s in job["steps"] if "gh release create" in str(s.get("run", "")))
+    assert step["name"] == "Draft the GitHub Release"
     assert set(step["env"]) >= {"TAG", "GH_TOKEN"}
+
+
+def test_the_github_release_is_left_as_a_draft() -> None:
+    # A draft is seen only by people with write access; publishing it is the maintainer's own last
+    # step (RELEASING.md), after the image is public and the checks without a login passed.
+    found = jobs()
+    creating = [
+        (name, command)
+        for name, job in found.items()
+        for command in runs(job)
+        if "gh release create" in command
+    ]
+    assert [name for name, _ in creating] == ["github-release"]
+    assert " --draft " in creating[0][1]
+    text = " ".join(RELEASE.read_text(encoding="utf-8").split())
+    for forbidden in ["gh release edit", "--draft=false", "draft: false", "action-gh-release"]:
+        assert forbidden not in text, forbidden
 
 
 def test_the_versions_agree() -> None:
