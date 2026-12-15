@@ -28,7 +28,7 @@ from conftest import (
 )
 from plyrix import pipeline
 from plyrix.config import Settings
-from plyrix.domain import Kind, MissReason, Outcome, SyncedReason, TrackResult
+from plyrix.domain import Kind, MissReason, Outcome, PlainReason, Reason, SyncedReason, TrackResult
 from plyrix.state import db
 
 HOLDER = """
@@ -818,6 +818,31 @@ def test_a_stale_reason_reads_back_as_itself(tmp_path: Path) -> None:
     result = db.track_result(conn, b"/m/t.flac")
     assert result is not None
     assert result.reason is SyncedReason.LRC_STALE
+
+
+@pytest.mark.parametrize(
+    ("outcome", "reason", "given"),
+    [
+        (Outcome.SYNCED, None, True),
+        (Outcome.SYNCED, SyncedReason.LRC_STALE, True),
+        (Outcome.PLAIN, None, True),
+        (Outcome.INSTRUMENTAL, None, True),
+        (Outcome.PLAIN, PlainReason.BLOCKED_FOREIGN, False),
+        (Outcome.PLAIN_SKIPPED, None, False),
+        (Outcome.NO_MATCH, MissReason.DOUBTFUL_DURATION, False),
+        (Outcome.NO_MATCH, MissReason.USER_REJECTED, False),
+    ],
+)
+def test_sidecar_ids_names_only_an_id_the_track_was_given(
+    tmp_path: Path, outcome: Outcome, reason: Reason | None, given: bool
+) -> None:
+    conn = db.connect(tmp_path / "state.db")
+    run_id = db.begin_run(conn, "0")
+    row = db.TrackRow(b"/m/t.flac", 1, 2, None, outcome, reason, "dump-a", 1, 7, run_id)
+
+    db.write_tracks(conn, [row], [])
+
+    assert db.sidecar_ids(conn, b"/m/t.flac") == (frozenset({7}) if given else frozenset())
 
 
 SNAPSHOT_CHILD = """

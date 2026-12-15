@@ -627,16 +627,22 @@ def rejected_ids(conn: Connection, path: bytes) -> frozenset[int]:
 
 
 def sidecar_ids(conn: Connection, audio_path: bytes) -> frozenset[int]:
-    """Return every LRCLIB id the ledger holds for a track: its own row's and its sidecars' rows'.
+    """Return every LRCLIB id the track was given: its own row's and its sidecars' rows'.
 
-    A sidecar's id stands in for a track row that has none, as a no-match row stores no id.
+    A track row counts only when its outcome gave the track that row's lyrics, or marked it
+    instrumental. A no_match row stores the id of the closest miss, and plain_skipped or a plain
+    result blocked by a foreign .txt stores one the track never received, so rejecting any of
+    those would exclude a row the user never saw. A sidecar's id stands in for a track row that
+    has none.
     """
     stem = os.path.splitext(audio_path)[0]
     sidecar_paths = [stem + kind.value for kind in (Kind.LRC, Kind.TXT)]
     rows = _execute(
         conn,
         """
-        SELECT lrclib_id FROM tracks WHERE path = ?1 AND lrclib_id IS NOT NULL
+        SELECT lrclib_id FROM tracks
+        WHERE path = ?1 AND lrclib_id IS NOT NULL
+          AND outcome IN ('synced', 'plain', 'instrumental') AND reason != 'blocked_foreign'
         UNION
         SELECT lrclib_id FROM sidecars
         WHERE path IN (?2, ?3) AND status = 'published' AND lrclib_id IS NOT NULL

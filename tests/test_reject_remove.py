@@ -327,6 +327,27 @@ def test_reject_twice_exits_1_the_second_time(
     assert dump(tmp_path) == held
 
 
+def test_reject_after_a_no_match_exits_1_and_changes_nothing(
+    tmp_path: Path, stub_lrclib: StubLrclib, run_cli: RunCli
+) -> None:
+    lib = tmp_path / "lib"
+    track = lrc_written_by_a_run(tmp_path, stub_lrclib, run_cli)
+    env = explain_env(lib, stub_lrclib)
+    assert run_cli(["reject", track], env=env).returncode == 0
+    second = run_lib(run_cli, stub_lrclib, lib)
+    assert nonzero(second.stdout)["no_match_user_rejected"] == 1
+    # The no_match row keeps the id of its closest miss, which the track never received.
+    assert ledger(tmp_path, "SELECT outcome, lrclib_id FROM tracks") == [("no_match", 7)]
+    held = dump(tmp_path)
+
+    proc = run_cli(["reject", track], env=env)
+
+    assert proc.returncode == 1
+    assert non_notice_lines(proc.stderr) == [b"plyrix: this track has no LRCLIB match to reject"]
+    assert proc.stdout == b""
+    assert dump(tmp_path) == held
+
+
 def test_reject_a_failed_unlink_exits_3_and_keeps_the_row(
     tmp_path: Path, stub_lrclib: StubLrclib, run_cli: RunCli
 ) -> None:
