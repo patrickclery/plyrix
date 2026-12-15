@@ -11,7 +11,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from plyrix import config, lidarr, pipeline, plex, refresh, spool
+from plyrix import config, lidarr, pipeline, plex, refresh, spool, walker
 from plyrix.config import Settings
 from plyrix.state import db
 
@@ -282,11 +282,7 @@ def drain_spool(
 
 def _root_ready(settings: Settings) -> bool:
     """Whether music_root is a folder holding anything, as an unmounted one is missing or empty."""
-    try:
-        with os.scandir(settings.music_root) as listing:
-            return next(listing, None) is not None
-    except OSError:
-        return False
+    return walker.holds_anything(os.fsencode(settings.music_root))
 
 
 def _add_counts(counts: DrainCounts, result: Result, ran: list[bytes]) -> None:

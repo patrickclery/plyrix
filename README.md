@@ -18,7 +18,7 @@ Try it on a copy of your library first, for example a copy at `/srv/music`.
 
 The code that reads audio cannot write, and the only writer creates `.lrc` and `.txt` files.
 
-A `.lrc` plyrix didn't write, or that it can't show is unchanged, is never replaced.
+A `.lrc` plyrix didn't write, or that it can't show is unchanged, is never replaced. Removal follows the same rule: plyrix removes only a lyric file it wrote and that is unchanged, and never in a folder left with no audio.
 
 Each lyric file gets its audio's permissions, and its owner and group when plyrix is allowed to set them.
 
@@ -710,13 +710,13 @@ With Plex configured, the hook and `plyrix drain` refresh only the albums in the
 Tested on Lidarr 3.1.0.4875, the linuxserver image, in a scratch instance on 2026-11-10, with sidecars written after Lidarr imported the album, which is how plyrix writes them:
 
 - Lidarr tracked none of plyrix's `.lrc` or `.txt` files, under the library's naming or Lidarr's default naming.
-- A Lidarr rename left every sidecar behind at its old name, in the old folder. plyrix then writes fresh ones beside the renamed tracks, and leaves the old ones where they are.
+- A Lidarr rename left every sidecar behind at its old name, in the old folder. plyrix's next run or drain writes fresh ones beside the renamed tracks, and removes the old-name ones it wrote that are unchanged. An edited file, or one plyrix didn't write, stays. When a rename moves the tracks to another folder, the old folder is left with no audio file, and plyrix removes nothing there.
 - The arr-scripts `LyricExtractor` script (v1.5, commit `c959f71`), part of Lidarr Extended, deletes every `.lrc` in the album folder when it runs, and keeps `.txt` files. Disable it, or accept that plyrix writes the `.lrc` again on the next hook, drain or run.
 - Sidecars arriving inside a download were not tested.
 
 Tested end to end on Lidarr 3.1.0.4875 on 2026-11-15, in a throwaway Lidarr with a copied album: Lidarr's Test passed with a writable spool and failed with an unwritable one, a real import fired `lidarr-spool.sh` once, `plyrix drain` then wrote the album's sidecars and left its audio byte-identical, and with the state database held the hook queued the album and a later drain ran it. That import went through Lidarr's manual import, as its automatic folder scan didn't identify the copy within a minute.
 
-Not tested, from Lidarr's source: Lidarr's own Import Extra Files setting handles only lyric files that arrive with a download, so it doesn't pick up plyrix's later sidecars. A `.lrc` that does arrive with a download is one plyrix didn't write, so plyrix leaves it in place, as for any sidecar that isn't its own. An upgrade whose new file has a different name leaves the old name's sidecar behind.
+Not tested, from Lidarr's source: Lidarr's own Import Extra Files setting handles only lyric files that arrive with a download, so it doesn't pick up plyrix's later sidecars. A `.lrc` that does arrive with a download is one plyrix didn't write, so plyrix leaves it in place, as for any sidecar that isn't its own. An upgrade whose new file has a different name leaves the old name's sidecar behind, and plyrix's next run or drain removes it if plyrix wrote it and it is unchanged.
 
 ## Related projects
 

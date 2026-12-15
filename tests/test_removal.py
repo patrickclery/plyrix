@@ -16,6 +16,7 @@ from conftest import (
     StubLrclib,
     copy_track,
     ledger_rows,
+    lidarr_env,
     nonzero,
     parse_counts,
     run_lib,
@@ -23,10 +24,11 @@ from conftest import (
     snap,
     state_db_path,
 )
-from plyrix import pipeline, removal, sidecars, walker
+from plyrix import hook, pipeline, removal, sidecars, spool, walker
 from plyrix.config import Settings
 from plyrix.domain import ORIGIN_PROVED, ORIGIN_TIMED, show
 from plyrix.state import db
+from test_drain import env_for, queue
 
 
 def sha(path: Path) -> str:
@@ -436,3 +438,76 @@ def test_holds_anything_says_whether_a_folder_lists_an_entry(tmp_path: Path) -> 
     assert walker.holds_anything(os.fsencode(empty)) is False
     assert walker.holds_anything(os.fsencode(tmp_path / "missing")) is False
     assert walker.holds_anything(os.fsencode(full / "a")) is False
+
+
+def test_a_lidarr_rename_of_every_track_leaves_only_the_new_names(
+    tmp_path: Path, stub_lrclib: StubLrclib, run_cli: RunCli
+) -> None:
+    lib = tmp_path / "lib"
+    old = [copy_track(lib, "Album", name) for name in ("01 A.flac", "02 B.flac", "03 C.flac")]
+    audio = [sha(path) for path in old]
+    first = run_lib(run_cli, stub_lrclib, lib)
+    assert first.returncode == 0, first.stderr
+    folder = lib / "Album"
+    edited = folder / "02 B.lrc"
+    edited.write_bytes(b"[00:01.00] someone's own words\n")
+    foreign = folder / "03 C.txt"
+    foreign.write_bytes(FOREIGN)
+    kept = snap(edited), snap(foreign)
+    new = [
+        path.rename(folder / name)
+        for path, name in zip(old, ("01 Alpha.flac", "02 Beta.flac", "03 Gamma.flac"), strict=True)
+    ]
+    queue(tmp_path, *new)
+
+    proc = run_cli(["drain"], env=env_for(lib, stub_lrclib))
+
+    assert proc.returncode == 0, proc.stderr
+    assert sorted(path.name for path in folder.glob("*.lrc")) == [
+        "01 Alpha.lrc",
+        "02 B.lrc",
+        "02 Beta.lrc",
+        "03 Gamma.lrc",
+    ]
+    assert not (folder / "01 A.lrc").exists()
+    assert not (folder / "03 C.lrc").exists()
+    assert (snap(edited), snap(foreign)) == kept
+    assert [sha(path) for path in new] == audio
+
+
+def test_a_renamed_album_folder_keeps_its_lyric_files(
+    tmp_path: Path, stub_lrclib: StubLrclib, run_cli: RunCli
+) -> None:
+    lib, _, _ = two_tracks(tmp_path, stub_lrclib, run_cli)
+    before = {path.name: path.read_bytes() for path in (lib / "Album").glob("*.lrc")}
+    rows = ledger_rows(tmp_path)
+    (lib / "Album").rename(lib / "Album (2011)")
+
+    second = run_lib(run_cli, stub_lrclib, lib)
+
+    assert second.returncode == 0, second.stderr
+    counts = parse_counts(second.stdout)
+    assert counts["removed_orphan"] == counts["orphan_left_edited"] == 0
+    assert {path.name: path.read_bytes() for path in (lib / "Album (2011)").glob("*.lrc")} == before
+    assert {row[3] for row in rows} <= {row[3] for row in ledger_rows(tmp_path)}
+
+
+def test_a_drain_and_cleanup_share_one_root_check(
+    tmp_path: Path, stub_lrclib: StubLrclib, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lib, settings, old = in_process(tmp_path, stub_lrclib, monkeypatch)
+    folder = lib / "Album"
+    before = {path: snap(path) for path in folder.glob("*.lrc")}
+    rows = sidecar_paths(settings)
+    new = [rename(old), folder / "02 Keep.flac"]
+    queued = spool.put(hook.spool_folder(settings), lidarr_env(added=new))
+    monkeypatch.setattr(walker, "holds_anything", lambda _path: False)
+
+    counts = hook.drain_spool(settings)
+
+    assert counts.stopped == hook.ROOT
+    assert counts.message == hook.ROOT_UNAVAILABLE
+    assert counts.left == 1
+    assert queued.exists()
+    assert {path: snap(path) for path in before} == before
+    assert sidecar_paths(settings) == rows
