@@ -567,6 +567,8 @@ def test_the_release_override_runs_the_ghcr_image(tmp_path: Path) -> None:
             str(ROOT / "compose.yaml"),
             "-f",
             str(OVERRIDE),
+            "--profile",
+            "tools",
             "config",
             "--format",
             "json",

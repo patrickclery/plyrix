@@ -365,5 +365,6 @@ markers = [
   "lidarr_e2e: needs Docker, the local linuxserver/lidarr image and a local LRCLIB, never run in hosted CI",
   "lrclib_update: needs Docker and the locally built pinned LRCLIB image, never run in hosted CI",
   "inotify: needs a filesystem that delivers inotify events; runs in hosted CI",
+  "compose_install: the one-file compose install, end to end (opt-in, PLYRIX_COMPOSE_GATE)",
   "server_compat: throwaway Jellyfin and Navidrome read plyrix's sidecars (opt-in, PLYRIX_SERVER_GATE)",
 ]

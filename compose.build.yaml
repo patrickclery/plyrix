@@ -1,0 +1,17 @@
+# Build plyrix from this checkout instead of pulling the released image. Use it on top of
+# compose.yaml, from the checkout's folder:
+#
+#   docker compose -f compose.yaml -f compose.build.yaml up -d
+#
+# Add the same two -f options to every other compose command, such as `build` or `run`. Only
+# plyrix changes. LRCLIB is built from the pinned upstream commit in compose.yaml either way.
+x-plyrix-build: &plyrix-build
+  build: .
+  image: plyrix:local
+  pull_policy: build
+
+services:
+  lrclib-setup: *plyrix-build
+  plyrix-watch: *plyrix-build
+  plyrix-cron: *plyrix-build
+  plyrix: *plyrix-build

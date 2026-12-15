@@ -141,7 +141,17 @@ def test_docker_compose_parses_the_file(tmp_path: Path) -> None:
         "STATE_DIR": str(tmp_path / "state"),
     }
     proc = subprocess.run(
-        ["docker", "compose", "-f", str(COMPOSE), "config", "--format", "json"],
+        [
+            "docker",
+            "compose",
+            "-f",
+            str(COMPOSE),
+            "--profile",
+            "tools",
+            "config",
+            "--format",
+            "json",
+        ],
         env=env,
         capture_output=True,
         text=True,
@@ -885,46 +895,62 @@ def volume_parts(spec: str) -> list[str]:
     return re.findall(r"(?:\$\{[^}]*\}|[^:$]|\$(?!\{))+", spec)
 
 
-def plyrix_volumes() -> list[list[str]]:
-    return [volume_parts(spec) for spec in plyrix_service()["volumes"]]
-
-
 def test_volume_parts_control() -> None:
     assert volume_parts("${A:?set A}:/state") == ["${A:?set A}", "/state"]
     assert volume_parts("${A}:${A}:ro") == ["${A}", "${A}", "ro"]
     assert volume_parts("./config:/config:ro") == ["./config", "/config", "ro"]
 
 
-def test_plyrix_is_built_locally() -> None:
+def plyrix_binds() -> dict[str, dict[str, Any]]:
+    """Return the tool service's long-syntax binds by target, and its short config volume."""
+    binds = {}
+    for volume in plyrix_service()["volumes"]:
+        if isinstance(volume, dict):
+            binds[volume["target"]] = volume
+        else:
+            assert volume == "./config:/config:ro"
+    return binds
+
+
+def test_plyrix_runs_the_release_image_and_pulls_only_a_missing_one() -> None:
     service = plyrix_service()
 
-    assert service["build"] == "."
-    assert service["image"] == "plyrix:local"
-    assert service["pull_policy"] == "build"
+    assert service["image"] == f"ghcr.io/patrickclery/plyrix:{VERSION}"
+    assert service["pull_policy"] == "missing"
+    assert "build" not in service
     assert service["user"] == "${CONTAINER_USER:-1000:1000}"
 
 
 def test_compose_mounts_the_music_root_once_writable_at_its_own_path() -> None:
-    music = [v for v in plyrix_volumes() if "MUSIC_ROOT" in v[0] or "MUSIC_ROOT" in v[1]]
+    music = [b for b in plyrix_binds().values() if b["source"] == "${MUSIC_ROOT}"]
 
     assert len(music) == 1
-    assert music[0][0] == music[0][1] == "${MUSIC_ROOT}"
-    assert len(music[0]) == 2, "the library must be writable, as sidecars sit beside tracks"
+    assert music[0]["target"] == "${MUSIC_ROOT}"
+    assert not music[0].get("read_only"), (
+        "the library must be writable, as sidecars sit beside tracks"
+    )
 
 
 def test_compose_mounts_state_and_config() -> None:
-    by_target = {v[1]: v for v in plyrix_volumes()}
+    binds = plyrix_binds()
 
-    assert by_target["/state"][0].startswith("${STATE_DIR:?")
-    assert len(by_target["/state"]) == 2
-    assert by_target["/config"] == ["./config", "/config", "ro"]
-    assert len(plyrix_volumes()) == 4
+    assert binds["/state"]["source"].startswith("${STATE_DIR:?")
+    assert not binds["/state"].get("read_only")
+    assert "./config:/config:ro" in plyrix_service()["volumes"]
+    assert len(plyrix_service()["volumes"]) == 4
 
 
 def test_lrclib_data_is_visible_to_doctor() -> None:
-    lrclib_data = [v for v in plyrix_volumes() if v[0] == "${LRCLIB_DATA}"]
+    lrclib_data = [b for b in plyrix_binds().values() if b["source"] == "${LRCLIB_DATA}"]
 
-    assert lrclib_data == [["${LRCLIB_DATA}", "${LRCLIB_DATA}", "ro"]]
+    assert lrclib_data == [
+        {
+            "type": "bind",
+            "source": "${LRCLIB_DATA}",
+            "target": "${LRCLIB_DATA}",
+            "read_only": True,
+        }
+    ]
 
 
 def test_plyrix_reaches_lrclib_and_takes_the_token_as_a_secret() -> None:
@@ -933,20 +959,17 @@ def test_plyrix_reaches_lrclib_and_takes_the_token_as_a_secret() -> None:
 
     assert env["PLYRIX_LRCLIB_URL"] == "http://lrclib:3300/api"
     assert env["PLYRIX_MUSIC_ROOT"].startswith("${MUSIC_ROOT:?")
-    assert env["CRON_SCHEDULE"] == "${CRON_SCHEDULE:-@daily}"
-    # So the compose route of the Lidarr hook can drain its queue in cron mode.
-    assert env["DRAIN_SCHEDULE"] == "${DRAIN_SCHEDULE:-}"
     assert not [name for name in env if "TOKEN" in name.upper()]
     assert service["secrets"] == ["plyrix_plex_token"]
     secret = compose()["secrets"]["plyrix_plex_token"]
-    assert secret == {"file": "${PLEX_TOKEN_FILE:-./secrets/plyrix_plex_token}"}
+    assert secret == {"file": "${PLEX_TOKEN_FILE:-/dev/null}"}
 
 
-def test_plyrix_waits_for_a_healthy_lrclib() -> None:
+def test_the_tool_service_waits_for_nothing() -> None:
     service = plyrix_service()
 
-    assert service["depends_on"] == {"lrclib": {"condition": "service_healthy"}}
-    assert service["restart"] == "unless-stopped"
+    assert "depends_on" not in service
+    assert service["restart"] == "no"
 
 
 def test_secrets_folder_is_gitignored() -> None:
@@ -1076,6 +1099,8 @@ def test_docker_compose_merges_the_override(tmp_path: Path) -> None:
             str(COMPOSE),
             "-f",
             str(OVERRIDE),
+            "--profile",
+            "tools",
             "config",
             "--format",
             "json",
