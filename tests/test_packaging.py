@@ -1219,7 +1219,16 @@ def test_env_is_gitignored() -> None:
     def ignored(path: str) -> int:
         return subprocess.run(["git", "check-ignore", "-q", path], cwd=ROOT, check=False).returncode
 
-    for copy in (".env", ".env.local", ".env.bak", ".env.production", "examples/lidarr/.env"):
+    # .envrc is direnv's file, which usually holds exported tokens.
+    for copy in (
+        ".env",
+        ".env.local",
+        ".env.bak",
+        ".env.production",
+        ".envrc",
+        "examples/lidarr/.env",
+        "examples/.envrc",
+    ):
         assert ignored(copy) == 0, copy
     assert ignored(".env.example") == 1
     assert ignored("compose.build.yaml") == 1

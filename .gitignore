@@ -15,9 +15,9 @@ dist/
 .coverage
 /secrets/
 /config/
-# The user's compose variables, and any copy of them, at any depth; the template is .env.example.
-.env
-.env.*
+# The user's compose variables, any copy of them and direnv's .envrc, at any depth; the template is
+# .env.example.
+.env*
 !.env.example
 site/node_modules/
 site/dist/
