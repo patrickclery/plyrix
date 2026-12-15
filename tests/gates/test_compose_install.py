@@ -572,7 +572,7 @@ curl -fLO {RELEASE_URL_PREFIX}.env.example
 cp .env.example .env
 """,
         """docker compose config --environment |
-  sed -n 's/^\\(MUSIC_ROOT\\|LRCLIB_DATA\\|STATE_DIR\\)=//p' |
+  sed -n -e 's/^MUSIC_ROOT=//p' -e 's/^LRCLIB_DATA=//p' -e 's/^STATE_DIR=//p' |
   while IFS= read -r d; do mkdir -p "$d"; done
 mkdir -p config/plyrix
 """,
@@ -644,6 +644,53 @@ def test_the_folder_block_reads_the_paths_and_runs_no_line_of_env(tmp_path: Path
         "lrclib data",
         "state",
     ]
+
+
+def gnu_sed_posix() -> bool:
+    sed = shutil.which("sed")
+    if sed is None:
+        return False
+    probe = subprocess.run(
+        [sed, "--posix", "-n", "p"], input="", capture_output=True, text=True, check=False
+    )
+    return probe.returncode == 0
+
+
+@pytest.mark.skipif(not gnu_sed_posix(), reason="needs GNU sed, whose --posix stands in for BSD's")
+def test_the_folder_block_needs_only_a_posix_sed(tmp_path: Path) -> None:
+    # BSD and macOS sed read `\|` in a basic regex as a literal bar, so a GNU-only pattern there
+    # matched nothing, made no folder and still exited 0. compose is faked: only sed is checked.
+    folder = tmp_path / "plyrix"
+    folder.mkdir()
+    paths = {
+        "MUSIC_ROOT": tmp_path / "My Music",
+        "LRCLIB_DATA": folder / "lrclib data",
+        "STATE_DIR": folder / "state",
+    }
+    printed = "".join(f"{name}={path}\n" for name, path in paths.items())
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    (tools / "docker").write_text(
+        f"#!/bin/sh\nprintf '%s' 'COMPOSE_PROJECT_NAME=plyrix\n{printed}LRCLIB_PORT=3300\n'\n",
+        encoding="utf-8",
+    )
+    (tools / "sed").write_text(
+        f'#!/bin/sh\nexec {shutil.which("sed")} --posix "$@"\n', encoding="utf-8"
+    )
+    for tool in ("docker", "sed"):
+        (tools / tool).chmod(0o755)
+
+    proc = subprocess.run(
+        ["sh", "-e", "-c", QUICKSTART_BLOCKS[1]],
+        cwd=folder, env={**os.environ, "PATH": f"{tools}:{os.environ['PATH']}"},
+        capture_output=True, text=True, check=False, timeout=60,
+    )  # fmt: skip
+
+    assert proc.returncode == 0, proc.stderr
+    assert "not portable" not in proc.stderr
+    for name, path in paths.items():
+        assert path.is_dir(), name
+    assert (folder / "config" / "plyrix").is_dir()
 
 
 def delete_download_command() -> str:

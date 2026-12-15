@@ -54,7 +54,7 @@ Edit `.env`: set `MUSIC_ROOT` (the library's real absolute path, with no symlink
 
 ```sh
 docker compose config --environment |
-  sed -n 's/^\(MUSIC_ROOT\|LRCLIB_DATA\|STATE_DIR\)=//p' |
+  sed -n -e 's/^MUSIC_ROOT=//p' -e 's/^LRCLIB_DATA=//p' -e 's/^STATE_DIR=//p' |
   while IFS= read -r d; do mkdir -p "$d"; done
 mkdir -p config/plyrix
 ```
