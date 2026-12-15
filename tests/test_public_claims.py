@@ -54,7 +54,7 @@ def test_a_placeholder_line_and_prose_brackets_pass() -> None:
 
 @pytest.mark.parametrize(
     "line",
-    ["a 49.3 GB download", "about 49 GB", "a 319.8 GB peak", "about 319.8GB", "a 246 MB image"],
+    ["a 78.8 GB download", "about 79 GB", "a 489.6 GB peak", "about 489.6GB", "a 307 MB image"],
 )
 def test_an_allowed_number_passes(line: str) -> None:
     assert rules(line) == []
@@ -102,6 +102,9 @@ def test_every_allowed_number_has_a_source() -> None:
     for value, source in checker.ALLOWED.items():
         assert source.strip(), value
         if source.startswith("behaviour constant: "):
+            continue
+        if "04-DISK-MEASURE.md" in source:
+            assert re.search(r"measured \d{4}-\d{2}-\d{2}\b", source), value
             continue
         assert "04-RESULTS.md" in source, value
         assert "evidence/04-0" in source, value
@@ -170,7 +173,7 @@ def test_uniqueness_claims_are_flagged(line: str) -> None:
 def test_html_mode_strips_script_style_and_tags() -> None:
     page = (
         "<html><head><style>.x{width:42.4%}</style><script>var n='12,345';</script></head>"
-        "<body><p>a 49.3 GB download</p><p>[00:12.34] words</p></body></html>"
+        "<body><p>a 78.8 GB download</p><p>[00:12.34] words</p></body></html>"
     )
     assert rules(page, html=True) == ["lyric-line"]
     assert "number" in rules("<p>42.4% right</p>", html=True)
@@ -199,7 +202,7 @@ def test_the_cli_reports_each_problem_and_exits_1(tmp_path: Path) -> None:
 
 def test_the_cli_exits_0_on_clean_files(tmp_path: Path) -> None:
     path = tmp_path / "clean.md"
-    path.write_text("a 49.3 GB dump, measured 2026-11-11\n", encoding="utf-8")
+    path.write_text("a 78.8 GB dump, measured 2026-12-15\n", encoding="utf-8")
     assert run_cli(str(path)).returncode == 0
 
 
@@ -341,11 +344,11 @@ def test_every_measured_number_has_a_dated_source_note() -> None:
 
 
 def test_the_source_note_rule_control() -> None:
-    text = "Peaks at 319.8 GB.\n\n| a | b |\n|---|---|\n| x | 49.3 GB |\n"
+    text = "Peaks at 489.6 GB.\n\n| a | b |\n|---|---|\n| x | 78.8 GB |\n"
     assert len(unsourced_blocks(text)) == 2
     sourced = (
-        "Peaks at 319.8 GB, measured 2026-11-11.\n\n"
-        "| a |\n|---|\n| 49.3 GB |\n\nMeasured 2026-11-11."
+        "Peaks at 489.6 GB, measured 2026-12-15.\n\n"
+        "| a |\n|---|\n| 78.8 GB |\n\nMeasured 2026-12-15."
     )
     assert unsourced_blocks(sourced) == []
 

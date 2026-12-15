@@ -2,6 +2,7 @@
 repo's files, without building an image."""
 
 import importlib.metadata
+import importlib.util
 import json
 import os
 import re
@@ -205,16 +206,49 @@ def install_lead() -> str:
     return section[: section.index("```")]
 
 
+DISK_MEASURED = re.compile(r"measured (\d{4}-\d{2}-\d{2})")
+
+
+def measured_figures(*, unit: str) -> tuple[dict[str, str], str]:
+    """Return the figures allowed with a 04-DISK-MEASURE.md source, and their measure date.
+
+    A figure whose source says it is rounded is quoted only beside a measured one, so it is not
+    required in the Disk space table.
+    """
+    spec = importlib.util.spec_from_file_location(
+        "check_public_text", ROOT / "scripts" / "check_public_text.py"
+    )
+    assert spec is not None and spec.loader is not None
+    checker = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = checker
+    spec.loader.exec_module(checker)
+    figures = {
+        value: source
+        for value, source in checker.ALLOWED.items()
+        if "04-DISK-MEASURE.md" in source and "rounded" not in source and value.endswith(unit)
+    }
+    dates = {m.group(1) for source in figures.values() if (m := DISK_MEASURED.search(source))}
+    assert figures and len(dates) == 1, figures
+    return figures, dates.pop()
+
+
+def disk_space_section() -> str:
+    readme = README.read_text(encoding="utf-8")
+    return readme[readme.index("### Disk space") : readme.index("### Quickstart")]
+
+
 def test_install_section_states_the_disk_cost_first() -> None:
     lead = install_lead()
     pieces = re.split(r"(?<=[.!?])\s+|\n|\|", lead)
 
-    # The first-load figures as measured in Phase 4 (04-04), never the earlier arithmetic.
-    for figure in ("49.3 GB", "319.8 GB", "129.6 GB", "About 80 GB"):
-        assert figure in lead, figure
+    # The first-load figures as measured in Phase 4 (04-10), never the earlier arithmetic.
+    figures, date = measured_figures(unit="GB")
+    section = disk_space_section()
+    for figure in figures:
+        assert figure in section, figure
     for gone in ("269 GB", "318 GB", "124 GB", "arithmetic"):
         assert gone not in lead, gone
-    assert [piece for piece in pieces if "Measured 2026-11-11" in piece]
+    assert [piece for piece in pieces if f"Measured {date}" in piece]
     assert "Docker build space" in lead
     assert "### Disk space" in lead
 
@@ -225,9 +259,10 @@ def test_install_disk_cost_gives_docker_build_space_as_measured() -> None:
     assert len(rows) == 1
     row = rows[0]
     assert "not yet measured" not in row
-    assert "Measured 2026-11-11" in row
+    figures, date = measured_figures(unit="MB")
+    assert f"Measured {date}" in row
     # Two measures of the same images (04-08 docs gap #8).
-    for figure in ("246 MB", "44 MB", "89.1 MB", "12.5 MB", "docker images", "Docker 29"):
+    for figure in (*figures, "docker images", "Docker 29"):
         assert figure in row, figure
     for gone in ("2.8 GB", "1.35 GB"):
         assert gone not in row, gone
@@ -1624,3 +1659,15 @@ def test_the_licence_is_mit_and_named_in_pyproject() -> None:
     assert project["license-files"] == ["LICENSE"]
     # PEP 639: with a licence expression there is no License classifier.
     assert [c for c in project.get("classifiers", []) if c.startswith("License ::")] == []
+
+
+def test_the_quickstart_states_the_measured_peak_before_its_first_step() -> None:
+    readme = README.read_text(encoding="utf-8")
+    lead = readme[readme.index("### Quickstart") :]
+    lead = lead[: lead.index("```")]
+    figures, date = measured_figures(unit="GB")
+    peaks = [value for value, source in figures.items() if "first-load peak, apparent" in source]
+
+    assert len(peaks) == 1
+    assert peaks[0] in lead
+    assert f"measured {date}" in lead

@@ -48,29 +48,30 @@ UNIQUENESS = re.compile(
     re.IGNORECASE,
 )
 
-QUOTABLE = "04-RESULTS.md Quotable for Phase 5"
-FIRST_LOAD = f"{QUOTABLE}, first load, evidence/04-04-dump-load.md"
-IMAGES = f"{QUOTABLE}, docs gap #8, evidence/04-08-clean-install.md"
+DISK = "04-DISK-MEASURE.md (Phase 4, measured 2026-12-15 on one install, dump of 2026-12-12)"
 
 # Every number public text may hold, normalised, with its source. Only facts about LRCLIB's dump,
 # the disk it needs and plyrix's own images are measured numbers here; nothing measured on one
 # person's library is public (05-06 decision C: no track counts, coverage, precision or sample
 # sizes). A behaviour constant names the code constant it states.
 ALLOWED: dict[str, str] = {
-    # First load. "about 49 GB" is 49.3 GB rounded, quoted with "about".
-    "49.3 GB": FIRST_LOAD,
-    "49 GB": f"{FIRST_LOAD}, the 49.3 GB download rounded, always with 'about'",
-    "319.8 GB": FIRST_LOAD,
-    "129.6 GB": FIRST_LOAD,
-    "80 GB": FIRST_LOAD,
-    # Image sizes, two measures.
-    "246 MB": IMAGES,
-    "44 MB": IMAGES,
-    "89.1 MB": IMAGES,
-    "12.5 MB": IMAGES,
+    # The load of the dump of 2026-12-12. "79 GB" is 78.8 GB rounded, quoted with "about".
+    "78.8 GB": f"{DISK}, download",
+    "79 GB": f"{DISK}, the 78.8 GB download rounded, always with 'about'",
+    "489.6 GB": f"{DISK}, first-load peak, apparent",
+    "210.5 GB": f"{DISK}, first-load peak, on disk on ZFS with lz4",
+    "409.9 GB": f"{DISK}, loaded, apparent",
+    "131.0 GB": f"{DISK}, loaded, on disk on ZFS with lz4",
+    # Image sizes, two measures: as `docker images` reports them, then Docker 29's content sizes.
+    "307 MB": f"{DISK}, plyrix image, docker images",
+    "43.4 MB": f"{DISK}, LRCLIB image, docker images",
+    "78.8 MB": f"{DISK}, plyrix image, content size",
+    "12.2 MB": f"{DISK}, LRCLIB image, content size",
     # Behaviour constants.
     "64 KB": "behaviour constant: plyrix.dumps.PROBE_BYTES, the dump header probe",
     "320 GB": "behaviour constant: plyrix.doctor.FIRST_LOAD_BYTES, the 319.8 GB peak rounded up",
+    "490 GB": "behaviour constant: plyrix.doctor.FIRST_LOAD_BYTES, the 489.6 GB peak rounded up",
+    "78 GB": "behaviour constant: plyrix.doctor.DOWNLOAD_BYTES, the 78.8 GB download rounded down",
     "2 GB": "behaviour constant: plyrix.doctor.INDEX_ALLOWANCE_BYTES, the search index allowance",
 }
 

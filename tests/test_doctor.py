@@ -764,14 +764,14 @@ def test_readme_doctor_section_names_exactly_its_exit_codes() -> None:
     assert "plyrix doctor" in section
     assert "token not checked" in section
     assert "--lrclib-data" in section
-    assert "about 320 GB" in section
-    assert "measured 2026-11-11" in section
+    assert "about 490 GB" in section
+    assert "measured 2026-12-15" in section
     codes = section.split("### Doctor exit codes", 1)[1].split("\n#", 1)[0]
     assert set(re.findall(r"^\| (\d+) \|", codes, re.MULTILINE)) == {"0", "1", "2"}
 
 
-def test_every_320_gb_in_the_readme_is_labelled_measured() -> None:
-    paragraphs = [p for p in README.read_text(encoding="utf-8").split("\n\n") if "320 GB" in p]
+def test_every_490_gb_in_the_readme_is_labelled_measured() -> None:
+    paragraphs = [p for p in README.read_text(encoding="utf-8").split("\n\n") if "490 GB" in p]
     assert paragraphs
     for paragraph in paragraphs:
         assert "measured" in paragraph, paragraph
