@@ -663,8 +663,48 @@ def test_a_file_edited_after_its_hash_is_never_removed(
 
     result = remove(track_in(tmp_path), Kind.LRC, expected)
 
-    assert result in (sidecars.Removal.CHANGED, False)
+    # The read bytes were plyrix's, so this is a retry (FAILED) until a later hash says CHANGED.
+    assert result in (sidecars.Removal.FAILED, False)
     assert lrc.read_bytes().endswith(FOREIGN)
+
+
+@pytest.mark.parametrize("when", ["while_read", "after_read"])
+def test_a_metadata_change_during_the_check_is_a_retry_not_an_edit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, when: str
+) -> None:
+    """A chmod moves ctime and leaves plyrix's bytes, so the file is kept and is not disowned."""
+    lrc = tmp_path / "t.lrc"
+    lrc.write_bytes(PAYLOAD)
+    expected = sha256(PAYLOAD)
+    real_sha256 = hashlib.sha256
+    real_held = sidecars._hash_held
+
+    class ChmodOnceHashed:
+        def __init__(self) -> None:
+            self.inner = real_sha256()
+
+        def update(self, chunk: bytes) -> None:
+            self.inner.update(chunk)
+
+        def hexdigest(self) -> str:
+            lrc.chmod(0o640)
+            monkeypatch.setattr(hashlib, "sha256", real_sha256)
+            return self.inner.hexdigest()
+
+    def chmod_once_held(dest: bytes) -> tuple[str, os.stat_result | None] | None:
+        held = real_held(dest)
+        lrc.chmod(0o640)
+        return held
+
+    if when == "while_read":
+        monkeypatch.setattr(hashlib, "sha256", ChmodOnceHashed)
+    else:
+        monkeypatch.setattr(sidecars, "_hash_held", chmod_once_held)
+
+    result = sidecars.remove_checked(track_in(tmp_path), Kind.LRC, expected)
+
+    assert result is sidecars.Removal.FAILED
+    assert lrc.read_bytes() == PAYLOAD
 
 
 def test_remove_owned_never_matches_something_unhashable(tmp_path: Path) -> None:

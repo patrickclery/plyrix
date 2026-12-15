@@ -88,7 +88,8 @@ class _Remover:
     - A file that changed is left, and its row deleted: it is no longer plyrix's.
     - A file that is gone has its row deleted only when its folder still lists an audio file;
       otherwise the row stays and the file is named as missing.
-    - A file that can't be read or unlinked is left with its row, for the next attempt.
+    - A file that can't be read or unlinked, or still held plyrix's bytes but moved while it was
+      checked (a chmod, say), is left with its row, for the next attempt.
 
     In a dry run the file is only hashed and no row changes. tell_plex queues each removed file's
     album for the next Plex refresh, before its row goes, so a kill between the two loses nothing.

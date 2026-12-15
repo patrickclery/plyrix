@@ -770,7 +770,7 @@ It asks for no confirmation, so run it with `--dry-run` first, which hashes and 
 - `left_edited`: a file that changed since plyrix wrote it. It stays, and plyrix no longer tracks it.
 - `left_not_written`: a file plyrix did not write, or only adopted, such as one you put there. It stays.
 - `missing`: a file plyrix wrote that is not there, in a folder that holds no audio file or can't be listed, as an unmounted one looks. plyrix keeps its record until the folder is back.
-- `failed`: a file that could not be removed. The rejection is already recorded, and running the command again tries it again.
+- `failed`: a file that could not be removed, or that still held plyrix's bytes but had its permissions, owner or times changed while it was checked. The rejection is already recorded, and running the command again tries it again.
 
 A dry run ends `dry run: nothing changed`. It reads a copy of the state database and takes no lock, so it never waits for or stops a run. Otherwise, with the state database in use by another plyrix run, reject stops with exit code 75. Plex hears of the removed files at the next `plyrix plex-refresh`.
 
@@ -789,7 +789,7 @@ A rejection is keyed by the audio file's path, so renaming the track loses it: t
 
 ### Remove
 
-`plyrix remove PATH` takes plyrix's lyric files out from under PATH: a folder, a track, or one `.lrc` or `.txt`, inside the music root. It removes a file only when plyrix wrote it and it still hashes as plyrix wrote it. It prints one `name=value` line for each of `removed`, `left_edited` and `left_not_written`, and for `missing` and `failed` when there are any, then a line for each file left, relative to the music root. `removed` counts files taken out, `left_edited` files changed since plyrix wrote them, which stay and which plyrix no longer tracks, `left_not_written` files plyrix did not write, or only adopted, `missing` files plyrix wrote that are not there, in a folder that holds no audio file or can't be listed, whose record plyrix keeps until the folder is back, and `failed` files that could not be removed. A file already gone from a folder that still holds audio is forgotten, and counted nowhere.
+`plyrix remove PATH` takes plyrix's lyric files out from under PATH: a folder, a track, or one `.lrc` or `.txt`, inside the music root. It removes a file only when plyrix wrote it and it still hashes as plyrix wrote it. It prints one `name=value` line for each of `removed`, `left_edited` and `left_not_written`, and for `missing` and `failed` when there are any, then a line for each file left, relative to the music root. `removed` counts files taken out, `left_edited` files changed since plyrix wrote them, which stay and which plyrix no longer tracks, `left_not_written` files plyrix did not write, or only adopted, `missing` files plyrix wrote that are not there, in a folder that holds no audio file or can't be listed, whose record plyrix keeps until the folder is back, and `failed` files that could not be removed, or whose permissions, owner or times changed while they were checked. A file already gone from a folder that still holds audio is forgotten, and counted nowhere.
 
 ```sh
 uv run plyrix remove --dry-run "/srv/music/Example Artist/Example Album"

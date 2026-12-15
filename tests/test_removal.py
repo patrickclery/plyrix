@@ -26,7 +26,7 @@ from conftest import (
 )
 from plyrix import hook, pipeline, removal, sidecars, spool, walker
 from plyrix.config import Settings
-from plyrix.domain import ORIGIN_PROVED, ORIGIN_TIMED, show
+from plyrix.domain import ORIGIN_PROVED, ORIGIN_TIMED, ORIGIN_WRITTEN, Kind, show
 from plyrix.state import db
 from test_drain import env_for, queue
 
@@ -371,6 +371,57 @@ def test_a_failed_unlink_keeps_the_row_and_counts_write_failed(
     assert counts.removed_orphan == 0
     assert (lib / "Album" / "01 Old.lrc").exists()
     assert any(path.endswith(b"01 Old.lrc") for path in sidecar_paths(settings))
+
+
+def test_a_chmod_during_the_check_keeps_the_row_and_reports_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A permissions job that touches plyrix's file mid-check must not make plyrix disown it."""
+    lib = tmp_path / "lib"
+    album = lib / "Album"
+    album.mkdir(parents=True)
+    (album / "t.flac").write_bytes(b"audio")
+    lrc = album / "t.lrc"
+    data = b"[00:01.00] plyrix bytes\n"
+    lrc.write_bytes(data)
+    conn = db.connect(tmp_path / "state.db")
+    run_id = db.begin_run(conn, "0")
+    seen = lrc.stat()
+    digest = hashlib.sha256(data).hexdigest()
+    db.adopt(
+        conn,
+        bytes(lrc),
+        Kind.LRC,
+        digest,
+        seen.st_size,
+        seen.st_mtime_ns,
+        ORIGIN_WRITTEN,
+        7,
+        "d",
+        run_id,
+    )
+    real = hashlib.sha256
+
+    class ChmodOnceHashed:
+        def __init__(self) -> None:
+            self.inner = real()
+
+        def update(self, chunk: bytes) -> None:
+            self.inner.update(chunk)
+
+        def hexdigest(self) -> str:
+            lrc.chmod(0o640)
+            monkeypatch.setattr(hashlib, "sha256", real)
+            return self.inner.hexdigest()
+
+    monkeypatch.setattr(hashlib, "sha256", ChmodOnceHashed)
+
+    result = removal.remove_under(conn, os.fsencode(lib), os.fsencode(album), False)
+
+    assert result.failed == [bytes(lrc)]
+    assert result.left_edited == []
+    assert lrc.read_bytes() == data
+    assert db.owned_row(conn, bytes(lrc)) is not None
 
 
 def test_a_second_run_after_cleanup_changes_nothing(

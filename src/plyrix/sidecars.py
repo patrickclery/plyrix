@@ -128,9 +128,11 @@ def remove_owned(track: Track, kind: Kind, expected_sha256: str) -> bool:
 def remove_checked(track: Track, kind: Kind, expected_sha256: str) -> Removal:
     """Remove a sidecar only when its hash matches the ledger's, re-read just before the unlink.
 
-    Says what happened: nothing was there (GONE), something else was (CHANGED: other bytes, not a
-    regular file, or a file that changed after it was hashed), the file could not be read or
-    unlinked (FAILED), or it was removed.
+    Says what happened: nothing was there (GONE), something else was (CHANGED: other bytes or not a
+    regular file), the file could not be read or unlinked, or held plyrix's bytes but moved while it
+    was checked (FAILED), or it was removed. A move with the bytes intact is FAILED, not CHANGED: a
+    chmod, chown, xattr or touch changes ctime, and is no edit, so the caller keeps the row and a
+    later attempt decides.
 
     The file is hashed through one descriptor, and the name is unlinked only while lstat still shows
     that inode with the size, mtime and ctime it had once hashed. So a save by rename, or a write in
@@ -147,11 +149,13 @@ def remove_checked(track: Track, kind: Kind, expected_sha256: str) -> Removal:
     if held is None:
         return Removal.GONE
     digest, hashed = held
-    if hashed is None or digest != expected_sha256:
+    if digest != expected_sha256:
         return Removal.CHANGED
+    if hashed is None:
+        return Removal.FAILED
     try:
         if _identity(os.lstat(dest)) != _identity(hashed):
-            return Removal.CHANGED
+            return Removal.FAILED
         os.unlink(dest)
     except FileNotFoundError:
         return Removal.GONE
@@ -258,8 +262,8 @@ def _hash_held(dest: bytes) -> tuple[str, os.stat_result | None] | None:
     """Hash what is at a name through one descriptor, with that inode's state once it is hashed.
 
     None means nothing is there. The state is None, and proves nothing, when the name holds
-    something that is not a regular file (the digest is then empty) or the file changed while it
-    was read. Raises OSError when a regular file can't be read now.
+    something that is not a regular file (the digest is then empty, which matches no hash) or the
+    file changed while it was read. Raises OSError when a regular file can't be read now.
     """
     try:
         if not stat.S_ISREG(os.lstat(dest).st_mode):
