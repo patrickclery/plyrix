@@ -10,7 +10,7 @@ from dataclasses import asdict, dataclass, field, replace
 
 import requests
 
-from plyrix import __version__, lookup, lrc, lrclib, matching, sidecars, tags, walker
+from plyrix import __version__, lookup, lrc, lrclib, matching, removal, sidecars, tags, walker
 from plyrix.config import Settings
 from plyrix.domain import (
     MATCHER_VERSION,
@@ -523,7 +523,7 @@ def recover(conn: db.Connection, root: bytes, remove: bool = True) -> None:
             continue
         if remove:
             _sweep_temps(directory)
-        track = _sidecar_track(directory, name, row.kind)
+        track = removal.sidecar_track(directory, name, row.kind)
         try:
             digest = None if track is None else sidecars.read_sha256(track, row.kind)
         except OSError:
@@ -564,12 +564,6 @@ def _sweep_temps(directory: bytes) -> None:
 
 def _leave_temps(_directory: bytes) -> None:
     """Do what a dry run does with a folder's old temps: nothing."""
-
-
-def _sidecar_track(directory: bytes, name: bytes, kind: Kind) -> Track | None:
-    """Return a track naming a ledger row's sidecar, or None when the name isn't of that kind."""
-    stem = name.removesuffix(kind.value)
-    return None if not stem or stem == name else Track(directory, name, stem)
 
 
 def _tally(job: _Job, count: str, path: bytes) -> None:

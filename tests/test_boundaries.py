@@ -308,7 +308,7 @@ STDLIB_ALLOWED = {
     "plyrix.health": {"collections", "dataclasses", "json", "math"},
     "plyrix.guard": {"collections", "contextlib", "os", "re", "sys", "typing", "urllib"},
     "plyrix.hook": {"collections", "dataclasses", "enum", "os", "pathlib", "time"},
-    "plyrix.explain": {"dataclasses"},
+    "plyrix.explain": {"dataclasses", "os"},
     "plyrix.lidarr": {"collections", "dataclasses", "os"},
     "plyrix.lookup": {"collections", "dataclasses", "math"},
     "plyrix.lrc": {"re"},
@@ -325,6 +325,7 @@ STDLIB_ALLOWED = {
         "sys",
         "time",
     },
+    "plyrix.removal": {"os", "typing"},
     "plyrix.report": {"collections", "datetime", "json", "pathlib", "secrets"},
     "plyrix.refresh": {"collections", "dataclasses", "os", "time"},
     "plyrix.spool": {"collections", "datetime", "errno", "os", "pathlib", "secrets", "stat"},
@@ -745,6 +746,27 @@ def test_tags_imports_tinytag_and_nothing_else_does() -> None:
     assert importers == [_TAGS_MODULE]
 
 
+def _imports_sidecars(source: str) -> bool:
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import) and any(
+            alias.name == "plyrix.sidecars" or alias.name.startswith("plyrix.sidecars.")
+            for alias in node.names
+        ):
+            return True
+        if isinstance(node, ast.ImportFrom) and node.level == 0:
+            module = node.module or ""
+            if module == "plyrix.sidecars" or module.startswith("plyrix.sidecars."):
+                return True
+            if module == "plyrix" and any(alias.name == "sidecars" for alias in node.names):
+                return True
+    return False
+
+
+def test_only_pipeline_and_removal_import_sidecars() -> None:
+    importers = {name for name, source in _src_modules().items() if _imports_sidecars(source)}
+    assert importers == {"plyrix.pipeline", "plyrix.removal"}
+
+
 def _ruff_codes(path: Path) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [
@@ -890,8 +912,8 @@ def test_import_contracts() -> None:
     ("module", "line", "contract"),
     [
         ("cli", "import mutagen", "no tag-writing library anywhere"),
-        ("walker", "import plyrix.sidecars", "only pipeline may import sidecars"),
-        ("guard", "import plyrix.sidecars", "only pipeline may import sidecars"),
+        ("walker", "import plyrix.sidecars", "only pipeline and removal may import sidecars"),
+        ("guard", "import plyrix.sidecars", "only pipeline and removal may import sidecars"),
         ("tags", "import plyrix.sidecars", "tags and sidecars never see each other"),
         ("sidecars", "import plyrix.tags", "tags and sidecars never see each other"),
         ("walker", "import tinytag", "tinytag only in tags"),
@@ -904,13 +926,14 @@ def test_import_contracts() -> None:
         ("refresh", "import plyrix.tags", "plex side never reaches the tag reader or the writer"),
         ("plex", "import plyrix.state.db", "the plex client is HTTP only"),
         ("doctor", "import plyrix.walker", "plex side never reaches the tag reader or the writer"),
-        ("doctor", "import plyrix.sidecars", "only pipeline may import sidecars"),
+        ("doctor", "import plyrix.sidecars", "only pipeline and removal may import sidecars"),
+        ("explain", "import plyrix.sidecars", "only pipeline and removal may import sidecars"),
         ("doctor", "import tinytag", "tinytag only in tags"),
         ("dbupdate", "import plyrix.walker", "lrclib update side never reaches the library"),
         ("dumps", "import plyrix.pipeline", "lrclib update side never reaches the library"),
         ("dbupdate", "import plyrix.tags", "lrclib update side never reaches the library"),
         ("dumps", "import tinytag", "tinytag only in tags"),
-        ("dbupdate", "import plyrix.sidecars", "only pipeline may import sidecars"),
+        ("dbupdate", "import plyrix.sidecars", "only pipeline and removal may import sidecars"),
         (
             "watch",
             "import plyrix.pipeline",

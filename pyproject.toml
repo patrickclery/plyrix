@@ -202,6 +202,7 @@ source_modules = [
   "plyrix.mounts",
   "plyrix.lookup",
   "plyrix.explain",
+  "plyrix.removal",
   "plyrix.__main__",
 ]
 forbidden_modules = ["tinytag"]
@@ -222,9 +223,11 @@ source_modules = [
 forbidden_modules = ["os", "pathlib", "sqlite3", "requests", "tinytag", "plyrix.sidecars"]
 allow_indirect_imports = true
 
+# plyrix.removal is the one module besides plyrix.pipeline allowed to import plyrix.sidecars,
+# which is why neither is in source_modules.
 [[tool.importlinter.contracts]]
 id = "sidecars-only-from-pipeline"
-name = "only pipeline may import sidecars"
+name = "only pipeline and removal may import sidecars"
 type = "forbidden"
 source_modules = [
   "plyrix.cli",
@@ -313,6 +316,7 @@ forbidden_modules = [
   "plyrix.dumps",
   "plyrix.lookup",
   "plyrix.explain",
+  "plyrix.removal",
 ]
 allow_indirect_imports = false
 
@@ -350,6 +354,7 @@ source_modules = [
   "plyrix.mounts",
   "plyrix.lookup",
   "plyrix.explain",
+  "plyrix.removal",
   "plyrix.__main__",
 ]
 forbidden_modules = ["watchfiles"]

@@ -1114,7 +1114,10 @@ def explain_track(
     if not inside:
         _stop("plyrix: the path to explain must be inside music_root (PLYRIX_MUSIC_ROOT)", 2)
     guard.install([settings.music_root], read_only=True)
-    explained = explain.account(settings, inside[0])
+    try:
+        explained = explain.account(settings, inside[0])
+    except db.StateError as error:
+        _stop(error.message, error.exit_code)
     for line in explained.lines:
         typer.echo(line)
     raise typer.Exit(explained.code)

@@ -191,6 +191,17 @@ class TrackRow(NamedTuple):
     title_key: int | None = None
 
 
+class TrackDetail(NamedTuple):
+    """What the ledger says of an audio file, as a person reads it. No tag or lyric text."""
+
+    outcome: Outcome
+    reason: Reason | None
+    dump_id: str
+    lrclib_id: int | None
+    checked_at: str
+    matcher_version: int
+
+
 class IntentRow(NamedTuple):
     """A sidecar a run meant to write, with no record yet that it did."""
 
@@ -249,19 +260,23 @@ def connect(path: Path) -> Connection:
     return conn
 
 
-def connect_snapshot(path: Path) -> Connection:
+def connect_snapshot(path: Path, *, no_wait: bool = False) -> Connection:
     """Copy the ledger into memory with no write to its file, and apply migrations to the copy.
 
     A missing file gives an empty copy, and nothing is created. Changes to the copy go when it
     closes. A read-only connection can't roll back a killed writer's journal, so that stops with
     exit 2 and leaves the journal for a normal run.
+
+    With no_wait the copy neither waits for nor takes the lock a run holds: when SQLite says the
+    ledger is locked it is read with no lock at all, and it stops with exit 75 only when the file
+    is seen changing twice in a row.
     """
     conn = None
     try:
         conn = sqlite3.connect(":memory:", isolation_level=None)
         conn.execute("PRAGMA foreign_keys=ON")
         if _ledger_exists(path):
-            _copy_ledger(path, conn)
+            _copy_ledger(path, conn, no_wait)
         _migrate(conn)
     except StateError:
         _close_quietly(conn)
@@ -281,15 +296,18 @@ def _ledger_exists(path: Path) -> bool:
     return True
 
 
-def _copy_ledger(path: Path, memory: Connection) -> None:
+def _copy_ledger(path: Path, memory: Connection, no_wait: bool = False) -> None:
     """Copy a ledger's file into a connection.
 
     The read lock comes first, as backup waits for ever on a source another run has locked, where
-    this read gives up after LOCK_WAIT_S. realpath leaves no leading // for a URI to take for an
-    authority.
+    this read gives up after LOCK_WAIT_S, or at once with no_wait, which then reads with no lock.
+    realpath leaves no leading // for a URI to take for an authority.
     """
     uri = f"file:{quote(os.path.realpath(os.fsencode(path)))}?mode=ro"
-    source = sqlite3.connect(uri, uri=True, isolation_level=None, timeout=LOCK_WAIT_S)
+    source = sqlite3.connect(
+        uri, uri=True, isolation_level=None, timeout=0 if no_wait else LOCK_WAIT_S
+    )
+    locked = False
     try:
         source.execute("BEGIN")
         source.execute("SELECT count(*) FROM sqlite_master").fetchone()
@@ -300,9 +318,49 @@ def _copy_ledger(path: Path, memory: Connection) -> None:
             raise StateError(
                 "plyrix: a killed run left the state database mid-write, so do a normal run first"
             ) from None
-        raise
+        if not (no_wait and isinstance(error, sqlite3.OperationalError)):
+            raise
+        if "database is locked" not in str(error):
+            raise
+        locked = True
     finally:
         source.close()
+    if locked:
+        _copy_unlocked(path, memory)
+
+
+def _file_state(path: Path) -> tuple[int, int, int]:
+    """Return what says a ledger's file is the same one, unchanged: its inode, size and mtime."""
+    found = os.stat(os.path.realpath(os.fsencode(path)))
+    return found.st_ino, found.st_size, found.st_mtime_ns
+
+
+def _copy_unlocked(path: Path, memory: Connection) -> None:
+    """Copy a ledger a run holds locked, taking no lock, and keep the copy only if it is whole.
+
+    SQLite reads an immutable URI with no lock at all, so a commit can land in the middle of the
+    read. The file's state before and after, and the check on the copy, catch that. A failed read
+    is tried once more at once, and a second one says SQLite can't be read just now.
+    """
+    uri = f"file:{quote(os.path.realpath(os.fsencode(path)))}?mode=ro&immutable=1"
+    for _ in range(2):
+        before = _file_state(path)
+        try:
+            source = sqlite3.connect(uri, uri=True, isolation_level=None)
+            try:
+                source.backup(memory)
+            finally:
+                source.close()
+            after = _file_state(path)
+            checked = memory.execute("PRAGMA quick_check").fetchall()
+        except sqlite3.DatabaseError:
+            continue
+        if before == after and checked == [("ok",)]:
+            return
+    raise StateError(
+        "another plyrix run changed the state database while it was read; try again",
+        exit_code=75,
+    )
 
 
 def _migrate(conn: Connection) -> None:
@@ -572,6 +630,22 @@ def track_result(conn: Connection, path: bytes) -> TrackResult | None:
         first_seen=_epoch(row[11]),
         unseen=row[12] is not None,
     )
+
+
+def track_detail(conn: Connection, path: bytes) -> TrackDetail | None:
+    """Return a row of what the ledger remembers of an audio file, or None when it has no row."""
+    row = _execute(
+        conn,
+        """
+        SELECT outcome, reason, dump_id, lrclib_id, checked_at, matcher_version
+        FROM tracks WHERE path = ?
+        """,
+        (path,),
+    ).fetchone()
+    if row is None:
+        return None
+    reason = _REASONS[row[1]] if row[1] else None
+    return TrackDetail(Outcome(row[0]), reason, row[2], row[3], row[4], row[5])
 
 
 def _epoch(stamp: str | None) -> float | None:
