@@ -409,10 +409,71 @@ def test_lyrics_and_legal_gives_the_stance_and_the_routes() -> None:
     assert "ships no lyrics" in text
     assert "https://lrclib.net/db-dumps" in text
     assert "doesn't redistribute" in text
-    assert "LRCLIB's terms" in text
+    assert "LRCLIB's terms" not in text
     assert "GitHub issue" in text
     assert "https://github.com/patrickclery/plyrix/security/advisories/new" in text
     assert "takedown" not in text.lower()
+
+
+CHECKED = re.compile(r"checked \d{4}-\d{2}-\d{2}")
+
+
+def statement_items(lines: list[str], label: str) -> tuple[str, list[str]] | None:
+    """The line that opens a part of the licence statement, and the list items under it."""
+    start = next((i for i, line in enumerate(lines) if line.startswith(label)), None)
+    if start is None:
+        return None
+    items: list[str] = []
+    for line in lines[start + 1 :]:
+        if line.startswith("- "):
+            items.append(line[2:].strip())
+        elif line.startswith("  ") and items:
+            items[-1] += " " + line.strip()
+        elif line.strip() or items:
+            break
+    return lines[start], [" ".join(item.split()) for item in items]
+
+
+def licence_statement_problems(text: str) -> list[str]:
+    """What is missing from the dated known and not-known statement (D-35, DOC-02)."""
+    lines = text.splitlines()
+    problems = []
+    for label, needle in (("What is known", "MIT"), ("What is not known", "llms.txt")):
+        part = statement_items(lines, label)
+        if part is None:
+            problems.append(f"no {label!r} part")
+            continue
+        heading, items = part
+        if not CHECKED.search(heading):
+            problems.append(f"{label!r} has no check date")
+        if not items:
+            problems.append(f"{label!r} holds no item")
+        elif not any(needle in item for item in items):
+            problems.append(f"{label!r} has no item naming {needle!r}")
+    flat = " ".join(text.split())
+    for phrase in ("your responsibility", "not legal advice"):
+        if phrase not in flat:
+            problems.append(f"missing {phrase!r}")
+    return problems
+
+
+def test_lyrics_and_legal_says_what_is_known_and_what_is_not() -> None:
+    assert licence_statement_problems(section("Lyrics and legal")) == []
+
+
+def test_the_licence_statement_check_fails_on_a_missing_part() -> None:
+    text = section("Lyrics and legal")
+    assert licence_statement_problems(text) == []
+    no_unknown = text.replace("What is not known", "Nothing more")
+    assert licence_statement_problems(no_unknown) == ["no 'What is not known' part"]
+    no_date = text.replace("What is known, checked", "What is known, as of")
+    assert licence_statement_problems(no_date) == ["'What is known' has no check date"]
+    no_items = re.sub(r"(?m)^- .*\n?", "", text)
+    assert "'What is known' holds no item" in licence_statement_problems(no_items)
+    assert "'What is not known' holds no item" in licence_statement_problems(no_items)
+    assert "missing 'not legal advice'" in licence_statement_problems(
+        text.replace("not legal advice", "fine")
+    )
 
 
 def test_the_license_section_and_the_footer() -> None:

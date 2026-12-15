@@ -729,7 +729,19 @@ The lyrics come from LRCLIB and its contributors. [LRCLIB](https://github.com/tr
 
 ## Lyrics and legal
 
-plyrix ships no lyrics: not in this repo, its packages, its images or its site. The one exception is the picture on the site's front page, which shows a few lines of "Echoplex" by Nine Inch Nails, used with credit under the song's CC BY-NC-SA 3.0 US licence. It writes sidecars on the user's own machine, from the user's own copy of LRCLIB. plyrix doesn't redistribute LRCLIB's database dump; it links to the official source, https://lrclib.net/db-dumps, and credits LRCLIB. Follow LRCLIB's terms for the dump and what it holds.
+plyrix ships no lyrics: not in this repo, its packages, its images or its site. The one exception is the picture on the site's front page, which shows a few lines of "Echoplex" by Nine Inch Nails, used with credit under the song's CC BY-NC-SA 3.0 US licence. It writes sidecars on the user's own machine, from the user's own copy of LRCLIB. plyrix doesn't redistribute LRCLIB's database dump; it links to the official source, https://lrclib.net/db-dumps, and credits LRCLIB.
+
+What is known, checked 2026-12-15:
+
+- LRCLIB's server code is MIT licensed, by its repository.
+- plyrix ships no lyrics and no dump, and grants no rights in either.
+
+What is not known, checked 2026-12-15:
+
+- LRCLIB publishes no licence or terms for the dump or for the lyric text in it. None was found on https://lrclib.net/db-dumps, at https://lrclib.net/llms.txt or in its repository.
+- Lyric text is generally owned by its rightsholders, who may not have licensed what contributors uploaded.
+
+What you do with your local copy is your responsibility. This is not legal advice. This statement is checked again before the first release.
 
 Questions and concerns go in a GitHub issue. Report a security problem privately through https://github.com/patrickclery/plyrix/security/advisories/new.
 
