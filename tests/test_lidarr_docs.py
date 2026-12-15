@@ -22,6 +22,7 @@ REQUIRED = [
     "PLYRIX_LIDARR_PATH_MAP",
     "plyrix drain",
     "DRAIN_SCHEDULE",
+    "plyrix-cron",
     "lidarr_budget",
     "LyricExtractor",
     "3.1.0.4875",

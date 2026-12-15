@@ -553,7 +553,7 @@ Lidarr runs the script inside its import and waits for it, so the hook keeps to 
 
 Don't mount the Docker socket into Lidarr's container to reach plyrix from there: that hands Lidarr root on the host.
 
-**Separate containers.** The linuxserver Lidarr image has a shell, but no Python and no docker CLI. So the shim writes each import as one file in a folder both containers mount, and plyrix's container runs `plyrix drain` every few minutes.
+**Separate containers.** The linuxserver Lidarr image has a shell, but no Python and no docker CLI. So the shim writes each import as one file in a folder both containers mount, and the `plyrix-cron` service runs `plyrix drain` every few minutes.
 
 ```sh
 mkdir -p /srv/plyrix-spool
@@ -565,7 +565,7 @@ Mount the same folder into Lidarr's container at `/plyrix-spool`, copy `lidarr-s
 
 **Lidarr on the host.** With plyrix installed on the host, for example with `uv tool install plyrix`, set Path to `plyrix-hook.sh`, which runs `plyrix lidarr-hook` with the settings in Lidarr's environment or plyrix's config file. To use plyrix's compose service instead, set Path to `plyrix-hook-compose.sh`, and set `COMPOSE_FILE` to plyrix's `compose.yaml` in Lidarr's environment. It runs `docker compose run --pull never --rm --no-deps -T`, passing the five Lidarr names through:
 
-- `--pull never` stops compose rebuilding `plyrix:local` on every import, as the service builds its own image.
+- `--pull never` keeps an import from pulling or building plyrix's image.
 - `--no-deps` doesn't wait for LRCLIB's long health check start period.
 - `-T`, as Lidarr gives the script no terminal.
 

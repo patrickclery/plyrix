@@ -1222,19 +1222,26 @@ def override() -> dict[str, Any]:
     return loaded
 
 
+LIDARR_SERVICES = ["plyrix-watch", "plyrix-cron", "plyrix"]
+
+
 def test_the_override_shares_only_the_spool() -> None:
     loaded = override()
 
-    assert list(loaded) == ["services"]
-    assert list(loaded["services"]) == ["plyrix"]
-    service = loaded["services"]["plyrix"]
-    (volume,) = [volume_parts(spec) for spec in service["volumes"]]
-    assert volume[1] == "/plyrix-spool"
-    assert volume[0].startswith("${LIDARR_SPOOL:?")
-    environment = service["environment"]
-    assert environment["PLYRIX_LIDARR_SPOOL"] == "/plyrix-spool"
-    assert environment["PLYRIX_LIDARR_PATH_MAP"] == '["${LIDARR_MUSIC:-/music}=${MUSIC_ROOT}"]'
-    default = re.fullmatch(r"\$\{DRAIN_SCHEDULE:-(.+)\}", environment["DRAIN_SCHEDULE"])
+    assert [key for key in loaded if not key.startswith("x-")] == ["services"]
+    assert list(loaded["services"]) == LIDARR_SERVICES
+    for name in LIDARR_SERVICES:
+        service = loaded["services"][name]
+        (volume,) = [volume_parts(spec) for spec in service["volumes"]]
+        assert volume[1] == "/plyrix-spool", name
+        assert volume[0].startswith("${LIDARR_SPOOL:?"), name
+        environment = service["environment"]
+        assert environment["PLYRIX_LIDARR_SPOOL"] == "/plyrix-spool", name
+        assert environment["PLYRIX_LIDARR_PATH_MAP"] == '["${LIDARR_MUSIC:-/music}=${MUSIC_ROOT}"]'
+    for name in ("plyrix-watch", "plyrix"):
+        assert "DRAIN_SCHEDULE" not in loaded["services"][name]["environment"], name
+    cron = loaded["services"]["plyrix-cron"]["environment"]
+    default = re.fullmatch(r"\$\{DRAIN_SCHEDULE:-(.+)\}", cron["DRAIN_SCHEDULE"])
     assert default is not None
     assert len(default.group(1).split()) == 5
 
@@ -1285,11 +1292,16 @@ def test_docker_compose_merges_the_override(tmp_path: Path) -> None:
     )
 
     assert proc.returncode == 0, proc.stderr
-    plyrix = json.loads(proc.stdout)["services"]["plyrix"]
-    assert len(plyrix["volumes"]) == 5
-    path_map = json.loads(plyrix["environment"]["PLYRIX_LIDARR_PATH_MAP"])
-    assert path_map == [f"/music={tmp_path / 'music'}"]
-    assert plyrix["environment"]["DRAIN_SCHEDULE"] == "*/5 * * * *"
+    services = json.loads(proc.stdout)["services"]
+    for name in LIDARR_SERVICES:
+        environment = services[name]["environment"]
+        assert len(services[name]["volumes"]) == 5, name
+        path_map = json.loads(environment["PLYRIX_LIDARR_PATH_MAP"])
+        assert path_map == [f"/music={tmp_path / 'music'}"], name
+        assert environment["PLYRIX_LIDARR_SPOOL"] == "/plyrix-spool", name
+    assert services["plyrix-cron"]["environment"]["DRAIN_SCHEDULE"] == "*/5 * * * *"
+    for name in ("plyrix-watch", "plyrix"):
+        assert "DRAIN_SCHEDULE" not in services[name]["environment"], name
 
 
 # The licence (D-13): MIT, carried into every artefact, and a runtime closure that fits it

@@ -1,6 +1,7 @@
 # A compose override for a Lidarr in its own container, which hands imports to plyrix through a
 # shared spool folder. Lidarr's Custom Script connection runs examples/lidarr/lidarr-spool.sh, and
-# plyrix's container runs `plyrix drain` on DRAIN_SCHEDULE. Use it with:
+# the plyrix-cron service runs `plyrix drain` on DRAIN_SCHEDULE. The watcher, the scheduled drain
+# and the command-line service all read the same spool. Use it with:
 #
 #   docker compose -f compose.yaml -f examples/lidarr/compose.lidarr.yaml up -d
 #
@@ -12,12 +13,25 @@
 #   DRAIN_SCHEDULE  when to run queued albums (default every 5 minutes)
 #
 # Never mount the Docker socket into Lidarr's container: that gives Lidarr root on the host.
+x-lidarr-environment: &lidarr-environment
+  PLYRIX_LIDARR_SPOOL: /plyrix-spool
+  # Lidarr's view of the library, mapped onto plyrix's.
+  PLYRIX_LIDARR_PATH_MAP: '["${LIDARR_MUSIC:-/music}=${MUSIC_ROOT}"]'
+
+x-lidarr-volumes: &lidarr-volumes
+  - "${LIDARR_SPOOL:?set LIDARR_SPOOL to the folder shared with Lidarr}:/plyrix-spool"
+
 services:
-  plyrix:
+  plyrix-watch:
+    environment: *lidarr-environment
+    volumes: *lidarr-volumes
+
+  plyrix-cron:
     environment:
-      PLYRIX_LIDARR_SPOOL: /plyrix-spool
-      # Lidarr's view of the library, mapped onto plyrix's.
-      PLYRIX_LIDARR_PATH_MAP: '["${LIDARR_MUSIC:-/music}=${MUSIC_ROOT}"]'
+      <<: *lidarr-environment
       DRAIN_SCHEDULE: "${DRAIN_SCHEDULE:-*/5 * * * *}"
-    volumes:
-      - "${LIDARR_SPOOL:?set LIDARR_SPOOL to the folder shared with Lidarr}:/plyrix-spool"
+    volumes: *lidarr-volumes
+
+  plyrix:
+    environment: *lidarr-environment
+    volumes: *lidarr-volumes
