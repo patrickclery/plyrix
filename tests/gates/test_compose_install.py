@@ -15,6 +15,7 @@ of that name is already on the host, and removes only the tag it made.
 
 import contextlib
 import hashlib
+import inspect
 import json
 import os
 import re
@@ -541,3 +542,58 @@ def test_the_gate_uses_its_own_project_port_and_folders() -> None:
     assert gate_env(
         {"COMPOSE_FILE": "x.yaml", "COMPOSE_PROFILES": "tools", "MUSIC_ROOT": "/m", "PATH": "/bin"}
     ) == {"PATH": "/bin", "COMPOSE_PROJECT_NAME": "plyrix-gate-install"}
+
+
+def test_the_gate_tags_exactly_the_image_compose_pins() -> None:
+    text = Path(__file__).read_text(encoding="utf-8")
+
+    assert pinned_image() == f"ghcr.io/patrickclery/plyrix:{plyrix.__version__}"
+    # A literal name with a tag anywhere in this module would let the gate tag another image.
+    assert re.findall(r"ghcr\.io/patrickclery/plyrix:[0-9A-Za-z]", text) == []
+    assert "docker" in text and "pinned_image()" in text
+
+
+def test_the_gate_changes_only_the_release_url() -> None:
+    working_tree = f"file://{CHECKOUT}/"
+
+    assert len(QUICKSTART_BLOCKS) == 4
+    for block in QUICKSTART_BLOCKS:
+        assert from_working_tree(block).replace(working_tree, RELEASE_URL_PREFIX) == block
+    assert [block.count(RELEASE_URL_PREFIX) for block in QUICKSTART_BLOCKS] == [2, 0, 0, 0]
+    assert QUICKSTART_BLOCKS[0].count("curl -fLO " + RELEASE_URL_PREFIX) == 2
+    for block in QUICKSTART_BLOCKS[1:]:
+        assert from_working_tree(block) == block
+    assert working_tree not in "".join(QUICKSTART_BLOCKS)
+
+
+def test_the_gate_runs_compose_yaml_alone() -> None:
+    host = {name: "x" for name in COMPOSE_VARIABLES} | {
+        "COMPOSE_FILE": "other.yaml",
+        "COMPOSE_PROFILES": "tools",
+        "COMPOSE_PROJECT_NAME": "plyrix",
+        "PATH": "/bin",
+    }
+    own_flag = re.compile(r"(?:^|\s)(?:-f|--file)(?:[\s=]|$)")
+
+    assert gate_env(host) == {"PATH": "/bin", "COMPOSE_PROJECT_NAME": "plyrix-gate-install"}
+    assert not [block for block in QUICKSTART_BLOCKS if own_flag.search(block)]
+    install = inspect.getsource(test_the_one_file_install_ends_with_lyrics_beside_the_tracks)
+    assert '"-f"' not in install and '"--file"' not in install
+    assert "compose.build" not in install and "COMPOSE_FILE" not in install
+
+
+def test_an_image_already_named_as_pinned_stops_the_gate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[tuple[str, ...]] = []
+
+    def present(*args: str, timeout: int = 600) -> subprocess.CompletedProcess[str]:
+        calls.append(args)
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setitem(globals(), "docker", present)
+
+    with pytest.raises(pytest.fail.Exception, match=re.escape(pinned_image())):
+        refuse_existing_image(pinned_image())
+
+    assert calls == [("image", "inspect", pinned_image())]
