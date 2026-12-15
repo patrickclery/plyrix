@@ -39,7 +39,14 @@
 # place, from a first load cut short or a swap left unrecorded, it isn't loaded again: setup goes
 # straight to step 7, or is done.
 #
+# In a container (LRCLIB_CONTAINER=1) the script is a one-shot that compose runs before LRCLIB
+# starts. No docker command runs and LRCLIB is never asked anything, because it isn't running yet.
+# After the recovery, a LRCLIB_DATA that already holds a database prints one line and exits 0 at
+# once, with no listing request and no change. Otherwise the load is as above, ending when the
+# database is in place; LRCLIB builds its search index when it starts, which can take hours.
+#
 # Environment:
+#   LRCLIB_CONTAINER      1 to run as that one-shot, 0 for a host (default: 0)
 #   LRCLIB_DATA           LRCLIB's data directory (required); compose mounts it at /data
 #   PLYRIX                the plyrix command (default: plyrix), split into words. In a container:
 #                         PLYRIX="docker compose -f CHECKOUT/compose.yaml run --rm --no-deps plyrix"
@@ -92,6 +99,15 @@ dump_retry_hint="running lrclib-setup.sh again tries it again"
 dump_recover
 db=$LRCLIB_DATA/db.sqlite3
 
+# In a container a database already in place means the load is done, and every later start of the
+# one-shot returns here. A load that recovery just finished is not skipped, as it still has its
+# record to make.
+if [ "$container" -eq 1 ] && [ -z "${dump_recovered_live:-}${dump_recovered_first:-}" ] &&
+  [ -e "$db" ]; then
+  echo "lrclib-setup: LRCLIB_DATA already holds a database, so nothing is loaded; scripts/lrclib-update.sh loads newer dumps"
+  exit 0
+fi
+
 # With no name, a load that recovery found in place is the one to go on with, which needs no
 # network. Otherwise lrclib-newest names the dump and its sizes.
 size_args=()
@@ -121,7 +137,11 @@ gz=$LRCLIB_DATA/dl/$name
 
 if [ "${dump_recovered_live:-}" = "$name" ]; then
   # Recovery found this dump swapped in and recorded it live, so nothing is left to do.
-  echo "lrclib-setup: LRCLIB is ready with $name"
+  if [ "$container" -eq 1 ]; then
+    echo "lrclib-setup: $name is loaded; LRCLIB builds its search index when it starts, which can take hours"
+  else
+    echo "lrclib-setup: LRCLIB is ready with $name"
+  fi
   exit 0
 elif [ "${dump_recovered_first:-}" = "$name" ]; then
   # A first load of this dump that a crash cut short is in place, and recovery started LRCLIB on
@@ -153,7 +173,11 @@ else
   dump_swap "$name"
 fi
 
-echo "lrclib-setup: LRCLIB is ready with $name"
+if [ "$container" -eq 1 ]; then
+  echo "lrclib-setup: $name is loaded; LRCLIB builds its search index when it starts, which can take hours"
+else
+  echo "lrclib-setup: LRCLIB is ready with $name"
+fi
 # plyrix may not be configured yet on a first install, so this only has to work when it is.
 if plyrix_wait "${plyrix_cmd[@]}" lrclib-record "$name" --status live >/dev/null 2>&1; then
   recorded="lrclib-setup: plyrix recorded $name as LRCLIB's live dump, so dump_id needs no setting"

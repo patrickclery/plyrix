@@ -7,10 +7,10 @@
 #   dump_init TAG          check LRCLIB_DATA and the settings, and set the compose, plyrix, stop
 #                          and start commands (plyrix_cmd, stop_cmd, start_cmd, start_shown)
 #   dump_fail MSG [CODE]   print "TAG: MSG" on stderr and exit CODE (default 1)
-#   dump_build_lrclib      build LRCLIB's image, unless LRCLIB_START is set
+#   dump_build_lrclib      build LRCLIB's image, unless LRCLIB_START is set or LRCLIB_CONTAINER=1
 #   dump_download NAME     download DIR/dl/NAME, resuming, and check it; sets gz
 #   dump_unpack GZ DEST    decompress GZ to DEST and check the SQLite header; DEST goes on failure
-#   dump_wait_search       poll LRCLIB's search until its index is ready
+#   dump_wait_search       poll LRCLIB's search until its index is ready (not with LRCLIB_CONTAINER=1)
 #   dump_wait_get ID       poll LRCLIB's /api/get/ID until it answers; returns 1 on timeout
 #   dump_lock              take the lock updates and setup share, or exit 75
 #   dump_step STEP         write the swap's journal, `STEP NAME`, before the step runs
@@ -58,6 +58,12 @@ dump_init() {
   [[ $keep_days =~ ^(0|[1-9][0-9]{0,4})$ ]] ||
     dump_fail "LRCLIB_KEEP_PREVIOUS_DAYS must be a whole number of days, with no leading 0" 2
 
+  # One switch for a setup that runs in a container, where compose starts LRCLIB only after this
+  # one-shot exits 0 and its healthcheck does the waiting: no docker command runs, and LRCLIB is
+  # never asked anything, because it isn't running while its setup does.
+  container=${LRCLIB_CONTAINER:-0}
+  [[ $container =~ ^[01]$ ]] || dump_fail "LRCLIB_CONTAINER must be 0 or 1" 2
+
   command -v gzip >/dev/null || dump_fail "gzip is needed to check and unpack the dump" 2
 
   # The checkout is the one holding the script that was run, whose compose.yaml is beside scripts/.
@@ -73,29 +79,36 @@ dump_init() {
   [ -z "${LRCLIB_PORT:-}" ] || compose_env+=("LRCLIB_PORT=$LRCLIB_PORT")
   compose=(env "${compose_env[@]}" docker compose -f "$repo/compose.yaml")
   read -ra plyrix_cmd <<<"${PLYRIX:-plyrix}"
-  if [ -n "${LRCLIB_STOP:-}" ]; then read -ra stop_cmd <<<"$LRCLIB_STOP"; else stop_cmd=("${compose[@]}" stop lrclib); fi
-  # compose.yaml's pull_policy: build rebuilds LRCLIB from GitHub on every up, so the default start
-  # skips that, and the image is built before anything is changed instead.
-  if [ -n "${LRCLIB_START:-}" ]; then
-    read -ra start_cmd <<<"$LRCLIB_START"
-    start_shown=$LRCLIB_START
+  if [ "$container" -eq 1 ]; then
+    stop_cmd=(true)
+    start_cmd=(true)
+    start_shown="(LRCLIB starts after this container exits)"
   else
-    start_cmd=("${compose[@]}" up -d --no-build lrclib)
-    # Quoted for a shell, so a checkout path with a space survives a copy and paste.
-    start_shown=$(printf '%q ' "${start_cmd[@]}")
-    start_shown=${start_shown% }
-  fi
+    if [ -n "${LRCLIB_STOP:-}" ]; then read -ra stop_cmd <<<"$LRCLIB_STOP"; else stop_cmd=("${compose[@]}" stop lrclib); fi
+    # compose.yaml's pull_policy: build rebuilds LRCLIB from GitHub on every up, so the default start
+    # skips that, and the image is built before anything is changed instead.
+    if [ -n "${LRCLIB_START:-}" ]; then
+      read -ra start_cmd <<<"$LRCLIB_START"
+      start_shown=$LRCLIB_START
+    else
+      start_cmd=("${compose[@]}" up -d --no-build lrclib)
+      # Quoted for a shell, so a checkout path with a space survives a copy and paste.
+      start_shown=$(printf '%q ' "${start_cmd[@]}")
+      start_shown=${start_shown% }
+    fi
 
-  # The swap runs compose only after hours of work, so check now that it can read the file.
-  if [ -z "${LRCLIB_STOP:-}" ] || [ -z "${LRCLIB_START:-}" ]; then
-    "${compose[@]}" config -q lrclib >/dev/null ||
-      dump_fail "docker compose can't read $repo/compose.yaml; fix that, or set LRCLIB_STOP and LRCLIB_START" 2
+    # The swap runs compose only after hours of work, so check now that it can read the file.
+    if [ -z "${LRCLIB_STOP:-}" ] || [ -z "${LRCLIB_START:-}" ]; then
+      "${compose[@]}" config -q lrclib >/dev/null ||
+        dump_fail "docker compose can't read $repo/compose.yaml; fix that, or set LRCLIB_STOP and LRCLIB_START" 2
+    fi
   fi
 }
 
 # Build LRCLIB's image now, from its pinned commit on GitHub, so that starting it after the swap
 # can't fail on the network with the new database in place. A build that is up to date is quick.
 dump_build_lrclib() {
+  [ "$container" -eq 0 ] || return 0
   if [ -z "${LRCLIB_START:-}" ]; then
     "${compose[@]}" build lrclib ||
       dump_fail "LRCLIB's image didn't build, and nothing was changed; fix that and run again"
@@ -244,6 +257,7 @@ dump_wait_search() {
 # Poll LRCLIB's search until its index answers. Returns 1 after LRCLIB_READY_TIMEOUT seconds.
 _dump_ready_search() {
   local probe answer code body started
+  [ "$container" -eq 0 ] || return 0
   probe="$(_dump_api)/search?artist_name=plyrix+preflight&track_name=plyrix+preflight"
   echo "$dump_tag: waiting for LRCLIB to build its search index, which can take hours"
   started=$SECONDS
@@ -266,6 +280,7 @@ _dump_ready_search() {
 # built, so it shows the server started on the new database.
 dump_wait_get() {
   local probe answer code body started
+  [ "$container" -eq 0 ] || return 0
   probe="$(_dump_api)/get/$1"
   started=$SECONDS
   while :; do

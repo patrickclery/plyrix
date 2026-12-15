@@ -1403,3 +1403,116 @@ def test_empty_dump_variables_mean_lrclibs_own_host(setup: Setup) -> None:
     assert words[:3] == ["lrclib-newest", "lrclib-newest", "--listing"]
     assert words[3].startswith("https://") and len(words[3]) > len("https://")
     assert words[4:] == ["--base", "https://db-dumps.lrclib.net"]
+
+
+# Container mode: no docker, no wait for LRCLIB, and an at-once skip when a database is in place
+
+
+def container_env(setup: Setup) -> dict[str, str]:
+    """Return the env of a setup container: no stop or start command, and a docker that logs."""
+    setup.fake("docker", 'printf "docker %s\\n" "$*" >>"$EVENTS"')
+    env = {k: v for k, v in setup.env.items() if k not in ("LRCLIB_STOP", "LRCLIB_START")}
+    return {**env, "LRCLIB_CONTAINER": "1"}
+
+
+def run_container(setup: Setup, *args: str, **extra: str) -> "subprocess.CompletedProcess[str]":
+    return subprocess.run(
+        [str(SCRIPT), *args],
+        env={**container_env(setup), **extra},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+    )
+
+
+def test_container_mode_runs_no_docker_and_never_asks_lrclib(
+    setup: Setup,
+    stub_lrclib: StubLrclib,
+    dump_server: DumpServer,  # noqa: F811
+) -> None:
+    first_install(setup)
+    offer_newest(setup, dump_server)
+    proc = run_container(setup, **newest_env(setup, dump_server))
+
+    assert proc.returncode == 0, proc.stderr
+    assert (setup.data / "db.sqlite3").read_bytes() == setup.db_bytes
+    assert not any(line.startswith("docker") for line in setup.events())
+    assert stub_lrclib.requests == [] and stub_lrclib.probes == []
+    lines = proc.stdout.splitlines()
+    assert any(f"{NAME} is loaded" in line and "builds its search index" in line for line in lines)
+    assert "waiting for LRCLIB" not in proc.stdout
+
+
+def test_container_mode_with_a_database_in_place_skips_before_any_request(
+    setup: Setup,
+    dump_server: DumpServer,  # noqa: F811
+) -> None:
+    offer_newest(setup, dump_server)
+    before = every_file(setup.data)
+    old = setup.old_install()
+
+    proc = run_container(setup, **newest_env(setup, dump_server))
+
+    assert proc.returncode == 0, proc.stderr
+    (line,) = proc.stdout.splitlines()
+    assert line.startswith("lrclib-setup: LRCLIB_DATA already holds a database")
+    assert every_file(setup.data) == before
+    assert setup.old_install() == old
+    assert setup.events() == []
+    assert not setup.curl_log.exists()
+    assert dump_server.requests == []
+
+
+def test_container_mode_recovers_a_crashed_swap_before_it_skips(
+    setup: Setup,
+    dump_server: DumpServer,  # noqa: F811
+) -> None:
+    for name in ("db.sqlite3", "db.sqlite3-wal", "db.sqlite3-shm", "db.sqlite3.tantivy"):
+        (setup.data / name).rename(setup.data / name.replace("db.sqlite3", "db.sqlite3.previous"))
+    (setup.data / "db.sqlite3").write_bytes(b"a half-started new database")
+    (setup.data / ".plyrix-update.journal").write_text(f"starting {NAME}\n", encoding="utf-8")
+    offer_newest(setup, dump_server)
+
+    proc = run_container(setup, **newest_env(setup, dump_server))
+
+    assert proc.returncode == 0, proc.stderr
+    assert "put back" in proc.stdout
+    assert (setup.data / "db.sqlite3").read_bytes() == OLD_DB
+    assert [p for p in every_file(setup.data) if ".previous" in p.name] == []
+    assert setup.downloads() == []
+    assert dump_server.requests == []
+    assert not any(line.startswith("docker") for line in setup.events())
+
+
+@pytest.mark.parametrize("value", ["yes", "2", "true", "-1"])
+def test_container_mode_must_be_0_or_1(setup: Setup, value: str) -> None:
+    before = every_file(setup.data)
+
+    proc = run_container(setup, LRCLIB_CONTAINER=value)
+
+    assert proc.returncode == 2
+    assert len(proc.stderr.splitlines()) == 1
+    assert proc.stderr.startswith("lrclib-setup: LRCLIB_CONTAINER must be 0 or 1")
+    assert every_file(setup.data) == before
+    assert setup.events() == []
+
+
+def test_container_mode_still_exits_75_when_the_lock_is_held(setup: Setup) -> None:
+    lock = setup.data / ".plyrix-update.lock"
+    holder = subprocess.Popen(
+        ["flock", str(lock), "-c", "echo held; sleep 60"], stdout=subprocess.PIPE, text=True
+    )
+    try:
+        assert holder.stdout is not None and holder.stdout.readline() == "held\n"
+        before = setup.old_install()
+
+        proc = run_container(setup)
+    finally:
+        holder.kill()
+        holder.wait()
+
+    assert proc.returncode == 75
+    assert "another update of LRCLIB_DATA is running" in proc.stderr
+    assert setup.events() == []
+    assert setup.old_install() == before
