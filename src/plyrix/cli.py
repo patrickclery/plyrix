@@ -1181,7 +1181,7 @@ def reject_track(
         # A ledger that was never made holds no match, and looking must not make one.
         if not settings.state_db.exists():
             _stop(NO_MATCH_TO_REJECT, 1)
-        conn = db.connect(settings.state_db)
+        conn = _removal_ledger(settings, dry_run)
         try:
             rejected = removal.reject(conn, root, audio, dry_run)
         finally:
@@ -1255,7 +1255,7 @@ def remove_sidecars(
             _stop(NO_PATH_TO_REMOVE, 1)
         # A ledger that was never made holds nothing to remove, and looking must not make one.
         if settings.state_db.exists():
-            conn = db.connect(settings.state_db)
+            conn = _removal_ledger(settings, dry_run)
             try:
                 result = removal.remove_under(conn, root, target, dry_run)
             finally:
@@ -1286,6 +1286,17 @@ def remove_sidecars(
         typer.echo("dry run: nothing changed")
     _stop_if_tripped()
     raise typer.Exit(EXIT_UNFINISHED if result.failed else 0)
+
+
+def _removal_ledger(settings: config.Settings, dry_run: bool) -> db.Connection:
+    """Open the ledger for reject or remove: locked, or for a dry run a copy that writes nothing.
+
+    A dry run takes no lock and applies no migration to the file, as run --dry-run and explain
+    don't, so it can't stop a run or leave the ledger one an older plyrix refuses.
+    """
+    if dry_run:
+        return db.connect_snapshot(settings.state_db, no_wait=True)
+    return db.connect(settings.state_db)
 
 
 def _resolved_target(settings: config.Settings, given: bytes) -> bytes:

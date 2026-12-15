@@ -291,6 +291,49 @@ def test_reject_waits_its_turn(tmp_path: Path, stub_lrclib: StubLrclib, run_cli:
     assert dump(tmp_path) == held
 
 
+def test_dry_runs_take_no_lock(tmp_path: Path, stub_lrclib: StubLrclib, run_cli: RunCli) -> None:
+    lib = tmp_path / "lib"
+    track = lrc_written_by_a_run(tmp_path, stub_lrclib, run_cli)
+    held = dump(tmp_path)
+    env = explain_env(lib, stub_lrclib)
+    holder = hold_the_ledger(tmp_path)
+    try:
+        rejected = run_cli(["reject", track, "--dry-run"], env=env)
+        removed = run_cli(["remove", lib / "Album", "--dry-run"], env=env)
+    finally:
+        holder.close()
+
+    assert rejected.returncode == 0, rejected.stderr
+    assert rejected.stdout.decode().splitlines()[0] == "rejected 7"
+    assert removed.returncode == 0, removed.stderr
+    assert removed.stdout.decode().splitlines()[0] == "removed=1"
+    assert (lib / "Album" / "t.lrc").exists()
+    assert dump(tmp_path) == held
+
+
+def test_dry_runs_leave_an_older_ledger_unmigrated(
+    tmp_path: Path, stub_lrclib: StubLrclib, run_cli: RunCli
+) -> None:
+    lib = tmp_path / "lib"
+    track = copy_track(lib)
+    ledger_file = state_db_path(tmp_path)
+    ledger_file.parent.mkdir(parents=True, exist_ok=True)
+    older = len(db.SCHEMA) - 1
+    with sqlite3.connect(ledger_file) as conn:
+        for index in range(older):
+            conn.executescript(f"BEGIN;{db.SCHEMA[index]};PRAGMA user_version={index + 1};COMMIT;")
+    before = snap(ledger_file)
+    env = explain_env(lib, stub_lrclib)
+
+    rejected = run_cli(["reject", track, "--dry-run"], env=env)
+    removed = run_cli(["remove", lib, "--dry-run"], env=env)
+
+    assert rejected.returncode == 1, rejected.stderr
+    assert removed.returncode == 0, removed.stderr
+    assert snap(ledger_file) == before
+    assert ledger(tmp_path, "PRAGMA user_version") == [(older,)]
+
+
 def test_reject_outside_music_root_exits_2(
     tmp_path: Path, stub_lrclib: StubLrclib, run_cli: RunCli
 ) -> None:
