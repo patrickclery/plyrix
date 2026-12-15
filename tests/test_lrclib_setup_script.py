@@ -1494,6 +1494,25 @@ def test_no_dump_found_exits_1_and_changes_nothing(
     assert [entry for entry in dump_server.requests if entry[1] != "/listing"] == []
 
 
+@pytest.mark.parametrize("variable", ["LRCLIB_DUMP_BASE", "LRCLIB_DUMP_LISTING"])
+def test_a_dump_url_that_isnt_http_exits_2_naming_it(
+    setup: Setup,
+    variable: str,
+    dump_server: DumpServer,  # noqa: F811
+) -> None:
+    env = newest_env(setup, dump_server) | {variable: setup.served.as_uri()}
+    before = every_file(setup.data)
+
+    proc = setup.run(**env)
+
+    assert proc.returncode == 2
+    assert "isn't an http or https URL" in proc.stderr
+    assert "found no dump" not in proc.stderr
+    assert every_file(setup.data) == before
+    assert setup.events() == []
+    assert dump_server.requests == []
+
+
 def test_empty_dump_variables_mean_lrclibs_own_host(setup: Setup) -> None:
     fake = setup.fake(
         "plyrix-asks", 'printf "lrclib-newest %s\\n" "$*" >>"$EVENTS"\nexit 1', plyrix=True

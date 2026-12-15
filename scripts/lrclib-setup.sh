@@ -68,9 +68,12 @@
 #                         plyrix service mounts LRCLIB_DATA at the same path, read-only, so doctor
 #                         measures the same folder.
 #   LRCLIB_DUMP_BASE      where dumps are fetched; unset or empty means LRCLIB's own host,
-#                         https://db-dumps.lrclib.net (tests point it at file:// or a local stub)
-#   LRCLIB_DUMP_LISTING   the dump listing lrclib-newest reads when no name is given (default: the
-#                         listing lrclib-update.sh reads; empty means the default)
+#                         https://db-dumps.lrclib.net (with no name given it must be http or
+#                         https, as lrclib-newest reads it too, or the script exits 2; with a
+#                         name, tests may point it at file://)
+#   LRCLIB_DUMP_LISTING   the dump listing lrclib-newest reads when no name is given, http or
+#                         https (default: the listing lrclib-update.sh reads; empty means the
+#                         default)
 #   LRCLIB_STOP           command that stops LRCLIB (default: docker compose stop lrclib)
 #   LRCLIB_START          command that starts LRCLIB (default: docker compose up -d --no-build
 #                         --no-deps lrclib, after `docker compose build lrclib` before the
@@ -91,8 +94,9 @@
 #   LRCLIB_GET_TIMEOUT    seconds lrclib-update.sh waits for /api/get after a swap (default: 600)
 #   LRCLIB_POLL_SECONDS   seconds between polls (default: 30)
 #
-# Exit codes: 0 ready, 1 a download, check or wait failed, 2 a bad argument or folder, or doctor's,
-# 75 an update or another setup holds the lock (in a container, only while no database is in place).
+# Exit codes: 0 ready, 1 a download, check or wait failed, 2 a bad argument, folder or dump URL,
+# or doctor's, 75 an update or another setup holds the lock (in a container, only while no
+# database is in place).
 set -euo pipefail
 
 usage() {
@@ -140,6 +144,9 @@ if [ -z "$name" ]; then
   base=${LRCLIB_DUMP_BASE:-https://db-dumps.lrclib.net}
   rc=0
   verdict=$("${plyrix_cmd[@]}" lrclib-newest --listing "$listing" --base "$base") || rc=$?
+  if [ "$rc" -eq 2 ]; then
+    dump_fail "LRCLIB_DUMP_LISTING or LRCLIB_DUMP_BASE isn't an http or https URL with a host, so nothing was changed" 2
+  fi
   [ "$rc" -eq 0 ] ||
     dump_fail "plyrix lrclib-newest found no dump this LRCLIB can load, so nothing was changed"
   read -r word name size unpacked version extra <<<"$verdict" || true
