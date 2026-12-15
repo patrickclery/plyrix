@@ -573,3 +573,51 @@ def test_a_probe_of_bytes_that_arent_sqlite_says_so(mock: responses.RequestsMock
     mock.add(responses.GET, DUMP_URL, body=gzip.compress(b"x" * 500), status=206)
 
     assert dumps.probe_header(dumps.new_session(), DUMP_URL) == dumps.NOT_SQLITE
+
+
+# lrclib-newest: names the newest servable dump with no settings and no file
+
+
+def newest_args(server: DumpServer) -> list[str]:
+    return ["lrclib-newest", "--listing", server.listing_url, "--base", server.base_url]
+
+
+def test_lrclib_newest_prints_the_newest_servable_dump(
+    run_cli: RunCli,
+    tmp_path: Path,
+    dump_server: DumpServer,  # noqa: F811
+) -> None:
+    served = offer_db(dump_server, tmp_path, NEW)
+    size = len(dump_server.dumps[NEW])
+    classic = "lrclib-db-dump-classic-20261220T000000Z.sqlite3.gz"
+    malformed = "lrclib-db-dump-20269999T999999Z.sqlite3.gz"
+    dump_server.listing_body = listing(
+        listed(OLD, 1234), listed(NEW, size), listed(classic, 99), listed(malformed, 99)
+    )
+
+    proc = run_cli(newest_args(dump_server))
+
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.decode().splitlines() == [f"newest {NEW} {size} {served.stat().st_size} 8"]
+    assert proc.stderr == b""
+    assert dump_server.requests == [("GET", "/listing", ""), ("GET", f"/{NEW}", PROBE)]
+
+
+def test_lrclib_newest_needs_no_settings_and_writes_nothing(
+    run_cli: RunCli,
+    tmp_path: Path,
+    dump_server: DumpServer,  # noqa: F811
+) -> None:
+    offer_db(dump_server, tmp_path, NEW)
+    config_home, state_home = tmp_path / "empty-config", tmp_path / "empty-state"
+    config_home.mkdir()
+    state_home.mkdir()
+
+    proc = run_cli(
+        newest_args(dump_server),
+        {"XDG_CONFIG_HOME": str(config_home), "XDG_STATE_HOME": str(state_home)},
+    )
+
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.decode().startswith(f"newest {NEW} ")
+    assert list(config_home.iterdir()) == [] and list(state_home.iterdir()) == []

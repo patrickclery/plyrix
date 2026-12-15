@@ -741,6 +741,29 @@ def lrclib_check(
     raise typer.Exit(0)
 
 
+@app.command("lrclib-newest")
+def lrclib_newest(
+    listing: Annotated[
+        str, typer.Option("--listing", metavar="URL", help="URL of the official dump listing.")
+    ],
+    base: Annotated[
+        str, typer.Option("--base", metavar="URL", help="URL the dumps are fetched from.")
+    ],
+) -> None:
+    """Print the newest dump the pinned LRCLIB can serve, for lrclib-setup.sh. Downloads nothing."""
+    if not dbupdate.usable_listing_url(listing):
+        _stop("plyrix: --listing must be an http or https URL with a host", 2)
+    if not dbupdate.usable_listing_url(base):
+        _stop("plyrix: --base must be an http or https URL with a host", 2)
+    result = dbupdate.newest_dump(listing, base)
+    if result.verdict == dbupdate.NEWEST:
+        typer.echo(f"newest {result.name} {result.size} {result.unpacked} {result.user_version}")
+        raise typer.Exit(0)
+    if result.verdict == dbupdate.REFUSED:
+        typer.echo(f"refused {result.name}")
+    _stop(result.message or "plyrix: the newest dump was refused", 1)
+
+
 @app.command("lrclib-verify")
 def lrclib_verify(
     # A str, because a Path would turn an empty argument into the working directory.

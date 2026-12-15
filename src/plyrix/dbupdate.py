@@ -10,12 +10,15 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from urllib.parse import urlsplit
 
+import requests
+
 from plyrix import config, dumps, matching
 from plyrix.doctor import DUMP_NAME
 from plyrix.state import db, lrclib_db
 
 NONE = "none"
 UPDATE = "update"
+NEWEST = "newest"
 REFUSED = "refused"
 UNKNOWN = "unknown"
 LIVE = "live"
@@ -47,9 +50,9 @@ class DiffResult:
 class CheckResult:
     """A check's verdict, and the newer dump's name and size when there is one.
 
-    verdict is NONE, UPDATE, REFUSED or UNKNOWN. message is a line to print on stderr, holding no
-    response text, or None. An update also carries the decompressed size and the user_version
-    from the dump's header.
+    verdict is NONE, UPDATE, NEWEST, REFUSED or UNKNOWN. message is a line to print on stderr,
+    holding no response text, or None. An update or newest dump also carries the decompressed size
+    and the user_version from the dump's header.
     """
 
     verdict: str
@@ -132,6 +135,32 @@ def _check(
             message=f"plyrix: {name} was {how} on {seen.recorded_at[:10]}, so it isn't tried "
             "again by itself; LRCLIB_UPDATE_RETRY=1 tries it again",
         )
+    return _probe_servable(session, found.newest, base_url, UPDATE)
+
+
+def newest_dump(listing_url: str, base_url: str) -> CheckResult:
+    """Name the newest dump the listing offers that the pinned LRCLIB can serve.
+
+    Reads the listing and the dump's first 64 KB, needs no settings and writes nothing. A servable
+    dump comes back as NEWEST with its size, unpacked size and user_version. With none listed the
+    verdict is NONE, and with one the pin can't serve, REFUSED. message holds no response text.
+    """
+    session = dumps.new_session()
+    found = dumps.read_listing(session, listing_url)
+    if found.newest is None:
+        return CheckResult(NONE, message=f"plyrix: {found.problem}, so there is no dump to load")
+    return _probe_servable(session, found.newest, base_url, NEWEST)
+
+
+def _probe_servable(
+    session: requests.Session, listed: dumps.Listed, base_url: str, verdict: str
+) -> CheckResult:
+    """Read a listed dump's header and say whether the pinned LRCLIB can serve it (D-06, D-15).
+
+    A servable dump gets verdict. One that isn't SQLite or needs a newer LRCLIB is REFUSED, and
+    one whose header can't be read is NONE with a message.
+    """
+    name = listed.key
     header = dumps.probe_header(session, f"{base_url.rstrip('/')}/{name}")
     if header == dumps.NOT_SQLITE:
         return CheckResult(
@@ -141,10 +170,11 @@ def _check(
             "nothing was downloaded",
         )
     if isinstance(header, str):
+        tried = "update" if verdict == UPDATE else "load"
         return CheckResult(
             NONE,
             message=f"plyrix: the newest dump's header couldn't be read ({header}), so no "
-            "update was tried",
+            f"{tried} was tried",
         )
     versions = lrclib_db.LRCLIB_USER_VERSIONS
     if header.user_version not in versions:
@@ -157,7 +187,7 @@ def _check(
             "nothing was downloaded; move the LRCLIB pin in compose.yaml to update",
         )
     return CheckResult(
-        UPDATE, name, found.newest.size, unpacked=header.unpacked, user_version=header.user_version
+        verdict, name, listed.size, unpacked=header.unpacked, user_version=header.user_version
     )
 
 
