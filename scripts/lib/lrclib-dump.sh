@@ -62,7 +62,9 @@ dump_init() {
 
   # One switch for a setup that runs in a container, where compose starts LRCLIB only after this
   # one-shot exits 0 and its healthcheck does the waiting: no docker command runs, and LRCLIB is
-  # never asked anything, because it isn't running while its setup does.
+  # never asked anything. LRCLIB isn't running during a first load, but it can be on any later
+  # `up -d` or after a reboot, so the stop and start do nothing, and recovery never moves a
+  # database LRCLIB may serve (_dump_defer_to_host).
   container=${LRCLIB_CONTAINER:-0}
   [[ $container =~ ^[01]$ ]] || dump_fail "LRCLIB_CONTAINER must be 0 or 1" 2
 
@@ -450,7 +452,8 @@ dump_cleanup() {
 # first load that ended before its database was in place only loses its journal. A first load
 # whose new database is in place, with no previous one, keeps it and starts LRCLIB on it, and sets
 # dump_recovered_first to its name. A swap finished at swapped sets dump_recovered_live. Then a
-# kept previous set past LRCLIB_KEEP_PREVIOUS_DAYS is removed.
+# kept previous set past LRCLIB_KEEP_PREVIOUS_DAYS is removed. With LRCLIB_CONTAINER=1, a swap
+# over an old database is never undone here (_dump_defer_to_host).
 dump_recover() {
   local journal=$LRCLIB_DATA/.plyrix-update.journal db=$LRCLIB_DATA/db.sqlite3
   local line step name extra
@@ -474,6 +477,8 @@ dump_recover() {
           else
             dump_fail "the last load of $name stopped at $step before any database was in place, so LRCLIB was not started; load a dump with lrclib-setup.sh"
           fi
+        elif [ "$container" -eq 1 ] && [ -e "$db.previous" ]; then
+          _dump_defer_to_host "$step"
         else
           _dump_recover_unfinished "$step"
         fi
@@ -495,6 +500,21 @@ dump_recover() {
     rm -f "$db.staged"
   fi
   _dump_expire_kept
+}
+
+# A container can't stop LRCLIB, which may be running on these files after an earlier `up -d` or a
+# reboot, so a swap over an old database that a crash left part way is left to lrclib-update.sh on
+# the host, which stops LRCLIB before it moves anything. Nothing is touched and the journal stays.
+# With a database in place LRCLIB can start, so this exits 0; with none it exits 1, as LRCLIB
+# started on no db.sqlite3 makes an empty one.
+_dump_defer_to_host() {
+  local step=$1
+  local why="only scripts/lrclib-update.sh on the host, which stops LRCLIB first, may finish or undo it, so nothing was touched"
+  if [ -e "$LRCLIB_DATA/db.sqlite3" ]; then
+    echo "$dump_tag: an update to $dump_name stopped at $step; $why. Run it to finish the update"
+    exit 0
+  fi
+  dump_fail "an update to $dump_name stopped at $step with no database in place; $why. Run it before LRCLIB starts"
 }
 
 _dump_recover_unfinished() {

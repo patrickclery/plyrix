@@ -1503,25 +1503,54 @@ def test_container_mode_with_a_database_in_place_skips_before_any_request(
     assert dump_server.requests == []
 
 
-def test_container_mode_recovers_a_crashed_swap_before_it_skips(
+def files_and_bytes(folder: Path) -> dict[str, bytes | None]:
+    return {
+        path.relative_to(folder).as_posix(): path.read_bytes() if path.is_file() else None
+        for path in every_file(folder)
+    }
+
+
+@pytest.mark.parametrize("step", ["moving_new", "starting"])
+def test_container_mode_leaves_a_crashed_swap_over_an_old_database_to_the_host(
     setup: Setup,
+    step: str,
     dump_server: DumpServer,  # noqa: F811
 ) -> None:
+    # A host update killed mid-swap, with LRCLIB possibly running on these files: the container
+    # can't stop it, so it must not delete or rename anything LRCLIB may serve.
     for name in ("db.sqlite3", "db.sqlite3-wal", "db.sqlite3-shm", "db.sqlite3.tantivy"):
         (setup.data / name).rename(setup.data / name.replace("db.sqlite3", "db.sqlite3.previous"))
     (setup.data / "db.sqlite3").write_bytes(b"a half-started new database")
-    (setup.data / ".plyrix-update.journal").write_text(f"starting {NAME}\n", encoding="utf-8")
+    (setup.data / ".plyrix-update.journal").write_text(f"{step} {NAME}\n", encoding="utf-8")
     offer_newest(setup, dump_server)
+    before = files_and_bytes(setup.data)
 
     proc = run_container(setup, **newest_env(setup, dump_server))
 
     assert proc.returncode == 0, proc.stderr
-    assert "put back" in proc.stdout
-    assert (setup.data / "db.sqlite3").read_bytes() == OLD_DB
-    assert [p for p in every_file(setup.data) if ".previous" in p.name] == []
+    assert f"an update to {NAME} stopped at {step}" in proc.stdout
+    assert "lrclib-update.sh on the host" in proc.stdout
+    assert files_and_bytes(setup.data) == before
+    assert setup.events() == []
     assert setup.downloads() == []
     assert dump_server.requests == []
-    assert not any(line.startswith("docker") for line in setup.events())
+
+
+def test_container_mode_with_a_crashed_swap_and_no_database_keeps_lrclib_from_starting(
+    setup: Setup,
+) -> None:
+    # Killed at moving_old: the old database is renamed aside, and nothing new is in place.
+    for name in ("db.sqlite3", "db.sqlite3-wal", "db.sqlite3-shm", "db.sqlite3.tantivy"):
+        (setup.data / name).rename(setup.data / name.replace("db.sqlite3", "db.sqlite3.previous"))
+    (setup.data / ".plyrix-update.journal").write_text(f"moving_old {NAME}\n", encoding="utf-8")
+    before = files_and_bytes(setup.data)
+
+    proc = run_container(setup)
+
+    assert proc.returncode == 1
+    assert "no database in place" in proc.stderr and "lrclib-update.sh" in proc.stderr
+    assert files_and_bytes(setup.data) == before
+    assert setup.events() == []
 
 
 @pytest.mark.parametrize("value", ["yes", "2", "true", "-1"])
