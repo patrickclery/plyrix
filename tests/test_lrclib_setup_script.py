@@ -22,6 +22,14 @@ from pathlib import Path
 import pytest
 
 from conftest import StubLrclib, snap
+from lrclib_fixture import (  # noqa: F401
+    PROBE,
+    DumpServer,
+    dump_server,
+    gz_bytes,
+    listing,
+    make_db,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "lrclib-setup.sh"
@@ -213,7 +221,6 @@ def every_file(folder: Path) -> list[Path]:
 @pytest.mark.parametrize(
     "args",
     [
-        [],
         [NAME, NAME],
         ["../etc/passwd"],
         [f"{NAME}/x"],
@@ -1290,3 +1297,109 @@ def test_a_plyrix_that_cant_record_gets_todays_dump_id_line(setup: Setup) -> Non
         f"Once plyrix is configured, run: plyrix lrclib-record {NAME} --status live. "
         f"Until then, set dump_id to {NAME} (PLYRIX_DUMP_ID, or dump_id in the config file)."
     )
+
+
+# No argument: the newest dump, found through plyrix lrclib-newest
+
+
+REAL_PLYRIX = Path(sys.executable).parent / "plyrix"
+
+
+def newest_plyrix(setup: Setup) -> Path:
+    """Return a PLYRIX that runs the real lrclib-newest and logs every other call as doctor does."""
+    return setup.fake(
+        "plyrix-newest",
+        f'if [ "$1" = lrclib-newest ]; then exec "{REAL_PLYRIX}" "$@"; fi\n'
+        'printf "doctor %s\\n" "$*" >>"$EVENTS"\n'
+        'exit "${DOCTOR_EXIT:-0}"',
+    )
+
+
+def offer_newest(setup: Setup, server: DumpServer) -> Path:
+    """Serve one LRCLIB-shaped dump as the newest, make setup expect its bytes, and return it."""
+    served = make_db(setup.tmp / "newest.sqlite3", 4)
+    server.offer(NAME, gz_bytes(served))
+    setup.db_bytes = served.read_bytes()
+    setup.gz_bytes = server.dumps[NAME]
+    return served
+
+
+def newest_env(setup: Setup, server: DumpServer) -> dict[str, str]:
+    return {
+        "PLYRIX": str(newest_plyrix(setup)),
+        "LRCLIB_DUMP_LISTING": server.listing_url,
+        "LRCLIB_DUMP_BASE": server.base_url,
+    }
+
+
+def test_with_no_argument_setup_loads_the_newest_dump(
+    setup: Setup,
+    dump_server: DumpServer,  # noqa: F811
+) -> None:
+    served = offer_newest(setup, dump_server)
+
+    proc = setup.run(**newest_env(setup, dump_server))
+
+    assert proc.returncode == 0, proc.stderr
+    assert (setup.data / "db.sqlite3").read_bytes() == setup.db_bytes
+    size = len(setup.gz_bytes)
+    assert f"lrclib-setup: loading {NAME}, {size} bytes to download" in proc.stdout.splitlines()
+    assert setup.events()[0] == (
+        f"doctor doctor --lrclib-data {setup.data} --dump {NAME}"
+        f" --size {size} --unpacked {served.stat().st_size}"
+    )
+    # The listing, the 64 KB header probe, and the dump itself: its size, then its bytes.
+    assert dump_server.requests == [
+        ("GET", "/listing", ""),
+        ("GET", f"/{NAME}", PROBE),
+        ("HEAD", f"/{NAME}", ""),
+        ("GET", f"/{NAME}", ""),
+    ]
+
+
+def test_a_line_from_lrclib_newest_that_doesnt_parse_changes_nothing(setup: Setup) -> None:
+    fake = setup.fake("plyrix-bad", 'echo "newest x 1 2 3"')
+    before = every_file(setup.data)
+
+    proc = setup.run(PLYRIX=str(fake))
+
+    assert proc.returncode == 1
+    assert "printed a line this script can't use, so nothing was changed" in proc.stderr
+    assert every_file(setup.data) == before
+    assert setup.events() == []
+    assert not setup.curl_log.exists()
+
+
+def test_no_dump_found_exits_1_and_changes_nothing(
+    setup: Setup,
+    dump_server: DumpServer,  # noqa: F811
+) -> None:
+    dump_server.listing_body = listing()
+    before = every_file(setup.data)
+    old = setup.old_install()
+
+    proc = setup.run(**newest_env(setup, dump_server))
+
+    assert proc.returncode == 1
+    assert "found no dump this LRCLIB can load, so nothing was changed" in proc.stderr
+    assert every_file(setup.data) == before
+    assert setup.old_install() == old
+    assert setup.events() == []
+    assert setup.downloads() == []
+    assert not setup.curl_log.exists()
+    assert [entry for entry in dump_server.requests if entry[1] != "/listing"] == []
+
+
+def test_empty_dump_variables_mean_lrclibs_own_host(setup: Setup) -> None:
+    fake = setup.fake("plyrix-asks", 'printf "lrclib-newest %s\\n" "$*" >>"$EVENTS"\nexit 1')
+    before = every_file(setup.data)
+
+    proc = setup.run(PLYRIX=str(fake), LRCLIB_DUMP_LISTING="", LRCLIB_DUMP_BASE="")
+
+    assert proc.returncode == 1
+    assert every_file(setup.data) == before
+    (event,) = setup.events()
+    words = event.split()
+    assert words[:3] == ["lrclib-newest", "lrclib-newest", "--listing"]
+    assert words[3].startswith("https://") and len(words[3]) > len("https://")
+    assert words[4:] == ["--base", "https://db-dumps.lrclib.net"]

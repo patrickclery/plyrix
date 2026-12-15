@@ -1,12 +1,19 @@
 #!/usr/bin/env bash
 # Load an official LRCLIB dump into LRCLIB's data directory and wait until LRCLIB answers searches.
-# Usage: LRCLIB_DATA=DIR lrclib-setup.sh lrclib-db-dump-YYYYMMDDTHHMMSSZ.sqlite3.gz
+# Usage: LRCLIB_DATA=DIR lrclib-setup.sh [lrclib-db-dump-YYYYMMDDTHHMMSSZ.sqlite3.gz]
+#
+# With no name, the script asks `$PLYRIX lrclib-newest` which dump is the newest one this LRCLIB
+# can load, so there is no listing to open and no name to copy.
 #
 # Steps, in order. Anything that fails stops the script before the old database is touched:
-#   1. Check the dump name, that LRCLIB_DATA is a folder this user can write, and, unless
-#      LRCLIB_STOP and LRCLIB_START are both set, that docker compose can read compose.yaml.
+#   1. Check the dump name when one is given, that LRCLIB_DATA is a folder this user can write,
+#      and, unless LRCLIB_STOP and LRCLIB_START are both set, that docker compose can read
+#      compose.yaml. With no name, after the recovery below, ask `$PLYRIX lrclib-newest` for the
+#      newest dump and its sizes, and check its answer again here before using any of it.
 #   2. Run `$PLYRIX doctor --lrclib-data DIR --dump NAME`, which checks the folder and its free
 #      space, counting only NAME's download in DIR/dl, and stop with its exit code if it fails.
+#      A dump found by lrclib-newest also hands doctor its exact --size and --unpacked, so the
+#      check fits that dump, not a fixed estimate.
 #   3. Download DIR/dl/NAME.part from the official host with curl. A transfer that breaks part way
 #      (a dropped connection, an HTTP/2 stream error, a timeout, a 5xx) is retried with backoff,
 #      resuming from the bytes already on disk, until LRCLIB_DOWNLOAD_RETRIES attempts in a row add
@@ -40,8 +47,10 @@
 #                         waiting for an LRCLIB that can't be healthy before its first load. The
 #                         plyrix service mounts LRCLIB_DATA at the same path, read-only, so doctor
 #                         measures the same folder.
-#   LRCLIB_DUMP_BASE      where dumps are fetched (default: https://db-dumps.lrclib.net); tests
-#                         point it at file:// or a local stub
+#   LRCLIB_DUMP_BASE      where dumps are fetched (default: https://db-dumps.lrclib.net; empty
+#                         means the default); tests point it at file:// or a local stub
+#   LRCLIB_DUMP_LISTING   the dump listing lrclib-newest reads when no name is given (default: the
+#                         listing lrclib-update.sh reads; empty means the default)
 #   LRCLIB_STOP           command that stops LRCLIB (default: docker compose stop lrclib)
 #   LRCLIB_START          command that starts LRCLIB (default: docker compose up -d --no-build
 #                         lrclib, after `docker compose build lrclib` before the download)
@@ -61,13 +70,15 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: LRCLIB_DATA=DIR lrclib-setup.sh lrclib-db-dump-YYYYMMDDTHHMMSSZ.sqlite3.gz" >&2
+  echo "usage: LRCLIB_DATA=DIR lrclib-setup.sh [lrclib-db-dump-YYYYMMDDTHHMMSSZ.sqlite3.gz]" >&2
   exit 2
 }
 
-[ "$#" -eq 1 ] || usage
-name=$1
-[[ $name =~ ^lrclib-db-dump-[0-9]{8}T[0-9]{6}Z\.sqlite3\.gz$ ]] || usage
+[ "$#" -le 1 ] || usage
+name=${1:-}
+if [ "$#" -eq 1 ]; then
+  [[ $name =~ ^lrclib-db-dump-[0-9]{8}T[0-9]{6}Z\.sqlite3\.gz$ ]] || usage
+fi
 
 # The download, unpack, compose and wait steps are shared with lrclib-update.sh (D-03).
 . "$(dirname "${BASH_SOURCE[0]}")/lib/lrclib-dump.sh"
@@ -80,6 +91,32 @@ dump_what="the load of"
 dump_retry_hint="running lrclib-setup.sh again tries it again"
 dump_recover
 db=$LRCLIB_DATA/db.sqlite3
+
+# With no name, a load that recovery found in place is the one to go on with, which needs no
+# network. Otherwise lrclib-newest names the dump and its sizes.
+size_args=()
+if [ -z "$name" ]; then
+  name=${dump_recovered_live:-${dump_recovered_first:-}}
+fi
+if [ -z "$name" ]; then
+  listing=${LRCLIB_DUMP_LISTING:-https://lrclib-db-dumps.bu3nnyut4y9jfkdg.workers.dev} # gitleaks:allow
+  base=${LRCLIB_DUMP_BASE:-https://db-dumps.lrclib.net}
+  rc=0
+  verdict=$("${plyrix_cmd[@]}" lrclib-newest --listing "$listing" --base "$base") || rc=$?
+  [ "$rc" -eq 0 ] ||
+    dump_fail "plyrix lrclib-newest found no dump this LRCLIB can load, so nothing was changed"
+  read -r word name size unpacked version extra <<<"$verdict" || true
+  # The name becomes a URL and a path, so it is checked here again, whatever printed it.
+  if [ "${word:-}" != newest ] || [ -n "${extra:-}" ] ||
+    ! [[ ${name:-} =~ ^lrclib-db-dump-[0-9]{8}T[0-9]{6}Z\.sqlite3\.gz$ ]] ||
+    ! [[ ${size:-} =~ ^[0-9]{1,13}$ ]] || ! [[ ${unpacked:-} =~ ^[0-9]{1,15}$ ]] ||
+    ! [[ ${version:-} =~ ^[0-9]{1,3}$ ]]; then
+    dump_fail "plyrix lrclib-newest printed a line this script can't use, so nothing was changed"
+  fi
+  # A load can run for hours, so say at once which dump it is.
+  echo "lrclib-setup: loading $name, $size bytes to download"
+  size_args=(--size "$size" --unpacked "$unpacked")
+fi
 gz=$LRCLIB_DATA/dl/$name
 
 if [ "${dump_recovered_live:-}" = "$name" ]; then
@@ -98,7 +135,8 @@ elif [ "${dump_recovered_first:-}" = "$name" ]; then
 else
   # 2. doctor, before anything is made or fetched
   rc=0
-  "${plyrix_cmd[@]}" doctor --lrclib-data "$LRCLIB_DATA" --dump "$name" || rc=$?
+  "${plyrix_cmd[@]}" doctor --lrclib-data "$LRCLIB_DATA" --dump "$name" \
+    ${size_args[@]+"${size_args[@]}"} || rc=$?
   [ "$rc" -eq 0 ] || dump_fail "doctor found a problem with LRCLIB_DATA" "$rc"
 
   dump_build_lrclib
