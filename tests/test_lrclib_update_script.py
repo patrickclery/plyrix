@@ -574,6 +574,28 @@ def assert_rolled_back(update: Update, proc: "subprocess.CompletedProcess[str]",
     assert (update.data / "dl" / NEW).exists()
 
 
+def test_a_live_record_left_to_the_state_folders_owner_says_so_with_one_prefix(
+    update: Update,
+) -> None:
+    # Only with LRCLIB_CONTAINER=1 and a state folder another uid owns, made to look so by an
+    # `id` shim: the record line already carries the tag the failure adds.
+    update.remember_old()
+    (update.tmp / "xdg-state").mkdir(exist_ok=True)
+    update.fake("id", f'[ "$1" = -u ] && echo {os.getuid() + 1} && exit 0\nexec /usr/bin/id "$@"')
+
+    proc = update.run(LRCLIB_CONTAINER="1")
+
+    assert proc.returncode == 1
+    last = proc.stderr.strip().splitlines()[-1]
+    assert last.startswith(
+        f"lrclib-update: STATE_DIR belongs to another uid than LRCLIB_USER, so {NEW}"
+    )
+    assert "lrclib-update: lrclib-update:" not in proc.stderr
+    assert (NEW, "live") not in update.dump_statuses()
+    journal = update.data / ".plyrix-update.journal"
+    assert journal.read_text(encoding="utf-8") == f"swapped {NEW}\n"
+
+
 def test_a_failed_stop_changes_nothing(update: Update) -> None:
     update.remember_old()
     before = old_set(update)

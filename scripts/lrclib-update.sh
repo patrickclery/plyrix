@@ -202,7 +202,9 @@ dump_swap "$name" "$probe_id"
 # 8. record. A failure leaves the journal at swapped, and the next run records it. The record
 # makes the diff active.
 if [ "$dump_may_record" -eq 0 ]; then
-  dump_fail "$(dump_record_elsewhere "$name" live)"
+  # dump_record_elsewhere's line carries the tag dump_fail adds.
+  elsewhere=$(dump_record_elsewhere "$name" live)
+  dump_fail "${elsewhere#"$dump_tag: "}"
 elif ! plyrix_wait "${plyrix_cmd[@]}" lrclib-record "$name" --status live; then
   dump_fail "LRCLIB serves $name, but plyrix couldn't record it; run: ${PLYRIX:-plyrix} lrclib-record $name --status live"
 fi
