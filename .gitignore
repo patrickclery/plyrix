@@ -15,8 +15,10 @@ dist/
 .coverage
 /secrets/
 /config/
-# The user's compose variables; the template is .env.example.
-/.env
+# The user's compose variables, and any copy of them, at any depth; the template is .env.example.
+.env
+.env.*
+!.env.example
 site/node_modules/
 site/dist/
 site/.astro/
