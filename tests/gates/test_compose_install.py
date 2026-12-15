@@ -571,7 +571,9 @@ curl -fLO {RELEASE_URL_PREFIX}compose.yaml
 curl -fLO {RELEASE_URL_PREFIX}.env.example
 cp .env.example .env
 """,
-        """for v in MUSIC_ROOT LRCLIB_DATA STATE_DIR; do mkdir -p "$(sed -n "s/^$v=//p" .env)"; done
+        """docker compose config --environment |
+  sed -n 's/^\\(MUSIC_ROOT\\|LRCLIB_DATA\\|STATE_DIR\\)=//p' |
+  while IFS= read -r d; do mkdir -p "$d"; done
 mkdir -p config/plyrix
 """,
         "docker compose up -d\n",
@@ -579,16 +581,41 @@ mkdir -p config/plyrix
     )
 
 
+def compose_parsed_env(folder: Path, tmp_path: Path) -> dict[str, Path]:
+    """Write folder's compose.yaml and a .env whose three paths only compose's dotenv reads right.
+
+    Compose strips the quotes, the ` #` comment and the CR a plain read of the line keeps. Returns
+    the three folders compose resolves.
+    """
+    shutil.copy(CHECKOUT / "compose.yaml", folder / "compose.yaml")
+    env_file = folder / ".env"
+    env_file.write_text((CHECKOUT / ".env.example").read_text(encoding="utf-8"), encoding="utf-8")
+    answer_env(env_file, folder, "http://127.0.0.1:9/listing", "http://127.0.0.1:9")
+    paths = {
+        "MUSIC_ROOT": tmp_path / "My Music",
+        "LRCLIB_DATA": folder / "lrclib data",
+        "STATE_DIR": folder / "state",
+    }
+    lines = {
+        "MUSIC_ROOT": f'MUSIC_ROOT="{paths["MUSIC_ROOT"]}"',
+        "LRCLIB_DATA": f"LRCLIB_DATA={paths['LRCLIB_DATA']} # the big disk",
+        "STATE_DIR": f"STATE_DIR={paths['STATE_DIR']}\r",
+    }
+    text = env_file.read_text(encoding="utf-8")
+    for name, line in lines.items():
+        found = re.findall(rf"^{name}=.*$", text, flags=re.MULTILINE)
+        assert len(found) == 1, name
+        text = text.replace(found[0], line)
+    env_file.write_text(text + "DRAIN_SCHEDULE=*/5 * * * *\n", encoding="utf-8", newline="")
+    return paths
+
+
+@pytest.mark.skipif(shutil.which("docker") is None, reason="docker is not on PATH")
 def test_the_folder_block_reads_the_paths_and_runs_no_line_of_env(tmp_path: Path) -> None:
     # Compose's dotenv takes an unquoted cron line, which a shell would run as the command `3`.
     folder = tmp_path / "plyrix"
     folder.mkdir()
-    (folder / ".env").write_text(
-        (CHECKOUT / ".env.example").read_text(encoding="utf-8"), encoding="utf-8"
-    )
-    answer_env(folder / ".env", folder, "http://127.0.0.1:9/listing", "http://127.0.0.1:9")
-    with (folder / ".env").open("a", encoding="utf-8") as env_file:
-        env_file.write("DRAIN_SCHEDULE=*/5 * * * *\n")
+    paths = compose_parsed_env(folder, tmp_path)
     tools = tmp_path / "bin"
     tools.mkdir()
     ran = tmp_path / "ran"
@@ -606,8 +633,49 @@ def test_the_folder_block_reads_the_paths_and_runs_no_line_of_env(tmp_path: Path
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout == "unset"
     assert not ran.exists()
-    for name in ("music", "lrclib", "state", "config/plyrix"):
-        assert (folder / name).is_dir(), name
+    for name, path in paths.items():
+        assert path.is_dir(), name
+    assert (folder / "config" / "plyrix").is_dir()
+    # No stray folder named after a quote, a comment or a CR.
+    assert sorted(entry.name for entry in folder.iterdir()) == [
+        ".env",
+        "compose.yaml",
+        "config",
+        "lrclib data",
+        "state",
+    ]
+
+
+def delete_download_command() -> str:
+    """Return the Quickstart's command that deletes the kept download, from its prose."""
+    readme = (CHECKOUT / "README.md").read_text(encoding="utf-8")
+    start = readme.index("### Quickstart")
+    section = readme[start : readme.index("\n### ", start + 1)]
+    found = re.findall(r"`(rm [^`]*/dl/lrclib-db-dump-\*\.sqlite3\.gz)`", section)
+    assert len(found) == 1, found
+    return str(found[0])
+
+
+@pytest.mark.skipif(shutil.which("docker") is None, reason="docker is not on PATH")
+def test_the_delete_command_finds_the_download_where_compose_does(tmp_path: Path) -> None:
+    folder = tmp_path / "plyrix"
+    folder.mkdir()
+    paths = compose_parsed_env(folder, tmp_path)
+    download = paths["LRCLIB_DATA"] / "dl" / DUMP_NAME
+    download.parent.mkdir(parents=True)
+    download.write_bytes(b"the kept download")
+    kept = paths["LRCLIB_DATA"] / "db.sqlite3"
+    kept.write_bytes(b"the live database")
+
+    proc = subprocess.run(
+        ["bash", "-e", "-c", delete_download_command()],
+        cwd=folder, env=gate_env(cli_env(tmp_path, {})),
+        capture_output=True, text=True, check=False, timeout=60,
+    )  # fmt: skip
+
+    assert proc.returncode == 0, proc.stderr
+    assert not download.exists()
+    assert kept.read_bytes() == b"the live database"
 
 
 def test_the_gate_changes_only_the_release_url() -> None:

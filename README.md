@@ -50,10 +50,12 @@ curl -fLO https://raw.githubusercontent.com/patrickclery/plyrix/v0.1.0/.env.exam
 cp .env.example .env
 ```
 
-Edit `.env`: set `MUSIC_ROOT` (the library's real absolute path, with no symlink), `LRCLIB_DATA` and `STATE_DIR`. Then make the folders as the user plyrix runs as, which is uid 1000 unless `CONTAINER_USER` and `LRCLIB_USER` say otherwise, so Docker doesn't make them as root. This reads only those three lines of `.env`, which is compose's file and not a shell script:
+Edit `.env`: set `MUSIC_ROOT` (the library's real absolute path, with no symlink), `LRCLIB_DATA` and `STATE_DIR`. Then make the folders as the user plyrix runs as, which is uid 1000 unless `CONTAINER_USER` and `LRCLIB_USER` say otherwise, so Docker doesn't make them as root. Compose reads `.env` here and prints the three paths as it will use them, with any quotes or ` #` comment taken off. `.env` is compose's file, not a shell script, so no line of it runs:
 
 ```sh
-for v in MUSIC_ROOT LRCLIB_DATA STATE_DIR; do mkdir -p "$(sed -n "s/^$v=//p" .env)"; done
+docker compose config --environment |
+  sed -n 's/^\(MUSIC_ROOT\|LRCLIB_DATA\|STATE_DIR\)=//p' |
+  while IFS= read -r d; do mkdir -p "$d"; done
 mkdir -p config/plyrix
 ```
 
@@ -63,7 +65,7 @@ The first `up -d` builds LRCLIB, then downloads and loads the dump. It prints no
 docker compose up -d
 ```
 
-`docker compose ps` shows `lrclib` as `(healthy)` once its search index is built, which can take hours after a first load. The setup keeps the dump's download, the size of the download row in Disk space, in the `dl` folder inside `LRCLIB_DATA`, and nothing deletes it later. Once `lrclib` is healthy, delete it to free that space: `rm "$(sed -n 's/^LRCLIB_DATA=//p' .env)"/dl/lrclib-db-dump-*.sqlite3.gz`. Then run the whole library once now, instead of waiting for the daily run:
+`docker compose ps` shows `lrclib` as `(healthy)` once its search index is built, which can take hours after a first load. The setup keeps the dump's download, the size of the download row in Disk space, in the `dl` folder inside `LRCLIB_DATA`, and nothing deletes it later. Once `lrclib` is healthy, delete it to free that space: `rm "$(docker compose config --environment | sed -n 's/^LRCLIB_DATA=//p')"/dl/lrclib-db-dump-*.sqlite3.gz`. Then run the whole library once now, instead of waiting for the daily run:
 
 ```sh
 docker compose run --rm plyrix run
