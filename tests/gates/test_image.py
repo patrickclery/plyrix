@@ -8,6 +8,7 @@ schedule of more than one line, and the image holds no dump, no lyrics and none 
 tree's private files.
 """
 
+import fcntl
 import os
 import shutil
 import subprocess
@@ -55,7 +56,7 @@ def test_the_image_runs_as_1000() -> None:
 
 
 def test_its_tools_are_on_path() -> None:
-    tools = ("tini", "supercronic", "ionice", "plyrix")
+    tools = ("tini", "supercronic", "ionice", "plyrix", "curl", "bash", "gzip", "flock")
     script = " && ".join(f"command -v {tool}" for tool in tools)
     proc = docker("run", "--rm", "--entrypoint", "sh", IMAGE, "-c", script)
 
@@ -143,3 +144,37 @@ def test_the_image_loads_a_dump_with_its_own_setup_then_skips(tmp_path: Path) ->
         ]
         assert server.requests == requests
         assert files_under(data) == before
+
+
+def test_the_setup_is_in_the_image_owned_by_root() -> None:
+    script = SETUP
+    library = "/opt/plyrix-setup/lib/lrclib-dump.sh"
+    check = (
+        f"stat -c '%u:%g %a' {script} {library} && ! test -w {script} && ! test -w {library}"
+        f' && ! test -w /opt/plyrix-setup/lib && test "$(id -u)" = 1000'
+    )
+    proc = docker("run", "--rm", "--entrypoint", "sh", IMAGE, "-c", check)
+
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.splitlines() == ["0:0 755", "0:0 644"]
+
+
+def test_the_setup_in_the_image_exits_75_when_the_lock_is_held(tmp_path: Path) -> None:
+    name = "lrclib-db-dump-20261030T182259Z.sqlite3.gz"
+    served = make_db(tmp_path / "served.sqlite3", 4)
+    data = tmp_path / "data"
+    state = tmp_path / "state"
+    data.mkdir()
+    state.mkdir()
+    lock = data / ".plyrix-update.lock"
+    with running_dump_server() as server, lock.open("a") as held:
+        server.offer(name, gz_bytes(served))
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+        proc = run_setup(data, state, server.listing_url, server.base_url)
+
+        assert proc.returncode == 75, proc.stderr
+        assert "another update of LRCLIB_DATA is running" in proc.stderr
+        assert server.requests == []
+    assert sorted(files_under(data)) == [lock.name]
+    assert files_under(state) == {}
