@@ -1170,8 +1170,10 @@ def test_readme_container_install() -> None:
     assert "readable by uid 1000" in flat
     assert f"ghcr.io/patrickclery/plyrix:{VERSION}" in flat
     assert "`linux/amd64` and `linux/arm64`" in flat
-    assert "docker compose -f compose.yaml -f examples/compose.release.yaml" in flat
+    assert "docker compose -f compose.yaml -f compose.build.yaml" in flat
+    assert "examples/compose.release.yaml" not in flat
     assert "built locally" in flat and "published nowhere" in flat
+    assert "both services set `pull_policy: build`" not in flat
     assert "writable" in flat
 
 

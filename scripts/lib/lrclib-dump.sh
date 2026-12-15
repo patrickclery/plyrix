@@ -88,12 +88,14 @@ dump_init() {
   else
     if [ -n "${LRCLIB_STOP:-}" ]; then read -ra stop_cmd <<<"$LRCLIB_STOP"; else stop_cmd=("${compose[@]}" stop lrclib); fi
     # compose.yaml's pull_policy: build rebuilds LRCLIB from GitHub on every up, so the default start
-    # skips that, and the image is built before anything is changed instead.
+    # skips that, and the image is built before anything is changed instead. --no-deps keeps
+    # compose from starting lrclib-setup, which lrclib waits on in compose.yaml: it would find this
+    # run's lock held and exit 75.
     if [ -n "${LRCLIB_START:-}" ]; then
       read -ra start_cmd <<<"$LRCLIB_START"
       start_shown=$LRCLIB_START
     else
-      start_cmd=("${compose[@]}" up -d --no-build lrclib)
+      start_cmd=("${compose[@]}" up -d --no-build --no-deps lrclib)
       # Quoted for a shell, so a checkout path with a space survives a copy and paste.
       start_shown=$(printf '%q ' "${start_cmd[@]}")
       start_shown=${start_shown% }

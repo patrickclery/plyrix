@@ -5,6 +5,7 @@ are fakes or shims that log what they were asked to do. Every row in the mini da
 """
 
 import gzip
+import json
 import os
 import random
 import re
@@ -909,7 +910,7 @@ def test_the_default_compose_commands_work_with_only_lrclib_data(setup: Setup) -
         f"docker {compose} config -q lrclib",
         f"docker {compose} build lrclib",
         f"docker {compose} stop lrclib",
-        f"docker {compose} up -d --no-build lrclib",
+        f"docker {compose} up -d --no-build --no-deps lrclib",
     ]
     assert setup.events()[0].startswith("docker ")
     # The image is built before the download, so the start after the swap needs no network.
@@ -971,7 +972,8 @@ def test_lrclib_that_wont_start_after_the_swap_says_how_to_start_it(setup: Setup
     assert again.returncode == 0, again.stderr
     compose = f"compose -f {ROOT / 'compose.yaml'}"
     assert setup.events()[-1] == (
-        f"docker {compose} up -d --no-build lrclib MUSIC_ROOT=/nonexistent STATE_DIR=/nonexistent"
+        f"docker {compose} up -d --no-build --no-deps lrclib"
+        " MUSIC_ROOT=/nonexistent STATE_DIR=/nonexistent"
     )
 
 
@@ -1013,7 +1015,7 @@ def test_real_compose_accepts_the_printed_start_from_a_path_with_a_space(
     )
     assert proc.returncode == 1, proc.stderr
     shown = printed_start(proc.stderr)
-    suffix = " up -d --no-build lrclib"
+    suffix = " up -d --no-build --no-deps lrclib"
     assert shown.rstrip().endswith(suffix)
     check = shown.rstrip()[: -len(suffix)] + " config -q lrclib"
     real = without_compose_vars(dict(os.environ))
@@ -1028,6 +1030,30 @@ def test_real_compose_accepts_the_printed_start_from_a_path_with_a_space(
     )
 
     assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.skipif(shutil.which("docker") is None, reason="docker is not on PATH")
+def test_the_host_start_never_starts_lrclib_setup(tmp_path: Path) -> None:
+    # compose.yaml makes lrclib wait on the one-shot lrclib-setup, so a plain start of lrclib would
+    # start the setup first, find this update's lock held and exit 75. --no-deps is what keeps the
+    # host script's start from doing that, so the two facts are held together.
+    text = (ROOT / "scripts" / "lib" / "lrclib-dump.sh").read_text(encoding="utf-8")
+    assert "up -d --no-build --no-deps lrclib)" in text
+
+    env = {k: v for k, v in os.environ.items() if not k.startswith("COMPOSE_")}
+    env |= {"LRCLIB_DATA": "/x", "MUSIC_ROOT": "/x", "STATE_DIR": "/x"}
+    proc = subprocess.run(
+        ["docker", "compose", "-f", str(ROOT / "compose.yaml"), "config", "--format", "json"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+
+    assert proc.returncode == 0, proc.stderr
+    depends = json.loads(proc.stdout)["services"]["lrclib"]["depends_on"]
+    assert depends["lrclib-setup"]["condition"] == "service_completed_successfully"
 
 
 def first_install(setup: Setup) -> None:
@@ -1049,7 +1075,7 @@ def test_a_first_install_that_wont_start_keeps_the_new_database_and_says_how_to_
     last = proc.stderr.strip().splitlines()[-1]
     assert last.startswith("lrclib-setup: LRCLIB didn't start, but the new database is in place")
     assert (setup.data / "db.sqlite3").read_bytes() == setup.db_bytes
-    assert printed_start(proc.stderr).endswith(" up -d --no-build lrclib")
+    assert printed_start(proc.stderr).endswith(" up -d --no-build --no-deps lrclib")
     assert not (setup.data / ".plyrix-update.journal").exists()
 
 

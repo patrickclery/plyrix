@@ -39,6 +39,9 @@
 # place, from a first load cut short or a swap left unrecorded, it isn't loaded again: setup goes
 # straight to step 7, or is done.
 #
+# The plyrix service the PLYRIX example names is compose.yaml's tools-profile one: compose starts it
+# only when it is named, as `run` does.
+#
 # In a container (LRCLIB_CONTAINER=1) the script is a one-shot that compose runs before LRCLIB
 # starts. No docker command runs and LRCLIB is never asked anything, because it isn't running yet.
 # After the recovery, a LRCLIB_DATA that already holds a database prints one line and exits 0 at
@@ -60,7 +63,8 @@
 #                         listing lrclib-update.sh reads; empty means the default)
 #   LRCLIB_STOP           command that stops LRCLIB (default: docker compose stop lrclib)
 #   LRCLIB_START          command that starts LRCLIB (default: docker compose up -d --no-build
-#                         lrclib, after `docker compose build lrclib` before the download)
+#                         --no-deps lrclib, after `docker compose build lrclib` before the
+#                         download; --no-deps keeps compose from starting the one-shot lrclib-setup)
 #   MUSIC_ROOT, STATE_DIR passed to compose if set; else a placeholder, as only plyrix's service
 #                         uses them
 #   LRCLIB_URL            LRCLIB's API (default: http://127.0.0.1:${LRCLIB_PORT:-3300}/api)
