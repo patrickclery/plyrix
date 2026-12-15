@@ -54,6 +54,7 @@ GENERATED_NAME = re.compile(r"^[a-z]+_[a-z]+$")
 START_TIMEOUT = 180
 SCAN_TIMEOUT = 180
 SHOW_TIMEOUT = 60
+KICK_AFTER = 45
 POLL_SECONDS = 2
 
 pytestmark = [
@@ -338,6 +339,133 @@ class Navidrome:
     def scan(self, full: bool) -> None:
         self.rest("startScan", fullScan="true" if full else "false")
 
+    def setting(self, variant: str) -> str:
+        return "ND_SCANNER_WATCHERWAIT=3600s" if variant == "watcher-masked" else "default watcher"
+
+
+class Jellyfin:
+    """The throwaway Jellyfin's API, as a user made by the gate, over a music library of its own."""
+
+    def __init__(self, run: Run, variant: str) -> None:
+        self.base = f"http://127.0.0.1:{JELLYFIN_PORT}"
+        self.monitor = variant == "monitor-on"
+        self.kicked = False
+        self.auth = ""
+        self.songs: dict[str, str] = {}
+        config, cache = run.folder / "jellyfin-config", run.folder / "jellyfin-cache"
+        config.mkdir(mode=0o755)
+        cache.mkdir(mode=0o755)
+        start_container(
+            JELLYFIN_NAME, JELLYFIN_IMAGE, JELLYFIN_PORT, 8096,
+            "-v", f"{config}:/config", "-v", f"{cache}:/cache",
+            "-v", f"{run.music}:/media/music:ro",
+        )  # fmt: skip
+        assert poll(self.up, START_TIMEOUT) is not None, "Jellyfin didn't start in time"
+        self.version = str(call("GET", f"{self.base}/System/Info/Public")[1]["Version"])
+        self.sign_in()
+        self.create_library()
+        # Now and then the scan the library's creation asks for doesn't run, and nothing lists.
+        self.kicked = poll(self.listed, KICK_AFTER) is None
+        if self.kicked:
+            self.refresh_library()
+        assert poll(self.listed, SCAN_TIMEOUT) is not None, "Jellyfin didn't scan in time"
+        self.songs = self.find_songs()
+
+    def up(self) -> bool:
+        # Jellyfin answers 200 with an empty body while it is still starting.
+        status, body = call("GET", f"{self.base}/System/Info/Public")
+        return status == 200 and isinstance(body, dict) and "Version" in body
+
+    def ok(self, method: str, path: str, body: object = None) -> Any:
+        """Send one request, and return the JSON answer of a 2xx status."""
+        status, answer = call(method, self.base + path, body, {"Authorization": self.auth})
+        assert 200 <= status < 300, f"Jellyfin's {method} answered {status}"
+        return answer
+
+    def sign_in(self) -> None:
+        """Run the first-start wizard, then sign in as the user it makes."""
+        password = secrets.token_urlsafe(24)
+        client = 'MediaBrowser Client="plyrix-gate", Device="gate", DeviceId="plyrix-gate-1"'
+        self.auth = client + ', Version="0.0.1"'
+        self.ok(
+            "POST",
+            "/Startup/Configuration",
+            {"UICulture": "en-US", "MetadataCountryCode": "US", "PreferredMetadataLanguage": "en"},
+        )
+        self.ok("GET", "/Startup/User")
+        self.ok("POST", "/Startup/User", {"Name": "gate", "Password": password})
+        self.ok(
+            "POST",
+            "/Startup/RemoteAccess",
+            {"EnableRemoteAccess": False, "EnableAutomaticPortMapping": False},
+        )
+        self.ok("POST", "/Startup/Complete")
+        signed = self.ok("POST", "/Users/AuthenticateByName", {"Username": "gate", "Pw": password})
+        self.auth = f'MediaBrowser Token="{signed["AccessToken"]}"'
+
+    def create_library(self) -> None:
+        """Make the music library, with real-time monitoring set when it is made (Pitfall 7)."""
+        query = urllib.parse.urlencode(
+            {
+                "name": "Music",
+                "collectionType": "music",
+                "paths": "/media/music",
+                "refreshLibrary": "true",
+            }
+        )
+        options = {"EnableRealtimeMonitor": self.monitor, "EnableInternetProviders": False}
+        self.ok("POST", f"/Library/VirtualFolders?{query}", {"LibraryOptions": options})
+
+    def items(self) -> list[dict[str, Any]]:
+        query = "Recursive=true&IncludeItemTypes=Audio&Fields=Path"
+        return list(self.ok("GET", f"/Items?{query}")["Items"])
+
+    def listed(self) -> bool:
+        return len(self.items()) == len(ALBUMS)
+
+    def find_songs(self) -> dict[str, str]:
+        """Return each song's id, by the name of the album folder it is in."""
+        return {Path(item["Path"]).parent.name: str(item["Id"]) for item in self.items()}
+
+    def lyrics(self, album: str) -> bool | None:
+        """Return None when the song has no lyrics, else whether they are timed."""
+        status, body = call(
+            "GET",
+            f"{self.base}/Audio/{self.songs[album]}/Lyrics",
+            headers={"Authorization": self.auth},
+        )
+        if status == 404:
+            return None
+        assert status == 200 and body, f"Jellyfin's lyrics answered {status}"
+        lines = body["Lyrics"]
+        if not lines:
+            return None
+        return any(line.get("Start") is not None for line in lines)
+
+    def has_lyrics(self, album: str) -> bool:
+        return bool(
+            [item for item in self.items() if item["Id"] == self.songs[album]][0]["HasLyrics"]
+        )
+
+    def idle(self) -> bool:
+        tasks = self.ok("GET", "/ScheduledTasks")
+        return all(task["State"] != "Running" for task in tasks if task["Key"] == "RefreshLibrary")
+
+    def refresh_library(self) -> None:
+        self.ok("POST", "/Library/Refresh")
+
+    def refresh_item(self, album: str) -> None:
+        self.ok(
+            "POST",
+            f"/Items/{self.songs[album]}/Refresh?metadataRefreshMode=Default&imageRefreshMode=Default",
+        )
+
+    def setting(self, variant: str) -> str:
+        return f"EnableRealtimeMonitor={str(self.monitor).lower()}"
+
+
+Server = Navidrome | Jellyfin
+
 
 def finish(result: dict[str, Any], entry: dict[str, Any]) -> None:
     """Keep one variant's findings, and print them as one line."""
@@ -347,21 +475,127 @@ def finish(result: dict[str, Any], entry: dict[str, Any]) -> None:
     print(text)
 
 
+def entry_for(
+    result: dict[str, Any], server: Server, image: str, variant: str, **found: object
+) -> dict[str, Any]:
+    return {
+        "server": "navidrome" if isinstance(server, Navidrome) else "jellyfin",
+        "version": server.version,
+        "image": image,
+        "date": result["date"],
+        "variant": variant,
+        "setting": server.setting(variant),
+        **({"first_scan_refreshed": server.kicked} if isinstance(server, Jellyfin) else {}),
+        **found,
+    }
+
+
+def shows_first_scan(server: Server) -> dict[str, bool]:
+    """Assert that A's lyrics are timed, P's are plain and L has none, and return what showed."""
+    # Jellyfin probes the files one after another, so a song may show a moment after the first.
+    assert poll(lambda: server.lyrics("A") is True, SHOW_TIMEOUT) is not None, (
+        "the server doesn't show plyrix's .lrc as timed lyrics"
+    )
+    assert poll(lambda: server.lyrics("P") is False, SHOW_TIMEOUT) is not None, (
+        "the server doesn't show plyrix's .txt as plain lyrics"
+    )
+    assert server.lyrics("L") is None, "the server shows lyrics for a track with no sidecar"
+    return {"shows_lrc": True, "shows_txt": True}
+
+
 def test_navidrome_shows_plyrixs_lrc_at_first_scan(
     run_folder: Run, stub_lrclib: StubLrclib, run_cli: RunCli, result: dict[str, Any]
 ) -> None:
     make_library(run_folder, stub_lrclib, run_cli)
     server = Navidrome(run_folder, "default")
-    synced = server.lyrics("A")
-    assert synced is True, "Navidrome doesn't show plyrix's .lrc as synced lyrics"
+    assert server.lyrics("A") is True, "Navidrome doesn't show plyrix's .lrc as synced lyrics"
+    finish(result, entry_for(result, server, NAVIDROME_IMAGE, "default", shows_lrc=True))
+
+
+def test_navidrome_shows_plyrixs_txt_at_first_scan(
+    run_folder: Run, stub_lrclib: StubLrclib, run_cli: RunCli, result: dict[str, Any]
+) -> None:
+    make_library(run_folder, stub_lrclib, run_cli)
+    server = Navidrome(run_folder, "default")
+    assert server.lyrics("P") is False, "Navidrome doesn't show plyrix's .txt as plain lyrics"
+    finish(result, entry_for(result, server, NAVIDROME_IMAGE, "default", shows_txt=True))
+
+
+def test_jellyfin_shows_plyrixs_sidecars_at_first_scan(
+    run_folder: Run, stub_lrclib: StubLrclib, run_cli: RunCli, result: dict[str, Any]
+) -> None:
+    make_library(run_folder, stub_lrclib, run_cli)
+    server = Jellyfin(run_folder, "monitor-on")
+    shown = shows_first_scan(server)
+    assert server.has_lyrics("A") and server.has_lyrics("P") and not server.has_lyrics("L")
+    finish(result, entry_for(result, server, JELLYFIN_IMAGE, "monitor-on", **shown))
+
+
+def climb(
+    rungs: list[tuple[str, Callable[[], None], int]], shows: Callable[[], bool]
+) -> tuple[str, int]:
+    """Try each action from the cheapest, and return the first that made the lyrics show."""
+    for name, act, wait in rungs:
+        act()
+        seconds = poll(shows, wait)
+        if seconds is not None:
+            return name, seconds
+    return "not noticed", 0
+
+
+def notice_later(
+    run: Run,
+    stub: StubLrclib,
+    run_cli: RunCli,
+    result: dict[str, Any],
+    server: Server,
+    image: str,
+    variant: str,
+) -> None:
+    """Add L's sidecar after the first scan, and record which action made the server show it."""
+    shown = shows_first_scan(server)
+    write_sidecar(run, stub, run_cli, "L", RECORD)
+    assert (run.music / "L" / "t.lrc").is_file()
+    rungs: list[tuple[str, Callable[[], None], int]] = [("nothing", lambda: None, 180)]
+    if isinstance(server, Navidrome):
+        rungs += [
+            ("quick scan", lambda: server.scan(full=False), 120),
+            ("full scan", lambda: server.scan(full=True), 120),
+        ]
+    else:
+        rungs += [
+            ("library refresh", server.refresh_library, 120),
+            ("item refresh", lambda: server.refresh_item("L"), 120),
+        ]
+    action, seconds = climb(rungs, lambda: server.lyrics("L") is True)
     finish(
         result,
-        {
-            "server": "navidrome",
-            "version": server.version,
-            "image": NAVIDROME_IMAGE,
-            "date": result["date"],
-            "variant": "default",
-            "shows_lrc": True,
-        },
+        entry_for(result, server, image, variant, **shown, added_later=action, seconds=seconds),
     )
+
+
+@pytest.mark.parametrize("variant", ["default", "watcher-masked"])
+def test_navidrome_notices_a_sidecar_added_later(
+    variant: str,
+    run_folder: Run,
+    stub_lrclib: StubLrclib,
+    run_cli: RunCli,
+    result: dict[str, Any],
+) -> None:
+    make_library(run_folder, stub_lrclib, run_cli)
+    server = Navidrome(run_folder, variant)
+    notice_later(run_folder, stub_lrclib, run_cli, result, server, NAVIDROME_IMAGE, variant)
+
+
+@pytest.mark.parametrize("variant", ["monitor-off", "monitor-on"])
+def test_jellyfin_notices_a_sidecar_added_later(
+    variant: str,
+    run_folder: Run,
+    stub_lrclib: StubLrclib,
+    run_cli: RunCli,
+    result: dict[str, Any],
+) -> None:
+    make_library(run_folder, stub_lrclib, run_cli)
+    server = Jellyfin(run_folder, variant)
+    assert poll(server.idle, SCAN_TIMEOUT) is not None, "Jellyfin's first scan didn't finish"
+    notice_later(run_folder, stub_lrclib, run_cli, result, server, JELLYFIN_IMAGE, variant)
