@@ -22,11 +22,12 @@ from conftest import (
     ledger_rows,
     non_notice_lines,
     nonzero,
+    plex_track,
     run_lib,
     snap,
     state_db_path,
 )
-from plyrix.domain import ORIGIN_PROVED, Kind
+from plyrix.domain import ORIGIN_PROVED, ORIGIN_WRITTEN, Kind, show
 from plyrix.state import db
 from test_drain import hold_the_ledger
 from test_explain import SIBLING, explain_env
@@ -168,8 +169,10 @@ def test_reject_with_no_id_changes_nothing_and_exits_1(
     assert adopted.read_bytes() == b"words a person wrote\n"
 
 
-def adopt(tmp_path: Path, sidecar: Path, lrclib_id: int | None) -> None:
-    """Record a file as one plyrix adopted and proved, in a ledger made for the purpose."""
+def adopt(
+    tmp_path: Path, sidecar: Path, lrclib_id: int | None, origin: str = ORIGIN_PROVED
+) -> None:
+    """Record a file as one plyrix adopted (or, given an origin, wrote), in a ledger of its own."""
     conn = db.connect(state_db_path(tmp_path))
     try:
         run_id = db.begin_run(conn, "test")
@@ -181,7 +184,7 @@ def adopt(tmp_path: Path, sidecar: Path, lrclib_id: int | None) -> None:
             hashlib.sha256(data).hexdigest(),
             len(data),
             None,
-            ORIGIN_PROVED,
+            origin,
             lrclib_id,
             "",
             run_id,
@@ -471,3 +474,255 @@ def test_remove_help_points_at_excludes(run_cli: RunCli) -> None:
 
     assert proc.returncode == 0, proc.stderr
     assert b"excludes" in proc.stdout
+
+
+def test_remove_leaves_edited_adopted_and_foreign_files(
+    tmp_path: Path, stub_lrclib: StubLrclib, run_cli: RunCli
+) -> None:
+    lib = tmp_path / "lib"
+    track = lrc_written_by_a_run(tmp_path, stub_lrclib, run_cli)
+    edited = track.with_suffix(".lrc")
+    edited.write_bytes(edited.read_bytes() + b"[00:09.00] added by a person\n")
+    adopted = lib / "Album" / "u.txt"
+    adopted.write_bytes(b"words a person wrote\n")
+    adopt(tmp_path, adopted, None)
+    foreign = lib / "Album" / "w.lrc"
+    foreign.write_bytes(b"[00:01.00] someone else's\n")
+    files = {path: path.read_bytes() for path in (edited, adopted, foreign)}
+    held = dump(tmp_path)
+
+    proc = run_cli(["remove", lib / "Album"], env=explain_env(lib, stub_lrclib))
+
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.decode().splitlines() == [
+        "removed=0",
+        "left_edited=1",
+        "left_not_written=1",
+        "left_edited Album/t.lrc",
+        "left_not_written Album/u.txt",
+    ]
+    assert {path: path.read_bytes() for path in files} == files
+    assert dump(tmp_path) == held
+
+
+def test_remove_one_track_or_one_lyric_file(
+    tmp_path: Path, stub_lrclib: StubLrclib, run_cli: RunCli
+) -> None:
+    lib, first, second = lib_of_two_tracks(tmp_path, stub_lrclib, run_cli)
+    plain = lib / "Album" / "t.txt"
+    plain.write_bytes(b"plain words plyrix wrote\n")
+    adopt(tmp_path, plain, None, ORIGIN_WRITTEN)
+    env = explain_env(lib, stub_lrclib)
+
+    one_track = run_cli(["remove", first], env=env)
+
+    assert one_track.returncode == 0, one_track.stderr
+    assert one_track.stdout.decode().splitlines() == [
+        "removed=2",
+        "left_edited=0",
+        "left_not_written=0",
+    ]
+    assert not first.with_suffix(".lrc").exists()
+    assert not plain.exists()
+    assert second.with_suffix(".lrc").exists()
+    assert len(ledger_rows(tmp_path)) == 1
+
+    one_file = run_cli(["remove", second.with_suffix(".lrc")], env=env)
+
+    assert one_file.returncode == 0, one_file.stderr
+    assert one_file.stdout.decode().splitlines()[0] == "removed=1"
+    assert not second.with_suffix(".lrc").exists()
+    assert ledger_rows(tmp_path) == []
+
+
+def test_remove_leaves_everything_outside_path_alone(
+    tmp_path: Path, stub_lrclib: StubLrclib, run_cli: RunCli
+) -> None:
+    lib = tmp_path / "lib"
+    others = ["Album 2", "Album2", "Album0", "Album-x"]
+    audio = [copy_track(lib, name) for name in ["Album", *others]]
+    proc = run_lib(run_cli, stub_lrclib, lib)
+    assert proc.returncode == 0, proc.stderr
+    kept = [path.with_suffix(".lrc") for path in audio[1:]]
+    before = {path: snap(path) for path in [*kept, *audio]}
+
+    removed = run_cli(["remove", lib / "Album"], env=explain_env(lib, stub_lrclib))
+
+    assert removed.returncode == 0, removed.stderr
+    assert removed.stdout.decode().splitlines()[0] == "removed=1"
+    assert not audio[0].with_suffix(".lrc").exists()
+    assert {path: snap(path) for path in [*kept, *audio]} == before
+    assert len(ledger_rows(tmp_path)) == len(others)
+
+
+def plex_lib_of_two_tracks(
+    tmp_path: Path, run_cli: RunCli, lrclib: StubLrclib, stub: StubPlex
+) -> Path:
+    """Run over two tracks of one album, and have Plex list both under album 101."""
+    lib = tmp_path / "lib"
+    tracks = [copy_track(lib, "Album", name) for name in ("t.flac", "u.flac")]
+    assert run_lib(run_cli, lrclib, lib).returncode == 0
+    stub.location = os.path.realpath(lib)
+    stub.tracks = [
+        plex_track(str(201 + number), "101", os.fsencode(os.path.realpath(track)))
+        for number, track in enumerate(tracks)
+    ]
+    return lib
+
+
+def test_remove_dry_run_changes_nothing(
+    tmp_path: Path, stub_lrclib: StubLrclib, stub_plex: StubPlex, run_cli: RunCli
+) -> None:
+    lib = plex_lib_of_two_tracks(tmp_path, run_cli, stub_lrclib, stub_plex)
+    env = plex_env(lib, stub_lrclib, stub_plex)
+    assert run_cli(["plex-refresh"], env=env).returncode == 0
+    assert stub_plex.put_keys() == ["101"]
+    files = [snap(lib / "Album" / name) for name in ("t.lrc", "u.lrc")]
+    held = dump(tmp_path)
+
+    proc = run_cli(["remove", lib / "Album", "--dry-run"], env=env)
+
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.decode().splitlines() == [
+        "removed=2",
+        "left_edited=0",
+        "left_not_written=0",
+        "dry run: nothing changed",
+    ]
+    assert [snap(lib / "Album" / name) for name in ("t.lrc", "u.lrc")] == files
+    assert dump(tmp_path) == held
+    after = run_cli(["plex-refresh"], env=env)
+    assert after.returncode == 0, after.stderr
+    assert stub_plex.put_keys() == ["101"]
+
+
+def test_remove_twice_exits_0_and_changes_nothing(
+    tmp_path: Path, stub_lrclib: StubLrclib, run_cli: RunCli
+) -> None:
+    lib, _, _ = lib_of_two_tracks(tmp_path, stub_lrclib, run_cli)
+    env = explain_env(lib, stub_lrclib)
+    assert run_cli(["remove", lib / "Album"], env=env).returncode == 0
+    held = dump(tmp_path)
+
+    second = run_cli(["remove", lib / "Album"], env=env)
+
+    assert second.returncode == 0, second.stderr
+    assert second.stdout.decode().splitlines() == [
+        "removed=0",
+        "left_edited=0",
+        "left_not_written=0",
+    ]
+    assert dump(tmp_path) == held
+
+
+def test_remove_with_no_ledger_exits_0_and_makes_none(
+    tmp_path: Path, stub_lrclib: StubLrclib, run_cli: RunCli
+) -> None:
+    lib = tmp_path / "lib"
+    copy_track(lib)
+
+    proc = run_cli(["remove", lib], env=explain_env(lib, stub_lrclib))
+
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.decode().splitlines() == ["removed=0", "left_edited=0", "left_not_written=0"]
+    assert not state_db_path(tmp_path).exists()
+
+
+def test_remove_waits_its_turn(tmp_path: Path, stub_lrclib: StubLrclib, run_cli: RunCli) -> None:
+    lib, first, _ = lib_of_two_tracks(tmp_path, stub_lrclib, run_cli)
+    held = dump(tmp_path)
+    holder = hold_the_ledger(tmp_path)
+    try:
+        proc = run_cli(["remove", lib / "Album"], env=explain_env(lib, stub_lrclib))
+    finally:
+        holder.close()
+
+    assert proc.returncode == 75
+    assert b"another plyrix run is using the state database" in proc.stderr
+    assert first.with_suffix(".lrc").exists()
+    assert dump(tmp_path) == held
+
+
+def test_remove_outside_music_root_exits_2(
+    tmp_path: Path, stub_lrclib: StubLrclib, run_cli: RunCli
+) -> None:
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    outside = copy_track(tmp_path / "elsewhere")
+
+    proc = run_cli(["remove", outside.parent], env=explain_env(lib, stub_lrclib))
+
+    assert proc.returncode == 2
+    assert b"must be inside music_root" in proc.stderr
+    assert proc.stdout == b""
+
+
+def test_remove_queues_the_album_for_plex(
+    tmp_path: Path, stub_lrclib: StubLrclib, stub_plex: StubPlex, run_cli: RunCli
+) -> None:
+    lib = published_one(tmp_path, run_cli, stub_lrclib, stub_plex)
+    env = plex_env(lib, stub_lrclib, stub_plex)
+    assert run_cli(["plex-refresh"], env=env).returncode == 0
+    assert stub_plex.put_keys() == ["101"]
+
+    removed = run_cli(["remove", lib / "Album"], env=env)
+    assert removed.returncode == 0, removed.stderr
+    assert not (lib / "Album" / "t.lrc").exists()
+    assert ledger(tmp_path, "SELECT count(*) FROM refresh_removed") == [(1,)]
+
+    again = run_cli(["plex-refresh"], env=env)
+    assert again.returncode == 0, again.stderr
+    assert stub_plex.put_keys() == ["101", "101"]
+    assert ledger(tmp_path, "SELECT count(*) FROM refresh_removed") == [(0,)]
+
+    last = run_cli(["plex-refresh"], env=env)
+    assert last.returncode == 0, last.stderr
+    assert stub_plex.put_keys() == ["101", "101"]
+
+
+def test_remove_a_failed_unlink_exits_3_and_keeps_the_row(
+    tmp_path: Path, stub_lrclib: StubLrclib, run_cli: RunCli
+) -> None:
+    lib = tmp_path / "lib"
+    lrc_written_by_a_run(tmp_path, stub_lrclib, run_cli)
+    lrc_file = lib / "Album" / "t.lrc"
+    written = lrc_file.read_bytes()
+
+    proc = run_patched(
+        tmp_path, "fail_unlink", ["remove", lib / "Album"], explain_env(lib, stub_lrclib)
+    )
+
+    assert proc.returncode == 3, proc.stderr
+    assert proc.stdout.decode().splitlines() == [
+        "removed=0",
+        "left_edited=0",
+        "left_not_written=0",
+        "failed=1",
+        "failed Album/t.lrc",
+    ]
+    assert lrc_file.read_bytes() == written
+    assert len(ledger_rows(tmp_path)) == 1
+    assert ledger(tmp_path, "SELECT count(*) FROM refresh_removed") == [(0,)]
+
+
+def test_remove_a_non_utf8_folder(tmp_path: Path, stub_lrclib: StubLrclib, run_cli: RunCli) -> None:
+    lib = tmp_path / "lib"
+    album = os.fsdecode(b"Alb\xffum")
+    gone = copy_track(lib, album, "t.flac")
+    edited = copy_track(lib, album, "u.flac")
+    assert run_lib(run_cli, stub_lrclib, lib).returncode == 0
+    kept = edited.with_suffix(".lrc")
+    kept.write_bytes(kept.read_bytes() + b"[00:09.00] added by a person\n")
+
+    proc = run_cli(["remove", lib / album], env=explain_env(lib, stub_lrclib))
+
+    assert proc.returncode == 0, proc.stderr
+    assert not gone.with_suffix(".lrc").exists()
+    assert kept.exists()
+    assert proc.stdout.decode().splitlines() == [
+        "removed=1",
+        "left_edited=1",
+        "left_not_written=0",
+        f"left_edited {show(b'Alb\xffum/u.lrc')}",
+    ]
+    assert b"\xff" not in proc.stdout
