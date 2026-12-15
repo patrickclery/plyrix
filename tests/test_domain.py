@@ -275,6 +275,7 @@ def test_miss_reasons_run_from_furthest_to_closest() -> None:
         "doubtful_duration",
         "doubtful_version",
         "timing_rejected",
+        "user_rejected",
     ]
 
 

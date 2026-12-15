@@ -66,6 +66,8 @@ class MissReason(enum.Enum):
     DOUBTFUL_DURATION = "doubtful_duration"
     DOUBTFUL_VERSION = "doubtful_version"
     TIMING_REJECTED = "timing_rejected"
+    # A user's rejection is the closest miss, so it sorts last and outranks the others.
+    USER_REJECTED = "user_rejected"
 
 
 class PlainReason(enum.Enum):

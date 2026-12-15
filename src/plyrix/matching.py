@@ -217,50 +217,93 @@ def check(
     return None
 
 
+@dataclass(frozen=True)
+class Assessment:
+    """What the matcher thought of one row.
+
+    miss is None for an accepted row. timing_ok is None unless the row was accepted and holds
+    synced text, and then says whether that text's timing passed.
+    """
+
+    candidate: Candidate
+    miss: MissReason | None
+    timing_ok: bool | None
+
+
+def assess(
+    records: Iterable[Mapping[str, object]],
+    artist: str,
+    title: str,
+    album: str | None,
+    duration: float,
+    rejected: frozenset[int] = frozenset(),
+) -> list[Assessment]:
+    """Weigh each row on its own, in the order given. judge is built on this, so a caller that
+    prints these reasons shows the ones the verdict used.
+
+    A row whose id the user rejected is a miss whatever else check would say about it.
+    """
+    assessed: list[Assessment] = []
+    for record in records:
+        candidate = candidate_from(record)
+        if candidate.id is not None and candidate.id in rejected:
+            assessed.append(Assessment(candidate, MissReason.USER_REJECTED, None))
+            continue
+        reason = check(candidate, artist, title, album, duration)
+        timing_ok = None
+        if reason is None and candidate.synced is not None:
+            timing_ok = lrc.validate(candidate.synced, duration) is None
+        assessed.append(Assessment(candidate, reason, timing_ok))
+    return assessed
+
+
 def judge(
     records: Iterable[Mapping[str, object]],
     artist: str,
     title: str,
     album: str | None,
     duration: float,
+    rejected: frozenset[int] = frozenset(),
 ) -> Verdict:
     """Choose what to write from LRCLIB's rows. A row that fails a check counts for nothing.
 
     A synced row needs its timing to pass, and an instrumental one counts only when no accepted
     row has lyrics. Ranking is the same album, then the smallest duration gap, then the lowest id.
+    A row whose id is in rejected is passed over, so another row for the song can still be chosen.
     """
-    accepted: list[Candidate] = []
-    misses: list[tuple[MissReason, int | None]] = []
-    for record in records:
-        candidate = candidate_from(record)
-        reason = check(candidate, artist, title, album, duration)
-        if reason is None:
-            accepted.append(candidate)
-        else:
-            misses.append((reason, candidate.id))
+    assessed = assess(records, artist, title, album, duration, rejected)
+    misses: list[tuple[MissReason, int | None]] = [
+        (found.miss, found.candidate.id) for found in assessed if found.miss is not None
+    ]
+    accepted = [found for found in assessed if found.miss is None]
 
     wanted_album = prepare(album or "")
 
-    def rank(candidate: Candidate) -> tuple[bool, float, float]:
+    def rank(found: Assessment) -> tuple[bool, float, float]:
+        candidate = found.candidate
         same_album = bool(wanted_album) and prepare(candidate.album or "") == wanted_album
         lowest_id = math.inf if candidate.id is None else candidate.id
         return (not same_album, _duration_gap(candidate, duration), lowest_id)
 
     ranked = sorted(accepted, key=rank)
-    timed = [(c, c.synced) for c in ranked if c.synced is not None]
+    timed = [found for found in ranked if found.candidate.synced is not None]
     passing: list[Candidate] = []
-    for candidate, text in timed:
-        if lrc.validate(text, duration) is None:
-            passing.append(candidate)
+    for found in timed:
+        if found.timing_ok:
+            passing.append(found.candidate)
         else:
-            misses.append((MissReason.TIMING_REJECTED, candidate.id))
-    plain = tuple(c for c in ranked if c.plain is not None)
-    instrumental = None if timed or plain else next((c for c in ranked if c.instrumental), None)
+            misses.append((MissReason.TIMING_REJECTED, found.candidate.id))
+    plain = tuple(f.candidate for f in ranked if f.candidate.plain is not None)
+    instrumental = (
+        None
+        if timed or plain
+        else next((f.candidate for f in ranked if f.candidate.instrumental), None)
+    )
     # The first row asked wins a tie, and an accepted row with no text is the nearest thing to one.
     miss, miss_id = max(
         misses,
         key=lambda found: list(MissReason).index(found[0]),
-        default=(MissReason.NOT_FOUND, ranked[0].id if ranked else None),
+        default=(MissReason.NOT_FOUND, ranked[0].candidate.id if ranked else None),
     )
     return Verdict(
         synced=passing[0] if passing else None,

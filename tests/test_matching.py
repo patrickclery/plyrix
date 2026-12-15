@@ -13,6 +13,7 @@ from plyrix._lay_folds import FOLDS, TABLE_SIZE
 from plyrix.domain import MATCHER_VERSION, MissReason
 from plyrix.matching import (
     Candidate,
+    assess,
     candidate_from,
     check,
     judge,
@@ -536,6 +537,83 @@ def test_judge_never_raises(
     verdict = judge([answer], artist, title, album, DURATION)
 
     assert isinstance(verdict.miss, MissReason)
+
+
+# Assessing each row, and passing over one the user rejected (05-04)
+
+
+def test_assess_gives_each_record_its_reason_in_order() -> None:
+    assessed = assess(
+        [
+            record(id=1),
+            record(id=2, artistName="Someone Else"),
+            record(id=3, syncedLyrics=BEYOND_END),
+        ],
+        ARTIST,
+        TITLE,
+        ALBUM,
+        DURATION,
+    )
+
+    assert [(a.candidate.id, a.miss, a.timing_ok) for a in assessed] == [
+        (1, None, True),
+        (2, MissReason.DOUBTFUL_ARTIST, None),
+        (3, None, False),
+    ]
+
+
+def test_judge_passes_over_a_rejected_id_for_another_row() -> None:
+    records = [record(id=7), record(id=8)]
+
+    verdict = judge(records, ARTIST, TITLE, ALBUM, DURATION, rejected=frozenset({7}))
+
+    assert verdict.synced is not None
+    assert verdict.synced.id == 8
+
+
+def test_judge_with_every_acceptable_row_rejected_says_user_rejected() -> None:
+    verdict = judge([record(id=7)], ARTIST, TITLE, ALBUM, DURATION, rejected=frozenset({7}))
+
+    assert verdict.synced is None
+    assert verdict.plain == ()
+    assert verdict.instrumental is None
+    assert verdict.miss is MissReason.USER_REJECTED
+    assert verdict.miss_id == 7
+
+
+def test_a_rejected_id_is_a_miss_whatever_check_says() -> None:
+    wrong_length = record(id=7, duration=DURATION + 30)
+    assert check(candidate_from(wrong_length), ARTIST, TITLE, ALBUM, DURATION) is (
+        MissReason.DOUBTFUL_DURATION
+    )
+
+    (assessed,) = assess([wrong_length], ARTIST, TITLE, ALBUM, DURATION, frozenset({7}))
+
+    assert assessed.miss is MissReason.USER_REJECTED
+    assert assessed.timing_ok is None
+
+
+@given(
+    st.lists(
+        st.fixed_dictionaries(
+            {"id": st.integers(1, 5)},
+            optional={
+                "trackName": st.sampled_from([TITLE, "Other"]),
+                "artistName": st.sampled_from([ARTIST, "Other"]),
+                "albumName": st.sampled_from([ALBUM, "Other"]),
+                "duration": st.sampled_from([DURATION, DURATION + 1, DURATION + 30]),
+                "instrumental": st.booleans(),
+                "plainLyrics": st.sampled_from([PLAIN, None]),
+                "syncedLyrics": st.sampled_from([SYNCED, BEYOND_END, None]),
+            },
+        ),
+        max_size=6,
+    )
+)
+def test_judge_with_no_rejected_ids_is_unchanged(records: list[dict[str, object]]) -> None:
+    assert judge(records, ARTIST, TITLE, ALBUM, DURATION) == judge(
+        records, ARTIST, TITLE, ALBUM, DURATION, rejected=frozenset()
+    )
 
 
 # The 8-byte keys both sides of an LRCLIB diff share (06-05)
