@@ -1124,7 +1124,11 @@ def explain_track(
     except explain.NotATrack as error:
         _stop(error.message, 1)
     except db.StateError as error:
+        _stop_if_tripped()
         _stop(error.message, error.exit_code)
+    except guard.GuardViolation as violation:
+        _stop(f"{TRIPPED}{violation}", EXIT_TRIPPED)
+    _stop_if_tripped()
     for line in explained.lines:
         typer.echo(line)
     raise typer.Exit(explained.code)

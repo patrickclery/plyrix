@@ -102,7 +102,7 @@ PATCHED_COMMAND = """
 import os
 import sys
 
-from plyrix import cli, removal, sidecars
+from plyrix import cli, explain, removal, sidecars
 
 patch, *args = sys.argv[1:]
 if patch == "fail_unlink":
@@ -114,6 +114,13 @@ elif patch == "plant_write":
             handle.write(b"x")
 
     removal.reject = plant
+elif patch == "plant_explain_write":
+
+    def account(settings, path):
+        with open(os.path.join(os.path.dirname(path), b"planted.jpg"), "wb") as handle:
+            handle.write(b"x")
+
+    explain.account = account
 else:
     sys.exit(2)
 cli.app(args)
@@ -376,6 +383,22 @@ def test_reject_writes_nothing_outside_sidecar_names(
 
     assert proc.returncode == 70, proc.stderr
     assert b"write tripwire" in proc.stderr
+    assert not (lib / "Album" / "planted.jpg").exists()
+
+
+def test_explain_stopped_by_the_tripwire_exits_70(
+    tmp_path: Path, stub_lrclib: StubLrclib, run_cli: RunCli
+) -> None:
+    lib = tmp_path / "lib"
+    track = lrc_written_by_a_run(tmp_path, stub_lrclib, run_cli)
+
+    proc = run_patched(
+        tmp_path, "plant_explain_write", ["explain", track], explain_env(lib, stub_lrclib)
+    )
+
+    assert proc.returncode == 70, proc.stderr
+    assert b"write tripwire" in proc.stderr
+    assert b"Traceback" not in proc.stderr
     assert not (lib / "Album" / "planted.jpg").exists()
 
 
