@@ -1110,12 +1110,19 @@ def explain_track(
         settings, _ = config.Settings.load(None, overrides, config_file)
     except config.ConfigError as error:
         _stop(error.message, 2)
-    inside, _ = config.contain(settings, [path])
-    if not inside:
+    given = os.fsencode(path)
+    inside, _ = config.contain(settings, [given])
+    # A symlinked track may point out of the library, and it is the link, inside it, that is asked
+    # about, so a link counts as inside when the folder it sits in is.
+    if not inside and not (
+        os.path.islink(given) and config.contain(settings, [os.path.dirname(given) or b"."])[0]
+    ):
         _stop("plyrix: the path to explain must be inside music_root (PLYRIX_MUSIC_ROOT)", 2)
     guard.install([settings.music_root], read_only=True)
     try:
-        explained = explain.account(settings, inside[0])
+        explained = explain.account(settings, explain.target(settings, given))
+    except explain.NotATrack as error:
+        _stop(error.message, 1)
     except db.StateError as error:
         _stop(error.message, error.exit_code)
     for line in explained.lines:

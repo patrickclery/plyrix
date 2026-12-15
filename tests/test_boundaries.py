@@ -308,7 +308,7 @@ STDLIB_ALLOWED = {
     "plyrix.health": {"collections", "dataclasses", "json", "math"},
     "plyrix.guard": {"collections", "contextlib", "os", "re", "sys", "typing", "urllib"},
     "plyrix.hook": {"collections", "dataclasses", "enum", "os", "pathlib", "time"},
-    "plyrix.explain": {"dataclasses", "os"},
+    "plyrix.explain": {"dataclasses", "os", "time"},
     "plyrix.lidarr": {"collections", "dataclasses", "os"},
     "plyrix.lookup": {"collections", "dataclasses", "math"},
     "plyrix.lrc": {"re"},

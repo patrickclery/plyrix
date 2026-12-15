@@ -5,14 +5,27 @@ through `domain.show`, so a control character in either reaches the terminal esc
 """
 
 import os
+import time
 from dataclasses import dataclass
 
-from plyrix import lookup, lrclib, matching, removal, tags
+from plyrix import config, lookup, lrclib, matching, removal, tags, walker
 from plyrix.config import Settings
-from plyrix.domain import Kind, SidecarState, show
+from plyrix.domain import AUDIO_SUFFIXES, Kind, SidecarState, is_settling, show
 from plyrix.state import db
 
 EXIT_LRCLIB_NOT_READY = 75
+NOT_A_TRACK = (
+    "plyrix: the path to explain names no track, so give an audio file in the music root, "
+    "or its .lrc or .txt"
+)
+
+
+class NotATrack(Exception):
+    """PATH is inside the music root and names nothing a run would look at."""
+
+    def __init__(self, message: str = NOT_A_TRACK) -> None:
+        super().__init__(message)
+        self.message = message
 
 
 @dataclass
@@ -21,6 +34,42 @@ class Explained:
 
     lines: list[str]
     code: int
+
+
+def target(settings: Settings, given: bytes) -> bytes:
+    """Return the audio file to explain for what the user named, or raise NotATrack.
+
+    The folder is resolved, so `..` and links in it can't lead out of the music root, but the final
+    name is kept as given, so a symlinked track is seen as a symlink and not followed. A .lrc or
+    .txt name stands for the audio file of its stem. Two audio files of one stem are a stem
+    collision, and the first in sorted order is returned so that account can say so.
+    """
+    if os.path.isdir(given):
+        raise NotATrack
+    name = os.path.basename(given)
+    resolved, _ = config.contain(settings, [os.path.dirname(given) or b"."])
+    if not name or not resolved:
+        raise NotATrack
+    folder = resolved[0]
+    stem, suffix = os.path.splitext(name)
+    suffix = suffix.lower()
+    if suffix in AUDIO_SUFFIXES:
+        path = os.path.join(folder, name)
+        if not os.path.lexists(path):
+            raise NotATrack
+        return path
+    if suffix not in (Kind.LRC.value, Kind.TXT.value):
+        raise NotATrack
+    try:
+        with os.scandir(folder) as listing:
+            names = sorted(entry.name for entry in listing)
+    except OSError:
+        raise NotATrack from None
+    for candidate in names:
+        found_stem, found_suffix = os.path.splitext(candidate)
+        if found_stem == stem and found_suffix.lower() in AUDIO_SUFFIXES:
+            return os.path.join(folder, candidate)
+    raise NotATrack
 
 
 _STATES = {
@@ -40,26 +89,79 @@ def account(settings: Settings, path: bytes) -> Explained:
     """
     conn = db.connect_snapshot(settings.state_db, no_wait=True)
     try:
-        found = tags.read(path)
-        lines = [
-            f"tag artist {_value(found.artist)}",
-            f"tag album_artist {_value(found.albumartist)}",
-            f"tag title {_value(found.title)}",
-            f"tag album {_value(found.album)}",
-            f"tag duration {_value(found.duration)}",
-        ]
         code = 0
-        query = lookup.query_for(found)
-        if query is None:
-            lines.append("not looked up: untagged")
-        else:
-            asked, code = _ask_lrclib(settings, query)
-            lines.extend(asked)
+        lines = _skipped(settings, path)
+        if not lines:
+            lines, code = _read_and_ask(settings, path)
         lines.extend(_ledger_lines(conn, path))
         lines.extend(_sidecar_lines(conn, path))
     finally:
         conn.close()
     return Explained(lines, code)
+
+
+def _skipped(settings: Settings, path: bytes) -> list[str]:
+    """Say why a run would skip this file, by the walker's rules and order, or say nothing."""
+    root = os.path.realpath(os.fsencode(settings.music_root))
+    if walker.is_excluded(root, path, settings.excludes):
+        return ["skipped excluded: a pattern in excludes (PLYRIX_EXCLUDES) matches this path"]
+    if os.path.islink(path):
+        return ["skipped symlink: a run never follows a symlinked track"]
+    try:
+        changed = os.lstat(path).st_mtime_ns
+    except OSError:
+        return []
+    if is_settling(changed, time.time_ns(), settings.watch_settle):
+        return ["skipped settling: changed within watch_settle (PLYRIX_WATCH_SETTLE)"]
+    if _shares_a_stem(root, settings, path):
+        return ["skipped stem_collision: another audio file has the same name before its suffix"]
+    return []
+
+
+def _shares_a_stem(root: bytes, settings: Settings, path: bytes) -> bool:
+    """Say whether another audio file a run would count sits beside this one with its stem."""
+    directory, name = os.path.split(path)
+    stem = os.path.splitext(name)[0]
+    try:
+        with os.scandir(directory) as listing:
+            entries = sorted(listing, key=lambda entry: entry.name)
+    except OSError:
+        return False
+    same = 0
+    for entry in entries:
+        found_stem, suffix = os.path.splitext(entry.name)
+        if found_stem != stem or suffix.lower() not in AUDIO_SUFFIXES:
+            continue
+        if walker.is_excluded(root, entry.path, settings.excludes):
+            continue
+        try:
+            if entry.is_file(follow_symlinks=False):
+                same += 1
+        except OSError:
+            continue
+    return same > 1
+
+
+def _read_and_ask(settings: Settings, path: bytes) -> tuple[list[str], int]:
+    """Return the tags read and what the lookup plan asked and answered, with the exit code."""
+    try:
+        found = tags.read(path)
+    except (tags.Unreadable, tags.Gone):
+        return ["tags unreadable"], 0
+    except tags.AccessFailed:
+        return ["tags read_failed"], 0
+    lines = [
+        f"tag artist {_value(found.artist)}",
+        f"tag album_artist {_value(found.albumartist)}",
+        f"tag title {_value(found.title)}",
+        f"tag album {_value(found.album)}",
+        f"tag duration {_value(found.duration)}",
+    ]
+    query = lookup.query_for(found)
+    if query is None:
+        return [*lines, "not looked up: untagged"], 0
+    asked, code = _ask_lrclib(settings, query)
+    return [*lines, *asked], code
 
 
 def _ask_lrclib(settings: Settings, query: lookup.Query) -> tuple[list[str], int]:

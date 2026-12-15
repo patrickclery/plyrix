@@ -4,6 +4,8 @@ Every command runs in a child through run_cli, as the command installs the write
 is process-wide and can't be undone in the pytest process.
 """
 
+import json
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -12,10 +14,22 @@ from pathlib import Path
 
 import pytest
 
-from conftest import RunCli, StubLrclib, cli_env, copy_track, snap, state_db_path
+from conftest import (
+    FIXTURES,
+    RunCli,
+    StubLrclib,
+    cli_env,
+    copy_track,
+    non_notice_lines,
+    settings_for,
+    snap,
+    state_db_path,
+    tags_with,
+)
+from plyrix import explain, tags
 from plyrix.domain import MATCHER_VERSION
 from plyrix.state import db
-from test_drain import hold_the_ledger
+from test_drain import closed_url, hold_the_ledger
 
 NOT_FOUND: tuple[int, object] = (404, {"name": "TrackNotFound"})
 # A child that waits 30 s for a held ledger, if anything makes it wait at all.
@@ -213,3 +227,148 @@ def test_a_lock_free_read_of_a_still_ledger_keeps_the_copy(tmp_path: Path) -> No
 
     assert memory.execute("SELECT count(*) FROM runs").fetchone()[0] == 1
     assert snap(path) == ledger
+
+
+def test_explain_refuses_a_path_outside_music_root(
+    tmp_path: Path, stub_lrclib: StubLrclib, run_cli: RunCli
+) -> None:
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    elsewhere = copy_track(tmp_path / "elsewhere")
+
+    proc = run_cli(["explain", elsewhere], env=explain_env(lib, stub_lrclib))
+
+    assert proc.returncode == 2
+    assert proc.stdout == b""
+    [line] = non_notice_lines(proc.stderr)
+    assert line.startswith(b"plyrix: ")
+    assert b"music_root" in line
+
+
+def test_explain_accepts_a_sidecar_path_and_explains_its_track(
+    tmp_path: Path, stub_lrclib: StubLrclib, run_cli: RunCli
+) -> None:
+    lib = tmp_path / "lib"
+    track = copy_track(lib)
+
+    named = run_cli(["explain", track], env=explain_env(lib, stub_lrclib))
+    for suffix in (".lrc", ".txt"):
+        proc = run_cli(["explain", track.with_suffix(suffix)], env=explain_env(lib, stub_lrclib))
+
+        assert proc.returncode == 0, proc.stderr
+        assert proc.stdout == named.stdout
+    tag_lines = [line for line in named.stdout.decode().splitlines() if line.startswith("tag ")]
+    assert "tag title Fixture Title" in tag_lines
+
+
+def test_explain_names_no_track_and_exits_1(
+    tmp_path: Path, stub_lrclib: StubLrclib, run_cli: RunCli
+) -> None:
+    lib = tmp_path / "lib"
+    track = copy_track(lib)
+    cover = track.parent / "cover.jpg"
+    cover.write_bytes(b"not audio")
+    orphan = track.parent / "gone.lrc"
+    orphan.write_bytes(b"[00:00.00] a person wrote this\n")
+
+    for named in (track.parent, track.parent / "missing.flac", cover, orphan):
+        proc = run_cli(["explain", named], env=explain_env(lib, stub_lrclib))
+
+        assert proc.returncode == 1, (named, proc.stderr)
+        assert proc.stdout == b""
+        [line] = non_notice_lines(proc.stderr)
+        assert line.startswith(b"plyrix: ")
+    assert stub_lrclib.requests == []
+
+
+def make_skipped(lib: Path, problem: str) -> tuple[Path, dict[str, str]]:
+    track = copy_track(lib)
+    env: dict[str, str] = {}
+    if problem == "excluded":
+        env["PLYRIX_EXCLUDES"] = json.dumps(["Album"])
+    elif problem == "symlink":
+        track = track.parent / "link.flac"
+        track.symlink_to("t.flac")
+    elif problem == "stem_collision":
+        shutil.copyfile(FIXTURES / "t.mp3", track.with_suffix(".mp3"))
+    else:
+        env["PLYRIX_WATCH_SETTLE"] = "3600"
+    return track, env
+
+
+@pytest.mark.parametrize("problem", ["excluded", "symlink", "stem_collision", "settling"])
+def test_explain_says_why_a_run_skips_a_track(
+    tmp_path: Path, stub_lrclib: StubLrclib, run_cli: RunCli, problem: str
+) -> None:
+    lib = tmp_path / "lib"
+    track, env = make_skipped(lib, problem)
+
+    proc = run_cli(["explain", track], env={**explain_env(lib, stub_lrclib), **env})
+
+    assert proc.returncode == 0, proc.stderr
+    lines = proc.stdout.decode().splitlines()
+    assert any(line.startswith(f"skipped {problem}") for line in lines)
+    assert not any(line.startswith(("step ", "verdict ")) for line in lines)
+    assert "ledger none" in lines
+    assert any(line.startswith("sidecar ") for line in lines)
+    assert stub_lrclib.requests == []
+    assert stub_lrclib.probes == []
+
+
+def test_explain_reports_unreadable_and_untagged_tracks(
+    tmp_path: Path, stub_lrclib: StubLrclib, run_cli: RunCli
+) -> None:
+    lib = tmp_path / "lib"
+    broken = copy_track(lib, name="broken.flac")
+    broken.write_bytes(b"this is not a flac file")
+    untagged = copy_track(lib, name="untagged.flac")
+    shutil.copyfile(FIXTURES / "notags.flac", untagged)
+
+    unreadable = run_cli(["explain", broken], env=explain_env(lib, stub_lrclib))
+    no_tags = run_cli(["explain", untagged], env=explain_env(lib, stub_lrclib))
+
+    assert unreadable.returncode == 0, unreadable.stderr
+    assert "tags unreadable" in unreadable.stdout.decode().splitlines()
+    assert no_tags.returncode == 0, no_tags.stderr
+    assert "not looked up: untagged" in no_tags.stdout.decode().splitlines()
+    assert stub_lrclib.requests == []
+
+
+@pytest.mark.parametrize("down", ["closed", "rebuilding"])
+def test_explain_with_lrclib_down_still_prints_tags_ledger_and_sidecars(
+    tmp_path: Path, stub_lrclib: StubLrclib, run_cli: RunCli, down: str
+) -> None:
+    lib = tmp_path / "lib"
+    track = copy_track(lib)
+    env = explain_env(lib, stub_lrclib)
+    if down == "closed":
+        env["PLYRIX_LRCLIB_URL"] = closed_url()
+    else:
+        stub_lrclib.preflight_search = (500, {})
+
+    proc = run_cli(["explain", track], env=env)
+
+    assert proc.returncode == 75, proc.stderr
+    lines = proc.stdout.decode().splitlines()
+    assert "tag title Fixture Title" in lines
+    assert "ledger none" in lines
+    assert "sidecar t.lrc absent" in lines
+    assert any(line.startswith("lookup could not run: ") for line in lines)
+    assert not any(line.startswith("verdict ") for line in lines)
+
+
+def test_explain_escapes_control_characters(
+    tmp_path: Path, stub_lrclib: StubLrclib, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    track = copy_track(tmp_path / "lib")
+    settings = settings_for(tmp_path, stub_lrclib, monkeypatch)
+    hostile = tags_with(title="Bad\x1b[31mTitle\n", artist="Fixture\rArtist")
+    monkeypatch.setattr(tags, "read", lambda _path: hostile)
+
+    explained = explain.account(settings, bytes(track))
+
+    assert explained.lines
+    assert all(
+        "\x1b" not in line and "\n" not in line and "\r" not in line for line in explained.lines
+    )
+    assert "tag title Bad\\x1b[31mTitle\\n" in explained.lines
