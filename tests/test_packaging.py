@@ -978,6 +978,176 @@ def test_secrets_folder_is_gitignored() -> None:
     assert "/secrets/" in lines
 
 
+# The one-file install's contract (INS-01, INS-02)
+
+PLYRIX_IMAGE_SERVICES = ("lrclib-setup", "plyrix-watch", "plyrix-cron", "plyrix")
+BUILD_OVERRIDE = ROOT / "compose.build.yaml"
+ENV_EXAMPLE = ROOT / ".env.example"
+
+
+def service(name: str) -> dict[str, Any]:
+    found = compose()["services"][name]
+    assert isinstance(found, dict)
+    return found
+
+
+def compose_config(
+    tmp_path: Path, *files: Path, profile: bool = True, extra: tuple[str, ...] = ("config",)
+) -> subprocess.CompletedProcess[str]:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("COMPOSE_")}
+    env |= {
+        "LRCLIB_DATA": str(tmp_path / "lrclib"),
+        "MUSIC_ROOT": str(tmp_path / "music"),
+        "STATE_DIR": str(tmp_path / "state"),
+    }
+    env.pop("PLEX_TOKEN_FILE", None)
+    command = ["docker", "compose"]
+    for file in files:
+        command += ["-f", str(file)]
+    command += ["--profile", "tools"] if profile else []
+    return subprocess.run(
+        [*command, *extra],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+        cwd=ROOT,
+    )
+
+
+needs_docker = pytest.mark.skipif(shutil.which("docker") is None, reason="docker is not on PATH")
+
+
+def test_compose_runs_the_setup_once_before_lrclib() -> None:
+    setup = service("lrclib-setup")
+
+    assert setup["entrypoint"] == ["/usr/bin/tini", "--", "/opt/plyrix-setup/lrclib-setup.sh"]
+    assert setup["restart"] == "no"
+    assert setup["user"] == "${LRCLIB_USER:-1000:1000}"
+    env = setup["environment"]
+    assert env["LRCLIB_CONTAINER"] == "1"
+    assert env["LRCLIB_DATA"] == "/data"
+    assert env["LRCLIB_DUMP_LISTING"] == "${LRCLIB_DUMP_LISTING:-}"
+    assert env["LRCLIB_DUMP_BASE"] == "${LRCLIB_DUMP_BASE:-}"
+    binds = {v["target"]: v for v in setup["volumes"]}
+    assert set(binds) == {"/data", "/state"}, "the setup must never see the music library"
+    assert binds["/data"]["source"].startswith("${LRCLIB_DATA:?")
+    assert binds["/state"]["source"].startswith("${STATE_DIR:?")
+    assert lrclib()["depends_on"] == {
+        "lrclib-setup": {"condition": "service_completed_successfully"}
+    }
+
+
+def test_compose_runs_the_watcher_and_the_cron_from_one_image() -> None:
+    watch, cron = service("plyrix-watch"), service("plyrix-cron")
+
+    assert watch["command"] == ["watch"]
+    assert watch["healthcheck"]["test"] == ["CMD", "plyrix", "health"]
+    assert "command" not in cron
+    assert cron["environment"]["CRON_SCHEDULE"] == "${CRON_SCHEDULE:-@daily}"
+    assert cron["environment"]["DRAIN_SCHEDULE"] == "${DRAIN_SCHEDULE:-}"
+    for each in (watch, cron):
+        assert each["restart"] == "unless-stopped"
+        assert each["depends_on"] == {"lrclib": {"condition": "service_started"}}
+    assert len({service(name)["image"] for name in PLYRIX_IMAGE_SERVICES}) == 1
+
+
+@needs_docker
+def test_the_tools_service_starts_only_when_named(tmp_path: Path) -> None:
+    tool = service("plyrix")
+    assert tool["profiles"] == ["tools"]
+    assert tool["restart"] == "no"
+    assert "depends_on" not in tool
+
+    proc = compose_config(tmp_path, COMPOSE, profile=False, extra=("config", "--services"))
+
+    assert proc.returncode == 0, proc.stderr
+    assert sorted(proc.stdout.split()) == ["lrclib", "lrclib-setup", "plyrix-cron", "plyrix-watch"]
+
+
+@needs_docker
+def test_compose_names_the_release_image_once(tmp_path: Path) -> None:
+    code = [
+        line for line in COMPOSE.read_text(encoding="utf-8").splitlines()
+        if not line.lstrip().startswith("#")
+    ]  # fmt: skip
+    naming = [line for line in code if "ghcr.io/patrickclery/plyrix:" in line]
+    assert len(naming) == 1
+    assert naming[0].rstrip().endswith(f"ghcr.io/patrickclery/plyrix:{VERSION}")
+
+    proc = compose_config(tmp_path, COMPOSE, extra=("config", "--format", "json"))
+
+    assert proc.returncode == 0, proc.stderr
+    services = json.loads(proc.stdout)["services"]
+    for name in PLYRIX_IMAGE_SERVICES:
+        assert services[name]["image"] == f"ghcr.io/patrickclery/plyrix:{VERSION}", name
+        assert services[name]["pull_policy"] == "missing", name
+        assert "build" not in services[name], name
+
+
+@needs_docker
+def test_the_build_override_builds_every_plyrix_service_from_the_checkout(tmp_path: Path) -> None:
+    proc = compose_config(tmp_path, COMPOSE, BUILD_OVERRIDE, extra=("config", "--format", "json"))
+
+    assert proc.returncode == 0, proc.stderr
+    services = json.loads(proc.stdout)["services"]
+    for name in PLYRIX_IMAGE_SERVICES:
+        assert services[name]["build"]["context"] == str(ROOT), name
+        assert services[name]["image"] == "plyrix:local", name
+        assert services[name]["pull_policy"] == "build", name
+    built = services["lrclib"]
+    assert built["build"]["context"] == f"{UPSTREAM}#{PIN}"
+    assert built["pull_policy"] == "build"
+
+
+@needs_docker
+def test_compose_starts_with_no_plex_token_file(tmp_path: Path) -> None:
+    proc = compose_config(tmp_path, COMPOSE, extra=("config", "--format", "json"))
+
+    assert proc.returncode == 0, proc.stderr
+    config = json.loads(proc.stdout)
+    assert config["secrets"]["plyrix_plex_token"]["file"] == "/dev/null"
+    for name in PLYRIX_IMAGE_SERVICES[1:]:
+        env = config["services"][name]["environment"]
+        assert env["PYTHONWARNINGS"] == "ignore:attempted to load secret file:UserWarning"
+        assert not [key for key in env if "TOKEN" in key.upper()], name
+
+
+def test_a_missing_folder_fails_instead_of_being_made() -> None:
+    folders = ("${MUSIC_ROOT}", "${STATE_DIR", "${LRCLIB_DATA")
+    for name in ("lrclib-setup", "lrclib", *PLYRIX_IMAGE_SERVICES[1:]):
+        for volume in service(name)["volumes"]:
+            if isinstance(volume, dict):
+                assert volume["type"] == "bind", (name, volume)
+                continue
+            assert not volume.startswith(folders), (name, volume)
+
+
+def test_env_example_names_every_compose_variable() -> None:
+    names = set(re.findall(r"\$\{([A-Za-z0-9_]+)", COMPOSE.read_text(encoding="utf-8")))
+    lines = ENV_EXAMPLE.read_text(encoding="utf-8").splitlines()
+    mentioned = {re.sub(r"^#\s*", "", line).partition("=")[0] for line in lines}
+
+    assert names <= mentioned
+    set_lines = [line for line in lines if line.strip() and not line.startswith("#")]
+    assert sorted(line.partition("=")[0] for line in set_lines) == [
+        "LRCLIB_DATA",
+        "MUSIC_ROOT",
+        "STATE_DIR",
+    ]
+    assert all(re.fullmatch(r"[A-Z_]+=/\S+", line) for line in set_lines)
+
+
+def test_env_is_gitignored() -> None:
+    def ignored(path: str) -> int:
+        return subprocess.run(["git", "check-ignore", "-q", path], cwd=ROOT, check=False).returncode
+
+    assert ignored(".env") == 0
+    assert ignored(".env.example") == 1
+    assert ignored("compose.build.yaml") == 1
+
+
 def test_readme_container_install() -> None:
     readme = README.read_text(encoding="utf-8")
     section = readme[readme.index("### Container") : readme.index("## Run")]
