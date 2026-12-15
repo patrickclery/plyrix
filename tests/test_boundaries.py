@@ -325,7 +325,7 @@ STDLIB_ALLOWED = {
         "sys",
         "time",
     },
-    "plyrix.removal": {"os", "typing"},
+    "plyrix.removal": {"collections", "dataclasses", "os", "time", "typing"},
     "plyrix.report": {"collections", "datetime", "json", "pathlib", "secrets"},
     "plyrix.refresh": {"collections", "dataclasses", "os", "time"},
     "plyrix.spool": {"collections", "datetime", "errno", "os", "pathlib", "secrets", "stat"},
@@ -1011,6 +1011,7 @@ def test_lock_check_finds_a_tag_writer_when_one_is_there(name: str) -> None:
     [
         (sidecars.publish, ["track", "kind", "data", "log", "method"]),
         (sidecars.remove_owned, ["track", "kind", "expected_sha256"]),
+        (sidecars.remove_checked, ["track", "kind", "expected_sha256"]),
         (sidecars.replace_owned, ["track", "kind", "data", "expected_sha256", "log"]),
     ],
 )

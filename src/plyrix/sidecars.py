@@ -38,6 +38,15 @@ class Result(enum.Enum):
     UNSUPPORTED = enum.auto()
 
 
+class Removal(enum.Enum):
+    """What happened to a hash-checked removal."""
+
+    REMOVED = enum.auto()
+    GONE = enum.auto()
+    CHANGED = enum.auto()
+    FAILED = enum.auto()
+
+
 class Method(enum.Enum):
     """How publish puts a sidecar at its name."""
 
@@ -120,6 +129,29 @@ def remove_owned(track: Track, kind: Kind, expected_sha256: str) -> bool:
     except OSError:
         return False
     return True
+
+
+def remove_checked(track: Track, kind: Kind, expected_sha256: str) -> Removal:
+    """Remove a sidecar only when its hash matches the ledger's, re-read just before the unlink.
+
+    Says what happened: nothing was there (GONE), something else was (CHANGED: other bytes, or not
+    a regular file), the file could not be read or unlinked (FAILED), or it was removed.
+    """
+    try:
+        digest = read_sha256(track, kind)
+    except OSError:
+        return Removal.FAILED
+    if digest is None:
+        return Removal.GONE
+    if not digest or digest != expected_sha256:
+        return Removal.CHANGED
+    try:
+        os.unlink(_destination(track, kind))
+    except FileNotFoundError:
+        return Removal.GONE
+    except OSError:
+        return Removal.FAILED
+    return Removal.REMOVED
 
 
 def replace_owned(

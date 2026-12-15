@@ -305,6 +305,8 @@ ACTION_COUNTS = (
     "lrc_few_lines",
     "lrc_low_coverage",
     "owner_not_matched",
+    "removed_orphan",
+    "orphan_left_edited",
 )
 REASON_COUNTS = (
     "no_match_not_found",

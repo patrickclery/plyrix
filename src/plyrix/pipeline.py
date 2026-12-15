@@ -97,6 +97,8 @@ class Counts:
     lrc_few_lines: int = 0
     lrc_low_coverage: int = 0
     owner_not_matched: int = 0
+    removed_orphan: int = 0
+    orphan_left_edited: int = 0
     # Reasons
     no_match_not_found: int = 0
     no_match_rejected: int = 0
@@ -311,7 +313,9 @@ def run(
             bases=db.retry_bases(conn),
             full=settings.full,
         )
-        on_folder = _leave_temps if settings.dry_run else _sweep_temps
+        on_folder = removal.Cleanup(
+            conn, root, settings.dry_run, lambda count, path: _tally(job, count, path)
+        )
         end_reason = None
         # What the walk reached, and what it reported, when it covers the whole library.
         walked: _Walked | None = None if settings.dry_run or root not in kept else _Walked()
@@ -560,10 +564,6 @@ def _holds_anything(directory: bytes) -> bool:
 
 def _sweep_temps(directory: bytes) -> None:
     sidecars.sweep_temps(directory, time.time())
-
-
-def _leave_temps(_directory: bytes) -> None:
-    """Do what a dry run does with a folder's old temps: nothing."""
 
 
 def _tally(job: _Job, count: str, path: bytes) -> None:

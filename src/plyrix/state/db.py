@@ -799,6 +799,32 @@ def published_under(conn: Connection, path: bytes) -> list[tuple[bytes, Kind]]:
     return [(bytes(row[0]), Kind[row[1].upper()]) for row in rows]
 
 
+def owned_under(
+    conn: Connection, path: bytes, direct: bool = False
+) -> list[tuple[bytes, Kind, OwnedRow]]:
+    """Return each published sidecar at path or in a folder under it, with its row, in path order.
+
+    With direct, only those directly in the folder path. The byte range is published_under's.
+    """
+    folder = path.rstrip(b"/")
+    prefix = folder + b"/"
+    rows = _execute(
+        conn,
+        """
+        SELECT path, kind, sha256, size, origin, mtime_ns FROM sidecars
+        WHERE status = 'published' AND (path = ? OR (path > ? AND path < ?))
+        ORDER BY path
+        """,
+        (path, prefix, folder + b"0"),
+    ).fetchall()
+    return [
+        (bytes(row[0]), Kind[row[1].upper()], OwnedRow(row[2], row[3], row[4], row[5]))
+        for row in rows
+        if not direct
+        or (bytes(row[0]).startswith(prefix) and b"/" not in bytes(row[0])[len(prefix) :])
+    ]
+
+
 def live_dump(conn: Connection) -> DumpRow | None:
     """Return the dump recorded as the one LRCLIB serves, or None when none is."""
     row = _execute(conn, "SELECT * FROM lrclib_dumps WHERE status = 'live'", ()).fetchone()
