@@ -578,6 +578,48 @@ def test_remove_owned_with_nothing_there(tmp_path: Path) -> None:
     assert sidecars.remove_owned(track_in(tmp_path), Kind.LRC, sha256(PAYLOAD)) is False
 
 
+@pytest.mark.parametrize(
+    ("case", "expected"),
+    [
+        ("match", sidecars.Removal.REMOVED),
+        ("absent", sidecars.Removal.GONE),
+        ("changed", sidecars.Removal.CHANGED),
+        ("symlink", sidecars.Removal.CHANGED),
+        ("refused", sidecars.Removal.FAILED),
+    ],
+)
+def test_remove_checked_says_what_happened(
+    tmp_path: Path, case: str, expected: sidecars.Removal
+) -> None:
+    if case == "refused" and os.geteuid() == 0:
+        pytest.skip("root ignores folder permissions")
+    track = track_in(tmp_path)
+    lrc = tmp_path / "t.lrc"
+    target = tmp_path / "elsewhere"
+    if case in {"match", "refused"}:
+        lrc.write_bytes(PAYLOAD)
+    elif case == "changed":
+        lrc.write_bytes(NEW_PAYLOAD)
+    elif case == "symlink":
+        target.write_bytes(PAYLOAD)
+        lrc.symlink_to(target)
+    before = {path: snap(path) for path in tmp_path.iterdir() if not path.is_symlink()}
+    if case == "refused":
+        tmp_path.chmod(0o500)
+    try:
+        result = sidecars.remove_checked(track, Kind.LRC, sha256(PAYLOAD))
+    finally:
+        tmp_path.chmod(0o700)
+
+    assert result is expected
+    assert lrc.exists() is (case in {"changed", "symlink", "refused"})
+    if case in {"changed", "symlink", "refused"}:
+        assert {path: snap(path) for path in before} == before
+    if case == "symlink":
+        assert lrc.is_symlink()
+        assert target.read_bytes() == PAYLOAD
+
+
 def test_remove_owned_never_matches_something_unhashable(tmp_path: Path) -> None:
     (tmp_path / "t.lrc").symlink_to("nowhere")
     (tmp_path / "t.txt").mkdir()

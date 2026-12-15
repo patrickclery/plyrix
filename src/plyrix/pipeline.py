@@ -516,7 +516,9 @@ def recover(conn: db.Connection, root: bytes, remove: bool = True) -> None:
     rows = db.intent_rows(conn)
     folders = {os.path.dirname(os.path.normpath(path)) for path in temps}
     folders |= {os.path.dirname(os.path.normpath(row.path)) for row in rows}
-    can_tell = {folder for folder in folders if _inside(folder, root) and _holds_anything(folder)}
+    can_tell = {
+        folder for folder in folders if _inside(folder, root) and walker.holds_anything(folder)
+    }
     for temp in temps:
         directory, name = os.path.split(os.path.normpath(temp))
         if directory in can_tell and (not remove or sidecars.remove_temp(directory, name)):
@@ -551,15 +553,6 @@ def recover(conn: db.Connection, root: bytes, remove: bool = True) -> None:
 
 def _inside(directory: bytes, root: bytes) -> bool:
     return directory == root or directory.startswith(root.rstrip(b"/") + b"/")
-
-
-def _holds_anything(directory: bytes) -> bool:
-    """Say whether a folder can be listed now and has at least one entry."""
-    try:
-        with os.scandir(directory) as listing:
-            return next(listing, None) is not None
-    except OSError:
-        return False
 
 
 def _sweep_temps(directory: bytes) -> None:

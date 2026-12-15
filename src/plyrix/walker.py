@@ -96,6 +96,19 @@ def walk(
         pending.extend(reversed(subdirs))
 
 
+def holds_anything(directory: bytes) -> bool:
+    """Say whether a folder can be listed now and has at least one entry.
+
+    A missing or empty music_root is how an unmounted library looks, so the drain, crash recovery
+    and cleanup all trust a folder only once this says so.
+    """
+    try:
+        with os.scandir(directory) as listing:
+            return next(listing, None) is not None
+    except OSError:
+        return False
+
+
 def _problem(error: OSError) -> Problem:
     """Name why a file couldn't be looked at. One gone since the listing leaves nothing to do."""
     if error.errno in (errno.ENOENT, errno.ENOTDIR):

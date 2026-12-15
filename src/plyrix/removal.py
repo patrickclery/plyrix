@@ -9,7 +9,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
-from plyrix import sidecars
+from plyrix import sidecars, walker
 from plyrix.domain import AUDIO_SUFFIXES, REPLACEABLE_ORIGINS, Kind, SidecarState, Track
 from plyrix.state import db
 
@@ -60,10 +60,13 @@ def reap_orphans(conn: db.Connection, root: bytes, directory: bytes, dry_run: bo
 
     Rows drive the work, so a file plyrix has no row for is never seen. Presence is judged from a
     raw listing of the folder, as an audio file the walk skips still has its sidecar.
+
+    Nothing is read or removed unless music_root passes the check the drain uses, so a library
+    unmounted before or during a run loses nothing. A folder that can't be listed or holds no audio
+    is left alone, as an unmount or a half-finished move looks the same. In a dry run the files are
+    only hashed, and no row changes.
     """
     reaped = Reaped()
-    if dry_run:
-        return reaped
     written = [
         found
         for found in db.owned_under(conn, directory, direct=True)
@@ -72,9 +75,16 @@ def reap_orphans(conn: db.Connection, root: bytes, directory: bytes, dry_run: bo
     if not written:
         return reaped
     stems = _audio_stems(directory)
+    orphans = []
     for path, kind, owned in written:
         track = sidecar_track(directory, os.path.basename(path), kind)
-        if track is None or track.stem in stems:
+        if track is not None and track.stem not in stems:
+            orphans.append((path, kind, owned, track))
+    if not stems or not orphans or not walker.holds_anything(root):
+        return reaped
+    for path, kind, owned, track in orphans:
+        if dry_run:
+            _would_remove(reaped, path, track, kind, owned.sha256)
             continue
         match sidecars.remove_checked(track, kind, owned.sha256):
             case sidecars.Removal.REMOVED:
@@ -88,6 +98,19 @@ def reap_orphans(conn: db.Connection, root: bytes, directory: bytes, dry_run: bo
             case sidecars.Removal.FAILED:
                 reaped.failed.append(path)
     return reaped
+
+
+def _would_remove(reaped: Reaped, path: bytes, track: Track, kind: Kind, expected: str) -> None:
+    """Say what a removal would do, hashing the file and changing nothing."""
+    try:
+        digest = sidecars.read_sha256(track, kind)
+    except OSError:
+        reaped.failed.append(path)
+        return
+    if digest == expected:
+        reaped.removed.append(path)
+    elif digest is not None:
+        reaped.left_edited.append(path)
 
 
 def _audio_stems(directory: bytes) -> set[bytes]:
