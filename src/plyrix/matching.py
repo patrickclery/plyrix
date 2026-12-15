@@ -9,7 +9,7 @@ from dataclasses import dataclass
 
 from plyrix import lrc
 from plyrix._lay_folds import FOLDS, TABLE_SIZE
-from plyrix.domain import MissReason, record_id
+from plyrix.domain import MissReason, Outcome, record_id
 
 DURATION_TOLERANCE = 2.0
 
@@ -110,6 +110,8 @@ class Verdict:
     instrumental: Candidate | None
     miss: MissReason
     miss_id: int | None
+    # The ids of accepted rows whose title differs from the track's in its qualifiers.
+    title_fallbacks: frozenset[int] = frozenset()
 
 
 def prepare(text: str) -> str:
@@ -311,7 +313,31 @@ def judge(
         instrumental=instrumental,
         miss=miss,
         miss_id=miss_id,
+        title_fallbacks=frozenset(
+            found.candidate.id
+            for found in accepted
+            if found.candidate.id is not None and title_fallback(found.candidate, title)
+        ),
     )
+
+
+def title_fallback(candidate: Candidate, title: str) -> bool:
+    """Say whether an accepted row's title differs from the track's in its qualifiers (D-28)."""
+    return prepare(title) != prepare(candidate.title or "")
+
+
+def recorded_fallback(
+    fallbacks: frozenset[int] | None, outcome: Outcome, lrclib_id: int | None
+) -> bool | None:
+    """Say what a track's result records as its title fallback: None keeps the stored value (D-28).
+
+    A no_match records False whatever its id, as that id may be an accepted row whose timing failed.
+    """
+    if fallbacks is None:
+        return None
+    if outcome is Outcome.NO_MATCH or lrclib_id is None:
+        return False
+    return lrclib_id in fallbacks
 
 
 def _split_title(title: str) -> tuple[str, frozenset[str]]:

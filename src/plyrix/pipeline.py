@@ -99,6 +99,7 @@ class Counts:
     owner_not_matched: int = 0
     removed_orphan: int = 0
     orphan_left_edited: int = 0
+    matched_fallback: int = 0
     # Reasons
     no_match_not_found: int = 0
     no_match_rejected: int = 0
@@ -215,6 +216,8 @@ class _Audio:
     release_year: int | None = None
     artist_key: int | None = None
     title_key: int | None = None
+    # From the verdict, for the title fallback record. None keeps the stored.
+    title_fallbacks: frozenset[int] | None = None
 
 
 def _with_tags(audio: _Audio, found: TrackTags) -> _Audio:
@@ -737,6 +740,7 @@ def _look_up(job: _Job, track: Track, found: TrackTags, audio: _Audio, txt: Side
     if answered is None:
         return "unavailable"
     verdict, rejected = answered
+    audio = replace(audio, title_fallbacks=verdict.title_fallbacks)
     found_kind = _found_in(verdict)
     proof = None
     if found_kind is Found.PLAIN and job.plain == "write":
@@ -891,6 +895,8 @@ def _remember(
     lrclib_id: int | None = None,
 ) -> None:
     """Buffer a track's result. A failed lookup never gets here, as an error is never a miss."""
+    fallback = matching.recorded_fallback(audio.title_fallbacks, outcome, lrclib_id)
+    job.counts.matched_fallback += fallback is True
     _buffer(
         job,
         db.TrackRow(
@@ -907,6 +913,7 @@ def _remember(
             audio.release_year,
             audio.artist_key,
             audio.title_key,
+            fallback,
         ),
     )
 
@@ -1050,6 +1057,7 @@ def _replace_stale(
     answered = _lookup(job, artist, title, found.album, duration, audio.path)
     if answered is None:
         return "unavailable"
+    audio = replace(audio, title_fallbacks=answered[0].title_fallbacks)
     chosen = answered[0].synced
     if chosen is None or chosen.synced is None:
         return _keep_stale(job, audio)

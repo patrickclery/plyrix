@@ -153,8 +153,8 @@ ALTER TABLE tracks ADD COLUMN unseen_dump TEXT;
 """,
     # Everything Phase 5 adds, so a ledger moves once. rejections is the LRCLIB ids a user threw out
     # for a track, kept by audio path; refresh_removed is the sidecar paths a reject or remove took
-    # away, so Plex still hears about their album; tracks.title_fallback is filled by the lookup
-    # that tries a title with its suffix cut off, and NULL on every old row means "not recorded".
+    # away, so Plex still hears about their album; tracks.title_fallback is filled by a match whose
+    # title differs from the track's in its qualifiers, and NULL on an old row means "not recorded".
     # These hold paths, ids and times only, never lyric or tag text.
     """
 CREATE TABLE rejections(
@@ -203,6 +203,8 @@ class TrackRow(NamedTuple):
     release_year: int | None = None
     artist_key: int | None = None
     title_key: int | None = None
+    # Whether the match came through a title that differs in its qualifiers. None keeps the stored.
+    title_fallback: bool | None = None
 
 
 class TrackDetail(NamedTuple):
@@ -214,6 +216,7 @@ class TrackDetail(NamedTuple):
     lrclib_id: int | None
     checked_at: str
     matcher_version: int
+    title_fallback: bool | None
 
 
 class IntentRow(NamedTuple):
@@ -702,7 +705,7 @@ def track_detail(conn: Connection, path: bytes) -> TrackDetail | None:
     row = _execute(
         conn,
         """
-        SELECT outcome, reason, dump_id, lrclib_id, checked_at, matcher_version
+        SELECT outcome, reason, dump_id, lrclib_id, checked_at, matcher_version, title_fallback
         FROM tracks WHERE path = ?
         """,
         (path,),
@@ -710,7 +713,8 @@ def track_detail(conn: Connection, path: bytes) -> TrackDetail | None:
     if row is None:
         return None
     reason = _REASONS[row[1]] if row[1] else None
-    return TrackDetail(Outcome(row[0]), reason, row[2], row[3], row[4], row[5])
+    fallback = None if row[6] is None else bool(row[6])
+    return TrackDetail(Outcome(row[0]), reason, row[2], row[3], row[4], row[5], fallback)
 
 
 def _epoch(stamp: str | None) -> float | None:
@@ -751,6 +755,7 @@ def write_tracks(
             row.release_year,
             row.artist_key,
             row.title_key,
+            None if row.title_fallback is None else int(row.title_fallback),
         )
         for row in rows
     ]
@@ -765,9 +770,10 @@ def write_tracks(
             """
             INSERT INTO tracks(path, size, mtime_ns, tags_sha256, outcome, reason, dump_id,
                                matcher_version, lrclib_id, run_id, checked_at, first_seen_at,
-                               release_year, artist_key, title_key)
-            VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                               release_year, artist_key, title_key, title_fallback)
+            VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(path) DO UPDATE SET
+              title_fallback = COALESCE(excluded.title_fallback, tracks.title_fallback),
               release_year = COALESCE(excluded.release_year, tracks.release_year),
               artist_key = COALESCE(excluded.artist_key, tracks.artist_key),
               title_key = COALESCE(excluded.title_key, tracks.title_key),

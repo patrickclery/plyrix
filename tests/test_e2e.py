@@ -307,6 +307,7 @@ ACTION_COUNTS = (
     "owner_not_matched",
     "removed_orphan",
     "orphan_left_edited",
+    "matched_fallback",
 )
 REASON_COUNTS = (
     "no_match_not_found",
