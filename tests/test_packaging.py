@@ -1106,6 +1106,9 @@ def test_compose_runs_the_setup_once_before_lrclib() -> None:
     assert env["LRCLIB_DATA"] == "/data"
     assert env["LRCLIB_DUMP_LISTING"] == "${LRCLIB_DUMP_LISTING:-}"
     assert env["LRCLIB_DUMP_BASE"] == "${LRCLIB_DUMP_BASE:-}"
+    # quick_check reads every page of a database hundreds of gigabytes large, so a one-file
+    # install must be able to turn it off from .env.
+    assert env["LRCLIB_QUICK_CHECK"] == "${LRCLIB_QUICK_CHECK:-1}"
     binds = {v["target"]: v for v in setup["volumes"]}
     assert set(binds) == {"/data", "/state"}, "the setup must never see the music library"
     assert binds["/data"]["source"].startswith("${LRCLIB_DATA:?")

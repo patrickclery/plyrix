@@ -204,7 +204,14 @@ else
   # or a failure stops here, and the exit trap removes the staged file.
   if [ "$container" -eq 1 ]; then
     verify_args=("$db.staged" --name "$name")
-    [ "$quick_check" -eq 1 ] || verify_args+=(--no-quick-check)
+    # The verify prints nothing until it ends, so say what it is doing first.
+    checking="lrclib-setup: checking $name with plyrix lrclib-verify"
+    if [ "$quick_check" -eq 1 ]; then
+      echo "$checking, which reads the whole database first"
+    else
+      verify_args+=(--no-quick-check)
+      echo "$checking, without quick_check, as LRCLIB_QUICK_CHECK is 0"
+    fi
     rc=0
     verified=$("${plyrix_cmd[@]}" lrclib-verify "${verify_args[@]}") || rc=$?
     if [ "$rc" -eq 1 ] && [ "$verified" = refused ]; then

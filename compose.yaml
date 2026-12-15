@@ -38,6 +38,9 @@
 #   LRCLIB_DUMP_LISTING, LRCLIB_DUMP_BASE
 #                    where the setup finds and fetches the dump (default unset: LRCLIB's own dump
 #                    host); set them only to use a mirror of it
+#   LRCLIB_QUICK_CHECK
+#                    1 has the setup run SQLite's quick_check on the dump before loading it, which
+#                    reads all of it, 0 skips that one check (default 1)
 name: plyrix
 
 # The one line that names the plyrix image.
@@ -83,6 +86,7 @@ services:
       LRCLIB_CONTAINER: "1"
       LRCLIB_DUMP_LISTING: "${LRCLIB_DUMP_LISTING:-}"
       LRCLIB_DUMP_BASE: "${LRCLIB_DUMP_BASE:-}"
+      LRCLIB_QUICK_CHECK: "${LRCLIB_QUICK_CHECK:-1}"
       PLYRIX_LRCLIB_URL: http://lrclib:3300/api
       PLYRIX_MUSIC_ROOT: "${MUSIC_ROOT:?set MUSIC_ROOT to the library's real absolute path}"
     volumes:

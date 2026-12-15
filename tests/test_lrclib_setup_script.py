@@ -1659,6 +1659,54 @@ def test_container_mode_runs_no_docker_and_never_asks_lrclib(
     assert str(setup.data) not in lines[-1]
 
 
+@pytest.mark.parametrize(
+    ("quick_check", "said"),
+    [
+        ("1", "which reads the whole database first"),
+        ("0", "without quick_check, as LRCLIB_QUICK_CHECK is 0"),
+    ],
+)
+def test_container_mode_says_so_before_the_verify_and_honours_quick_check(
+    setup: Setup,
+    quick_check: str,
+    said: str,
+    dump_server: DumpServer,  # noqa: F811
+) -> None:
+    # The verify can run for a long time with no output, after the download's own wait.
+    first_install(setup)
+    offer_newest(setup, dump_server)
+    log = setup.tmp / "verify-said"
+    plyrix = setup.fake(
+        "plyrix-said",
+        f'if [ "$1" = lrclib-verify ]; then cat "{setup.tmp}/out" >"{log}" 2>/dev/null; fi\n'
+        f'exec "{newest_plyrix(setup)}" "$@"',
+    )
+
+    with (setup.tmp / "out").open("w", encoding="utf-8") as out:
+        proc = subprocess.run(
+            [str(SCRIPT)],
+            env={
+                **container_env(setup),
+                **newest_env(setup, dump_server),
+                "PLYRIX": str(plyrix),
+                "LRCLIB_QUICK_CHECK": quick_check,
+            },
+            stdout=out,
+            stderr=subprocess.PIPE,
+            text=True,
+            check=False,
+            timeout=120,
+        )
+
+    assert proc.returncode == 0, proc.stderr
+    line = f"lrclib-setup: checking {NAME} with plyrix lrclib-verify, {said}"
+    # The line was out before lrclib-verify started.
+    assert line in log.read_text(encoding="utf-8").splitlines()
+    verify = [e for e in setup.events() if e.startswith("verify ")]
+    assert len(verify) == 1
+    assert ("--no-quick-check" in verify[0]) == (quick_check == "0")
+
+
 def test_container_mode_with_a_database_in_place_skips_before_any_request(
     setup: Setup,
     dump_server: DumpServer,  # noqa: F811
