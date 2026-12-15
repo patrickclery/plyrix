@@ -14,6 +14,7 @@ from pathlib import Path
 
 from conftest import (
     CANARY,
+    RECORD,
     RunCli,
     StubLrclib,
     StubPlex,
@@ -396,6 +397,29 @@ def test_reject_after_a_no_match_exits_1_and_changes_nothing(
     assert non_notice_lines(proc.stderr) == [b"plyrix: this track has no LRCLIB match to reject"]
     assert proc.stdout == b""
     assert dump(tmp_path) == held
+
+
+def test_reject_after_a_plain_relookup_rejects_only_the_row_the_txt_came_from(
+    tmp_path: Path, stub_lrclib: StubLrclib, run_cli: RunCli
+) -> None:
+    lib = tmp_path / "lib"
+    track = copy_track(lib)
+    stub_lrclib.body = {**RECORD, "id": 7, "syncedLyrics": None, "plainLyrics": "alpha text"}
+    assert run_lib(run_cli, stub_lrclib, lib).returncode == 0
+    with sqlite3.connect(state_db_path(tmp_path)) as conn:
+        conn.execute("UPDATE tracks SET matcher_version = 0")
+    stub_lrclib.body = {**RECORD, "id": 9, "syncedLyrics": None, "plainLyrics": "beta text"}
+    assert run_lib(run_cli, stub_lrclib, lib).returncode == 0
+    # plyrix's own .txt is kept, so the track row names a row the file never held.
+    assert (lib / "Album" / "t.txt").read_text() == "alpha text\n"
+    assert ledger(tmp_path, "SELECT outcome, lrclib_id FROM tracks") == [("plain", 9)]
+    assert ledger(tmp_path, "SELECT lrclib_id FROM sidecars") == [(7,)]
+
+    proc = run_cli(["reject", track], env=explain_env(lib, stub_lrclib))
+
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.decode().splitlines() == ["rejected 7", "removed Album/t.txt"]
+    assert ledger(tmp_path, "SELECT lrclib_id FROM rejections") == [(7,)]
 
 
 def test_reject_a_failed_unlink_exits_3_and_keeps_the_row(

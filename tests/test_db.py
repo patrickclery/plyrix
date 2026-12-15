@@ -28,7 +28,16 @@ from conftest import (
 )
 from plyrix import pipeline
 from plyrix.config import Settings
-from plyrix.domain import Kind, MissReason, Outcome, PlainReason, Reason, SyncedReason, TrackResult
+from plyrix.domain import (
+    ORIGIN_WRITTEN,
+    Kind,
+    MissReason,
+    Outcome,
+    PlainReason,
+    Reason,
+    SyncedReason,
+    TrackResult,
+)
 from plyrix.state import db
 
 HOLDER = """
@@ -823,9 +832,9 @@ def test_a_stale_reason_reads_back_as_itself(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("outcome", "reason", "given"),
     [
-        (Outcome.SYNCED, None, True),
-        (Outcome.SYNCED, SyncedReason.LRC_STALE, True),
-        (Outcome.PLAIN, None, True),
+        (Outcome.SYNCED, None, False),
+        (Outcome.SYNCED, SyncedReason.LRC_STALE, False),
+        (Outcome.PLAIN, None, False),
         (Outcome.INSTRUMENTAL, None, True),
         (Outcome.PLAIN, PlainReason.BLOCKED_FOREIGN, False),
         (Outcome.PLAIN_SKIPPED, None, False),
@@ -836,6 +845,7 @@ def test_a_stale_reason_reads_back_as_itself(tmp_path: Path) -> None:
 def test_sidecar_ids_names_only_an_id_the_track_was_given(
     tmp_path: Path, outcome: Outcome, reason: Reason | None, given: bool
 ) -> None:
+    """A bare track row names a given row only for instrumental, the one outcome with no file."""
     conn = db.connect(tmp_path / "state.db")
     run_id = db.begin_run(conn, "0")
     row = db.TrackRow(b"/m/t.flac", 1, 2, None, outcome, reason, "dump-a", 1, 7, run_id)
@@ -843,6 +853,17 @@ def test_sidecar_ids_names_only_an_id_the_track_was_given(
     db.write_tracks(conn, [row], [])
 
     assert db.sidecar_ids(conn, b"/m/t.flac") == (frozenset({7}) if given else frozenset())
+
+
+def test_sidecar_ids_takes_a_plain_id_from_the_file_not_the_track_row(tmp_path: Path) -> None:
+    """A re-lookup that kept plyrix's .txt names the new row; the file still holds the old one."""
+    conn = db.connect(tmp_path / "state.db")
+    run_id = db.begin_run(conn, "0")
+    row = db.TrackRow(b"/m/t.flac", 1, 2, None, Outcome.PLAIN, None, "dump-a", 1, 9, run_id)
+    db.write_tracks(conn, [row], [])
+    db.adopt(conn, b"/m/t.txt", Kind.TXT, "a" * 64, 1, 2, ORIGIN_WRITTEN, 7, "dump-a", run_id)
+
+    assert db.sidecar_ids(conn, b"/m/t.flac") == frozenset({7})
 
 
 SNAPSHOT_CHILD = """

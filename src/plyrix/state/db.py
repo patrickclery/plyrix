@@ -627,13 +627,14 @@ def rejected_ids(conn: Connection, path: bytes) -> frozenset[int]:
 
 
 def sidecar_ids(conn: Connection, audio_path: bytes) -> frozenset[int]:
-    """Return every LRCLIB id the track was given: its own row's and its sidecars' rows'.
+    """Return every LRCLIB id the track was given: its sidecars' rows', and an instrumental's.
 
-    A track row counts only when its outcome gave the track that row's lyrics, or marked it
-    instrumental. A no_match row stores the id of the closest miss, and plain_skipped or a plain
-    result blocked by a foreign .txt stores one the track never received, so rejecting any of
-    those would exclude a row the user never saw. A sidecar's id stands in for a track row that
-    has none.
+    Every lyric file a track received has a published sidecar row naming the row it came from,
+    written or proved, so a sidecar row is the only witness for synced and plain text. A track row
+    can name a row the user never saw: a no_match row stores its closest miss, plain_skipped and a
+    .txt blocked by a foreign file store one never written, and a plain re-lookup that keeps
+    plyrix's own .txt stores the new row while the file still holds the old one. Instrumental is
+    the one outcome with no file, so only its track row can say what was given.
     """
     stem = os.path.splitext(audio_path)[0]
     sidecar_paths = [stem + kind.value for kind in (Kind.LRC, Kind.TXT)]
@@ -641,8 +642,7 @@ def sidecar_ids(conn: Connection, audio_path: bytes) -> frozenset[int]:
         conn,
         """
         SELECT lrclib_id FROM tracks
-        WHERE path = ?1 AND lrclib_id IS NOT NULL
-          AND outcome IN ('synced', 'plain', 'instrumental') AND reason != 'blocked_foreign'
+        WHERE path = ?1 AND lrclib_id IS NOT NULL AND outcome = 'instrumental'
         UNION
         SELECT lrclib_id FROM sidecars
         WHERE path IN (?2, ?3) AND status = 'published' AND lrclib_id IS NOT NULL
