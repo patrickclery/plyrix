@@ -821,6 +821,7 @@ Run `plyrix explain` on the track, with the track's path. Its `skipped`, `verdic
 
 - `not looked up: untagged`: the file has no artist or title tag. plyrix reads tags and never writes them, so tag the file in your tagger and run again.
 - `skipped excluded`, `skipped symlink`, `skipped settling` or `skipped stem_collision`: a run passes the track over. `settling` means it changed within `watch_settle` seconds, so run again later. A stem collision is two audio files with one name before the suffix, so rename one.
+- `skipped unreadable`: the name is a FIFO, a device or another file that is not a regular file, named like audio. A run counts it as `unreadable`.
 - `verdict no_match` with `not_found`: your LRCLIB holds no row for the song, or the dump is older than the song. [Keeping LRCLIB current](#keeping-lrclib-current) says how to load a newer dump.
 - `verdict no_match` with a `doubtful` reason: LRCLIB answered, but the `candidate` lines show a field that did not agree with the tags: the artist, the title, the duration or a version word such as live or acoustic. Fix the tag, or leave it if the row is a different recording.
 - LRCLIB stopped answering or is still building its search index: `plyrix explain` stops with exit code 75, and `plyrix doctor` says which. [Doctor](#doctor) lists what it checks.

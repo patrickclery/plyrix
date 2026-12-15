@@ -152,6 +152,17 @@ def test_troubleshooting_covers_every_symptom() -> None:
         assert IN_README_LINK.search(body), heading
 
 
+def test_troubleshooting_names_every_skip_explain_prints() -> None:
+    printed = set(re.findall(r'"skipped (\w+):', (ROOT / "src/plyrix/explain.py").read_text()))
+    no_lyrics = next(
+        body for heading, body in entries(TROUBLESHOOTING).items() if "No lyrics" in heading
+    )
+
+    assert "unreadable" in printed
+    for skip in printed:
+        assert f"`skipped {skip}`" in no_lyrics, skip
+
+
 def test_known_limitations_link_and_copy_no_figure() -> None:
     text = section(LIMITATIONS)
 
