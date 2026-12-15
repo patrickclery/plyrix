@@ -741,7 +741,7 @@ It prints one line per fact, in this order, each starting with a word:
 - `ledger`: the row the state database holds for the track, or `ledger none`.
 - `sidecar`: for each of the `.lrc` and `.txt` names, whether the file is absent, plyrix's, edited since plyrix wrote it, not plyrix's, or not a file, and with the origin the state database holds.
 
-A track a run would skip (excluded, a symlink, still settling, or sharing its name with another audio file) is explained with a `skipped` line and no lookup, and an untagged one with `not looked up: untagged`. The tags are printed on explain's own output only, with anything outside printable ASCII escaped, and are written nowhere else, so keep that in mind before pasting its output into an issue.
+A track a run would skip (excluded, a symlink, not a regular file, still settling, or sharing its name with another audio file) is explained with a `skipped` line and no lookup, and an untagged one with `not looked up: untagged`. The tags are printed on explain's own output only, with anything outside printable ASCII escaped, and are written nowhere else, so keep that in mind before pasting its output into an issue.
 
 explain does not wait for a run or drain that holds the state database. It reads the ledger as last committed, so a track a run is working on shows what the last commit holds. It exits 75 only when LRCLIB is not ready or the state database changed on two reads in a row while explain read it; it still prints the tags, ledger and sidecar lines first when it can.
 

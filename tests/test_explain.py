@@ -5,6 +5,7 @@ is process-wide and can't be undone in the pytest process.
 """
 
 import json
+import os
 import shutil
 import sqlite3
 import subprocess
@@ -293,12 +294,18 @@ def make_skipped(lib: Path, problem: str) -> tuple[Path, dict[str, str]]:
         track.symlink_to("t.flac")
     elif problem == "stem_collision":
         shutil.copyfile(FIXTURES / "t.mp3", track.with_suffix(".mp3"))
+    elif problem == "unreadable":
+        # A run reports a FIFO named like audio as unreadable, and opening it would block.
+        track = track.parent / "fifo.flac"
+        os.mkfifo(track)
     else:
         env["PLYRIX_WATCH_SETTLE"] = "3600"
     return track, env
 
 
-@pytest.mark.parametrize("problem", ["excluded", "symlink", "stem_collision", "settling"])
+@pytest.mark.parametrize(
+    "problem", ["excluded", "symlink", "stem_collision", "settling", "unreadable"]
+)
 def test_explain_says_why_a_run_skips_a_track(
     tmp_path: Path, stub_lrclib: StubLrclib, run_cli: RunCli, problem: str
 ) -> None:

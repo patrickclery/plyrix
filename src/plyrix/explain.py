@@ -5,6 +5,7 @@ through `domain.show`, so a control character in either reaches the terminal esc
 """
 
 import os
+import stat
 import time
 from dataclasses import dataclass
 
@@ -114,10 +115,13 @@ def _skipped(settings: Settings, path: bytes) -> list[str]:
     if os.path.islink(path):
         return ["skipped symlink: a run never follows a symlinked track"]
     try:
-        changed = os.lstat(path).st_mtime_ns
+        status = os.lstat(path)
     except OSError:
         return []
-    if is_settling(changed, time.time_ns(), settings.watch_settle):
+    # A FIFO or device named like audio would block the tag read, and a run never opens one.
+    if not stat.S_ISREG(status.st_mode):
+        return ["skipped unreadable: not a regular file"]
+    if is_settling(status.st_mtime_ns, time.time_ns(), settings.watch_settle):
         return ["skipped settling: changed within watch_settle (PLYRIX_WATCH_SETTLE)"]
     if _shares_a_stem(root, settings, path):
         return ["skipped stem_collision: another audio file has the same name before its suffix"]
