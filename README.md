@@ -718,6 +718,97 @@ Tested end to end on Lidarr 3.1.0.4875 on 2026-11-15, in a throwaway Lidarr with
 
 Not tested, from Lidarr's source: Lidarr's own Import Extra Files setting handles only lyric files that arrive with a download, so it doesn't pick up plyrix's later sidecars. A `.lrc` that does arrive with a download is one plyrix didn't write, so plyrix leaves it in place, as for any sidecar that isn't its own. An upgrade whose new file has a different name leaves the old name's sidecar behind, and plyrix's next run or drain removes it if plyrix wrote it and it is unchanged.
 
+## Explain, reject and remove
+
+Three commands for looking at one track, undoing a wrong match, and taking plyrix's lyric files out of a folder. None of them touches an audio file, and none removes a lyric file plyrix did not write.
+
+### Explain
+
+`plyrix explain PATH` shows why one track did or did not get lyrics. PATH is a track in the music root, or its `.lrc` or `.txt`. It changes nothing: it writes no file and nothing in the state database. It asks your LRCLIB exactly what a run asks, through the same lookup plan, so what it shows is what the next run would find.
+
+```sh
+uv run plyrix explain "/srv/music/Example Artist/Example Album/01 Example Song.flac"
+```
+
+It prints one line per fact, in this order, each starting with a word:
+
+- `tag`: the artist, album artist, title, album and duration read from the file.
+- `search`: the artist and title plyrix asks LRCLIB for, after the clean-up a run applies.
+- `step`: one line per request sent to LRCLIB, numbered, with LRCLIB's answer and how many rows came back.
+- `candidate`: one line per row LRCLIB returned, with its id, artist, title, album and duration, how many lines its synced and plain lyrics hold, whether it is instrumental, and `accepted` or the reason it was passed over. It never prints lyric text.
+- `rejected`: the LRCLIB ids you rejected for this track, or `none`.
+- `verdict`: what a run would take, which is `synced`, `plain`, `instrumental` or `no_match` with its reason. A match ends `fallback yes` when the row's title differs from the track's only in its qualifiers, such as a remaster, and `fallback no` otherwise.
+- `ledger`: the row the state database holds for the track, or `ledger none`.
+- `sidecar`: for each of the `.lrc` and `.txt` names, whether the file is absent, plyrix's, edited since plyrix wrote it, not plyrix's, or not a file, and with the origin the state database holds.
+
+A track a run would skip (excluded, a symlink, still settling, or sharing its name with another audio file) is explained with a `skipped` line and no lookup, and an untagged one with `not looked up: untagged`. The tags are printed on explain's own output only, with anything outside printable ASCII escaped, and are written nowhere else, so keep that in mind before pasting its output into an issue.
+
+explain does not wait for a run or drain that holds the state database. It reads the ledger as last committed, so a track a run is working on shows what the last commit holds. It exits 75 only when LRCLIB is not ready or the state database changed on two reads in a row while explain read it; it still prints the tags, ledger and sidecar lines first when it can.
+
+### Explain exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | The account was printed, whatever it says: a match, no match, an untagged or skipped track. |
+| 1 | PATH names no track a run would look at. |
+| 2 | PATH is outside `music_root`, or a setting or the state database is wrong. |
+| 70 | The write tripwire stopped the command. |
+| 75 | LRCLIB is not ready, or the state database changed on two reads in a row while explain read it. |
+
+### Reject
+
+`plyrix reject PATH` undoes a wrong match. PATH is a track in the music root, or its `.lrc` or `.txt`. It records the LRCLIB ids the track's lyric files came from as rejected, removes the `.lrc` and `.txt` plyrix wrote from them, and forgets the track's row. The next run or drain looks the track up again, and never takes a row you rejected for it. If LRCLIB holds another row for the track, that one is used; if not, the track counts under `no_match_user_rejected`.
+
+```sh
+uv run plyrix reject --dry-run "/srv/music/Example Artist/Example Album/01 Example Song.flac"
+uv run plyrix reject "/srv/music/Example Artist/Example Album/01 Example Song.flac"
+```
+
+It asks for no confirmation, so run it with `--dry-run` first, which hashes and prints what it would do and changes nothing. It prints a `rejected` line per LRCLIB id, then one line per file, relative to the music root:
+
+- `removed`: a file plyrix wrote that still hashes as plyrix wrote it, now gone.
+- `left_edited`: a file that changed since plyrix wrote it. It stays, and plyrix no longer tracks it.
+- `left_not_written`: a file plyrix did not write, or only adopted, such as one you put there. It stays.
+- `failed`: a file that could not be removed. The rejection is already recorded, and running the command again tries it again.
+
+A dry run ends `dry run: nothing changed`. With the state database in use by another plyrix run, reject stops with exit code 75, and Plex hears of the removed files at the next `plyrix plex-refresh`.
+
+A rejection is keyed by the audio file's path, so renaming the track loses it: the renamed file is a new track to plyrix, and a run may take the rejected row again. Reject it again under its new name.
+
+### Reject exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | The rejection was recorded and every file it named was removed or left as listed. |
+| 1 | PATH names no track, or the track has no LRCLIB match to reject. |
+| 2 | PATH is outside `music_root`, or a setting or the state database is wrong. |
+| 3 | A file could not be removed. The rejection is recorded and the track is kept in the state database, so running reject again picks it up. |
+| 70 | The write tripwire stopped the command. |
+| 75 | Another plyrix run is using the state database. |
+
+### Remove
+
+`plyrix remove PATH` takes plyrix's lyric files out from under PATH: a folder, a track, or one `.lrc` or `.txt`, inside the music root. It removes a file only when plyrix wrote it and it still hashes as plyrix wrote it. It prints one `name=value` line for each of `removed`, `left_edited` and `left_not_written`, and for `failed` when a file could not be removed, then a line for each file left, relative to the music root. `removed` counts files taken out, `left_edited` files changed since plyrix wrote them, `left_not_written` files plyrix did not write, or only adopted, and `failed` files that could not be removed.
+
+```sh
+uv run plyrix remove --dry-run "/srv/music/Example Artist/Example Album"
+uv run plyrix remove "/srv/music/Example Artist/Example Album"
+```
+
+`--dry-run` hashes only and ends `dry run: nothing changed`. The albums it took files from are queued for the next `plyrix plex-refresh`, so Plex hears of them.
+
+remove keeps what each track's last lookup found, so it does not stop the next run writing the files again. To keep plyrix away from a folder, put it in `excludes` (see [Settings](#settings)) as well. If the state database has never been made, there is nothing to remove, and remove prints zero counts and makes none.
+
+### Remove exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | Every file plyrix wrote under PATH was removed, or nothing was there to remove. Files left as listed do not change this. |
+| 2 | PATH is outside `music_root`, or a setting or the state database is wrong. |
+| 3 | A file could not be removed. The next try picks it up. |
+| 70 | The write tripwire stopped the command. |
+| 75 | Another plyrix run is using the state database. |
+
 ## Related projects
 
 - [LRCLIB](https://github.com/tranxuanthang/lrclib) is the lyrics server and database plyrix reads, and the source of the dump.
