@@ -227,18 +227,11 @@ if [ "$container" -eq 1 ]; then
 else
   echo "lrclib-setup: LRCLIB is ready with $name"
 fi
-# In a container the setup runs as LRCLIB_USER and plyrix's services as CONTAINER_USER. A record
-# made by a uid other than the state folder's owner would leave a state database those services
-# can't write, so it is left to the plyrix service, which runs as the owner.
-state_owned=1
-if [ "$container" -eq 1 ] && [ -d "${XDG_STATE_HOME:-}" ]; then
-  state_folder=$XDG_STATE_HOME
-  [ ! -d "$state_folder/plyrix" ] || state_folder=$state_folder/plyrix
-  [ "$(stat -c %u "$state_folder")" = "$(id -u)" ] || state_owned=0
-fi
-# plyrix may not be configured yet on a first install, so this only has to work when it is.
-if [ "$state_owned" -eq 0 ]; then
-  recorded="lrclib-setup: STATE_DIR belongs to another uid than LRCLIB_USER, so $name wasn't recorded; keep LRCLIB_USER and CONTAINER_USER the same uid, or run: docker compose run --rm plyrix lrclib-record $name --status live"
+# In a container a record is made only as the state folder's owner (dump_may_record, set by
+# dump_init). plyrix may not be configured yet on a first install, so this only has to work when
+# it is.
+if [ "$dump_may_record" -eq 0 ]; then
+  recorded=$(dump_record_elsewhere "$name" live)
 elif plyrix_wait "${plyrix_cmd[@]}" lrclib-record "$name" --status live >/dev/null 2>&1; then
   recorded="lrclib-setup: plyrix recorded $name as LRCLIB's live dump, so dump_id needs no setting"
 else

@@ -21,6 +21,8 @@
 #   dump_recover           finish or undo a swap a crash left part way, before anything else
 #   dump_drop_kept         remove a previous set kept by LRCLIB_KEEP_PREVIOUS_DAYS
 #   plyrix_wait CMD...     run a plyrix command again while it exits 75, up to LRCLIB_STATE_WAIT
+#   dump_record_elsewhere NAME STATUS  print the line a run that may not record NAME gives instead;
+#                          every lrclib-record waits on dump_may_record, which dump_init sets
 #
 # The settings it reads are listed in lrclib-setup.sh's header.
 
@@ -67,6 +69,17 @@ dump_init() {
   # database LRCLIB may serve (_dump_defer_to_host).
   container=${LRCLIB_CONTAINER:-0}
   [[ $container =~ ^[01]$ ]] || dump_fail "LRCLIB_CONTAINER must be 0 or 1" 2
+
+  # In a container the setup runs as LRCLIB_USER and plyrix's services as CONTAINER_USER. A record
+  # made by a uid other than the state folder's owner would leave a state database those services
+  # can't write, so in a container every lrclib-record, recovery's too, is made only when this uid
+  # owns it ($XDG_STATE_HOME/plyrix if it exists, otherwise $XDG_STATE_HOME).
+  dump_may_record=1
+  if [ "$container" -eq 1 ] && [ -d "${XDG_STATE_HOME:-}" ]; then
+    state_folder=$XDG_STATE_HOME
+    [ ! -d "$state_folder/plyrix" ] || state_folder=$state_folder/plyrix
+    [ "$(stat -c %u "$state_folder")" = "$(id -u)" ] || dump_may_record=0
+  fi
 
   command -v gzip >/dev/null || dump_fail "gzip is needed to check and unpack the dump" 2
 
@@ -165,6 +178,12 @@ _dump_read_folder_env() {
     dump_fail "LRCLIB_PORT isn't the one $compose_dir/.env names; unset it, as that .env decides" 2
   fi
   dump_port=${folder_port:-3300}
+}
+
+# Print the line a run that may not record gives instead of recording NAME with STATUS: the
+# record is left to the plyrix service, which runs as the state folder's owner.
+dump_record_elsewhere() {
+  echo "$dump_tag: STATE_DIR belongs to another uid than LRCLIB_USER, so $1 wasn't recorded; keep LRCLIB_USER and CONTAINER_USER the same uid, or run: docker compose run --rm plyrix lrclib-record $1 --status $2"
 }
 
 # Build LRCLIB's image now, from its pinned commit on GitHub, so that starting it after the swap
@@ -466,8 +485,11 @@ dump_rollback() {
     dump_fail "${dump_what:-the update to} $dump_name was rolled back after $step failed, and the previous database is back in place, but LRCLIB's search index didn't answer after $timeout seconds; check LRCLIB's logs"
   fi
   dump_step rolled_back
-  plyrix_wait "${plyrix_cmd[@]}" lrclib-record "$dump_name" --status rolled-back >/dev/null ||
+  if [ "$dump_may_record" -eq 0 ]; then
+    dump_record_elsewhere "$dump_name" rolled-back
+  elif ! plyrix_wait "${plyrix_cmd[@]}" lrclib-record "$dump_name" --status rolled-back >/dev/null; then
     echo "$dump_tag: plyrix couldn't record $dump_name as rolled back" >&2
+  fi
   dump_fail "${dump_what:-the update to} $dump_name was rolled back after $step failed, so LRCLIB serves the previous database; its download is kept; ${dump_retry_hint:-run again to try it again}"
 }
 
@@ -559,12 +581,19 @@ dump_recover() {
         fi
         ;;
       swapped)
-        echo "$dump_tag: the last update swapped in $name but didn't record it, so it is recorded now"
-        plyrix_wait "${plyrix_cmd[@]}" lrclib-record "$name" --status live ||
-          dump_fail "LRCLIB serves $name, but plyrix couldn't record it; run: ${PLYRIX:-plyrix} lrclib-record $name --status live"
-        dump_step live
-        dump_cleanup
-        dump_recovered_live=$name
+        if [ "$dump_may_record" -eq 0 ]; then
+          # LRCLIB serves it and may start; the journal stays at swapped, so the record and the
+          # cleanup after it are left to the plyrix service and the next host run.
+          echo "$dump_tag: the last update swapped in $name but didn't record it"
+          dump_record_elsewhere "$name" live
+        else
+          echo "$dump_tag: the last update swapped in $name but didn't record it, so it is recorded now"
+          plyrix_wait "${plyrix_cmd[@]}" lrclib-record "$name" --status live ||
+            dump_fail "LRCLIB serves $name, but plyrix couldn't record it; run: ${PLYRIX:-plyrix} lrclib-record $name --status live"
+          dump_step live
+          dump_cleanup
+          dump_recovered_live=$name
+        fi
         ;;
       *) dump_fail "$journal holds a line this script doesn't know, so nothing was touched; check LRCLIB_DATA by hand" ;;
     esac
@@ -631,8 +660,11 @@ _dump_recover_unfinished() {
   fi
   "${start_cmd[@]}" || dump_fail "the previous database is back in place, but LRCLIB didn't start; start it with: $start_shown"
   dump_step rolled_back
-  plyrix_wait "${plyrix_cmd[@]}" lrclib-record "$dump_name" --status rolled-back >/dev/null ||
+  if [ "$dump_may_record" -eq 0 ]; then
+    dump_record_elsewhere "$dump_name" rolled-back
+  elif ! plyrix_wait "${plyrix_cmd[@]}" lrclib-record "$dump_name" --status rolled-back >/dev/null; then
     echo "$dump_tag: plyrix couldn't record $dump_name as rolled back" >&2
+  fi
 }
 
 # Remove a kept previous set once its marker is LRCLIB_KEEP_PREVIOUS_DAYS days old.

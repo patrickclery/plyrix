@@ -26,9 +26,9 @@
 #                    scripts/lrclib-setup.sh
 #   STATE_DIR        plyrix's state folder on the host, owned by CONTAINER_USER (required)
 #   LRCLIB_USER      uid:gid LRCLIB and its setup run as (default 1000:1000), as upstream's image
-#                    runs as root. Keep it the same uid as CONTAINER_USER: the setup records the
-#                    loaded dump in plyrix's state only when it owns STATE_DIR, and otherwise
-#                    prints the command to record it.
+#                    runs as root. Keep it the same uid as CONTAINER_USER: the setup records a
+#                    dump in plyrix's state, its recovery's records included, only when it owns
+#                    STATE_DIR, and otherwise prints the command to record it.
 #   CONTAINER_USER   uid:gid plyrix runs as (default 1000:1000)
 #   LRCLIB_PORT      loopback port to publish (default 3300)
 #   CRON_SCHEDULE    when cron mode runs (default @daily)

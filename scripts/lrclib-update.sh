@@ -166,8 +166,11 @@ verified=$("${idle[@]}" "${plyrix_cmd[@]}" lrclib-verify "${verify_args[@]}") ||
 # isn't about the dump, so it isn't recorded, and the next run tries the dump again.
 if [ "$rc" -eq 1 ] && [ "$verified" = refused ]; then
   rm -f "$staged"
-  plyrix_wait "${plyrix_cmd[@]}" lrclib-record "$name" --status refused >/dev/null ||
+  if [ "$dump_may_record" -eq 0 ]; then
+    dump_record_elsewhere "$name" refused
+  elif ! plyrix_wait "${plyrix_cmd[@]}" lrclib-record "$name" --status refused >/dev/null; then
     echo "lrclib-update: plyrix couldn't record $name as refused" >&2
+  fi
   echo "lrclib-update: $name was refused, so nothing changed; LRCLIB_UPDATE_RETRY=1 tries it again; its download is kept; once you're done with it: rm $gz"
   exit 1
 fi
@@ -198,7 +201,9 @@ dump_swap "$name" "$probe_id"
 
 # 8. record. A failure leaves the journal at swapped, and the next run records it. The record
 # makes the diff active.
-if ! plyrix_wait "${plyrix_cmd[@]}" lrclib-record "$name" --status live; then
+if [ "$dump_may_record" -eq 0 ]; then
+  dump_fail "$(dump_record_elsewhere "$name" live)"
+elif ! plyrix_wait "${plyrix_cmd[@]}" lrclib-record "$name" --status live; then
   dump_fail "LRCLIB serves $name, but plyrix couldn't record it; run: ${PLYRIX:-plyrix} lrclib-record $name --status live"
 fi
 dump_step live

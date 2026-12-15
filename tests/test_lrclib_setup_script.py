@@ -1712,6 +1712,57 @@ def test_container_mode_records_only_as_the_state_folders_owner(
         assert records == [f"doctor lrclib-record {NAME} --status live"]
 
 
+def as_another_uid(setup: Setup) -> None:
+    """Make the state folder look owned by another uid than the setup's, through an `id` shim."""
+    Path(container_env(setup)["XDG_STATE_HOME"], "plyrix").mkdir(parents=True, exist_ok=True)
+    setup.fake("id", f'[ "$1" = -u ] && echo {os.getuid() + 1} && exit 0\nexec /usr/bin/id "$@"')
+
+
+def elsewhere(name: str, status: str) -> str:
+    return (
+        "lrclib-setup: STATE_DIR belongs to another uid than LRCLIB_USER, so "
+        f"{name} wasn't recorded; keep LRCLIB_USER and CONTAINER_USER the same uid, or run: "
+        f"docker compose run --rm plyrix lrclib-record {name} --status {status}"
+    )
+
+
+def test_container_mode_leaves_a_swapped_record_to_the_state_folders_owner(setup: Setup) -> None:
+    # Recovery's record would make the state database as LRCLIB_USER, as the setup's own would.
+    for name in ("db.sqlite3", "db.sqlite3-wal", "db.sqlite3-shm", "db.sqlite3.tantivy"):
+        (setup.data / name).rename(setup.data / name.replace("db.sqlite3", "db.sqlite3.previous"))
+    (setup.data / "db.sqlite3").write_bytes(setup.db_bytes)
+    (setup.data / ".plyrix-update.journal").write_text(f"swapped {NAME}\n", encoding="utf-8")
+    as_another_uid(setup)
+    before = files_and_bytes(setup.data)
+
+    proc = run_container(setup)
+
+    assert proc.returncode == 0, proc.stderr
+    assert elsewhere(NAME, "live") in proc.stdout.splitlines()
+    assert not any("lrclib-record" in line for line in setup.events())
+    assert not Path(container_env(setup)["XDG_STATE_HOME"], "plyrix", "state.db").exists()
+    # The journal stays at swapped, and the previous set with it, for the record to finish.
+    assert files_and_bytes(setup.data) == before
+
+
+def test_container_mode_leaves_a_rolled_back_record_to_the_state_folders_owner(
+    setup: Setup,
+) -> None:
+    # Killed at moving_old before it moved anything, with no previous set: recovery puts nothing
+    # back and records the dump rolled back, which a container may do only as the owner.
+    (setup.data / ".plyrix-update.journal").write_text(f"moving_old {NAME}\n", encoding="utf-8")
+    as_another_uid(setup)
+    old = setup.old_install()
+
+    proc = run_container(setup)
+
+    assert proc.returncode == 0, proc.stderr
+    assert elsewhere(NAME, "rolled-back") in proc.stdout.splitlines()
+    assert not any("lrclib-record" in line for line in setup.events())
+    assert not Path(container_env(setup)["XDG_STATE_HOME"], "plyrix", "state.db").exists()
+    assert setup.old_install() == old
+
+
 def test_container_mode_refuses_a_dump_lrclib_cant_serve_before_any_swap(setup: Setup) -> None:
     # The served dump is SQLite, but not LRCLIB's tables, so it passes the header check alone.
     # With no LRCLIB to ask, only lrclib-verify stands between it and a live record.
