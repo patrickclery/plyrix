@@ -108,3 +108,7 @@ def test_the_section_says_an_up_during_a_swap_fails_and_why() -> None:
     exits = "`lrclib-setup` exits 75, so compose doesn't start LRCLIB on files that are moving"
     assert exits in flat
     assert "Run `docker compose up -d` again once the script has started LRCLIB" in flat
+    # A rollback keeps its step through the index wait after its start (the update tests
+    # hold that), so up -d fails until the script says it rolled back.
+    assert "that is once it says the update was rolled back" in flat
+    assert "`up -d` fails until then, although LRCLIB is already up" in flat

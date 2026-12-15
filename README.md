@@ -409,7 +409,7 @@ For the Quickstart's one-file install, run the script from a checkout of the sam
 @daily cd /srv/src/plyrix && LRCLIB_COMPOSE_DIR=/srv/plyrix LRCLIB_DATA=/srv/lrclib PLYRIX="docker compose --project-directory /srv/plyrix run --rm --no-deps plyrix" scripts/lrclib-update.sh
 ```
 
-While the script swaps the database in, or puts the old one back, it has LRCLIB stopped and renames its files. A `docker compose up -d` in the install's folder in that time fails: `lrclib-setup` exits 75, so compose doesn't start LRCLIB on files that are moving. Run `docker compose up -d` again once the script has started LRCLIB. At any other time during an update, `lrclib-setup` exits 0 and `up -d` works as usual.
+While the script swaps the database in, or puts the old one back, it has LRCLIB stopped and renames its files. A `docker compose up -d` in the install's folder in that time fails: `lrclib-setup` exits 75, so compose doesn't start LRCLIB on files that are moving. Run `docker compose up -d` again once the script has started LRCLIB. When it puts the old database back, that is once it says the update was rolled back: it waits for LRCLIB's search index first, and `up -d` fails until then, although LRCLIB is already up. At any other time during an update, `lrclib-setup` exits 0 and `up -d` works as usual.
 
 "Never touches the music library" holds for the update steps: none of them opens a file in the library. The follow-up below, when it is on, is plyrix's normal scan, under the same write tripwire as any run.
 

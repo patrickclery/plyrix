@@ -612,12 +612,22 @@ def test_a_rollback_journals_its_step_before_it_stops_lrclib(update: Update) -> 
     update.remember_old()
     journal = update.data / ".plyrix-update.journal"
     once = update.tmp / "started-once"
-    start = update.fake("start-once", f'if [ ! -e "{once}" ]; then : >"{once}"; exit 1; fi')
+    start = update.fake(
+        "start-once",
+        f'cat "{journal}" >>"$EVENTS"\nif [ ! -e "{once}" ]; then : >"{once}"; exit 1; fi',
+    )
     stop = update.fake("stop-journal", f'cat "{journal}" >>"$EVENTS"')
 
     proc = update.run(LRCLIB_START=str(start), LRCLIB_STOP=str(stop))
 
-    assert update.events() == [f"stopping {NEW}", f"rolling_back {NEW}"]
+    # LRCLIB is started under rolling_back, which stays through the index wait after the start, so
+    # a container setup exits 75 until the rolled-back line, as README says.
+    assert update.events() == [
+        f"stopping {NEW}",
+        f"starting {NEW}",
+        f"rolling_back {NEW}",
+        f"rolling_back {NEW}",
+    ]
     assert_rolled_back(update, proc, "start")
 
 
