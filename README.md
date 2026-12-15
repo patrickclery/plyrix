@@ -18,7 +18,7 @@ Try it on a copy of your library first, for example a copy at `/srv/music`.
 
 The code that reads audio cannot write, and the only writer creates `.lrc` and `.txt` files.
 
-A `.lrc` plyrix didn't write, or that it can't show is unchanged, is never replaced. Removal follows the same rule: plyrix removes only a lyric file it wrote and that is unchanged, and never in a folder left with no audio.
+A `.lrc` plyrix didn't write, or that it can't show is unchanged, is never replaced. Removal follows the same rule: plyrix removes only a lyric file it wrote and that is unchanged. The automatic cleanup after a rename never removes anything from a folder left with no audio; `plyrix remove` does, under the path you give it.
 
 Each lyric file gets its audio's permissions, and its owner and group when plyrix is allowed to set them.
 

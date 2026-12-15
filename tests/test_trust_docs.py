@@ -51,6 +51,15 @@ def test_each_new_command_has_its_exit_codes() -> None:
     assert exit_codes(COMMANDS, "Remove exit codes") == {0, 1, 2, 3, 70, 75}
 
 
+def test_the_audio_safety_claim_holds_for_remove() -> None:
+    # plyrix remove takes files out of a folder with no audio when asked, so the README's first
+    # safety claim names the automatic cleanup alone (WR-04).
+    safety = flat(section("Audio safety"))
+    assert "never in a folder left with no audio" not in safety
+    assert "automatic cleanup after a rename never removes anything from a folder left" in safety
+    assert "`plyrix remove` does, under the path you give it" in safety
+
+
 def test_the_command_docs_state_their_limits() -> None:
     text = flat(section(COMMANDS))
     explain = flat(subsection(COMMANDS, "Explain"))
