@@ -52,10 +52,10 @@
 # first load, but it can be on a later `up -d` or after a reboot, and the container can't stop it,
 # so a swap over an old database that a crash left part way is never undone here: the script says
 # to run lrclib-update.sh on the host, which undoes it, and exits 0 when a database is in place,
-# or 1 when none is. After the recovery, a LRCLIB_DATA that already holds a database prints one line
-# and exits 0 at once, with no listing request and no change. Otherwise the load is as above,
-# ending when the database is in place; LRCLIB builds its search index when it starts, which can
-# take hours.
+# or 1 when none is, or when a rollback stopped part way through putting the old set back. After
+# the recovery, a LRCLIB_DATA that already holds a database prints one line and exits 0 at once,
+# with no listing request and no change. Otherwise the load is as above, ending when the database
+# is in place; LRCLIB builds its search index when it starts, which can take hours.
 #
 # Environment:
 #   LRCLIB_CONTAINER      1 to run as that one-shot, 0 for a host (default: 0)

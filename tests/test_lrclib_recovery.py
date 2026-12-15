@@ -179,6 +179,32 @@ def test_a_crash_part_way_through_a_rollbacks_renames_finishes_them(update: Upda
     assert "no previous database" not in proc.stdout
 
 
+def test_a_half_done_rollback_lrclib_has_run_on_since_drops_the_stale_aside_files(
+    update: Update,
+) -> None:
+    # As above, then LRCLIB was started on the old database (restart: unless-stopped after a
+    # reboot) and made its own WAL and index. Renaming the aside index back fails with "Directory
+    # not empty", and the aside WAL is older than the database LRCLIB has since run on.
+    old_db = (update.data / "db.sqlite3").read_bytes()
+    aside(update, "db.sqlite3-wal", "db.sqlite3-shm", "db.sqlite3.tantivy")
+    (update.data / "db.sqlite3-wal").write_bytes(b"wal lrclib wrote since")
+    (update.data / "db.sqlite3.tantivy").mkdir()
+    (update.data / "db.sqlite3.tantivy" / "meta.json").write_bytes(b"index lrclib built since")
+    journal(update, f"rolling_back {NEW}\n")
+
+    proc = update.run()
+
+    assert proc.returncode == 0, proc.stderr
+    assert previous_names(update) == []
+    assert (update.data / "db.sqlite3").read_bytes() == old_db
+    assert (update.data / "db.sqlite3-wal").read_bytes() == b"wal lrclib wrote since"
+    assert (update.data / "db.sqlite3.tantivy" / "meta.json").read_bytes() == (
+        b"index lrclib built since"
+    )
+    assert update.dump_statuses() == [(NEW, "rolled_back")]
+    assert (update.data / JOURNAL).read_text(encoding="utf-8") == f"rolled_back {NEW}\n"
+
+
 def test_a_crash_after_the_swap_finishes_the_live_record(update: Update) -> None:
     aside(update, *OLD_NAMES, "db.sqlite3.tantivy")
     new_database_in_place(update)

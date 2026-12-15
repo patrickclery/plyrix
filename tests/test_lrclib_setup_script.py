@@ -1964,11 +1964,31 @@ def test_container_mode_exits_75_while_an_update_has_lrclib_stopped(
     assert files_and_bytes(setup.data) == before
 
 
+@pytest.mark.parametrize("left_aside", ["db.sqlite3-wal", "db.sqlite3-shm", "db.sqlite3.tantivy"])
+def test_container_mode_keeps_lrclib_off_a_half_restored_rollback(
+    setup: Setup, left_aside: str
+) -> None:
+    # A host rollback killed between its renames back: the old database is at its name, but a
+    # file of its set is still aside, so it isn't whole, and an exit 0 would let compose start
+    # LRCLIB on it without its WAL or index. Nothing is touched.
+    (setup.data / left_aside).rename(
+        setup.data / left_aside.replace("db.sqlite3", "db.sqlite3.previous")
+    )
+    (setup.data / ".plyrix-update.journal").write_text(f"rolling_back {NAME}\n", encoding="utf-8")
+    before = files_and_bytes(setup.data)
+
+    proc = run_container(setup)
+
+    assert proc.returncode == 1
+    assert "part way through putting the previous database back" in proc.stderr
+    assert "scripts/lrclib-update.sh on the host" in proc.stderr
+    assert files_and_bytes(setup.data) == before
+    assert setup.events() == []
+
+
 def test_container_mode_leaves_a_crashed_rollback_to_the_host(setup: Setup) -> None:
-    # A host rollback killed part way through its restore: the old database is back at its name,
-    # its WAL is still aside, and LRCLIB may be running, so the container touches nothing.
-    for name in ("db.sqlite3-wal", "db.sqlite3-shm", "db.sqlite3.tantivy"):
-        (setup.data / name).rename(setup.data / name.replace("db.sqlite3", "db.sqlite3.previous"))
+    # A host rollback killed after its last rename back, before its journal moved on: the old set
+    # is whole, and LRCLIB may be running, so the container touches nothing and lets it start.
     (setup.data / ".plyrix-update.journal").write_text(f"rolling_back {NAME}\n", encoding="utf-8")
     before = files_and_bytes(setup.data)
 

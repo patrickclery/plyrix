@@ -561,7 +561,15 @@ dump_recover() {
       live | rolled_back) rm -f "$journal" ;;
       rolling_back)
         # Only a swap over an old database rolls back, so this is never a first load.
-        [ "$container" -eq 0 ] || _dump_defer_to_host "$step"
+        if [ "$container" -eq 1 ]; then
+          # The restore renames db.sqlite3.previous back first, so with it gone and an aside file
+          # left, db.sqlite3 is the old database without its WAL or index: not a whole one.
+          if [ ! -e "$db.previous" ] && { [ -e "$db.previous-wal" ] ||
+            [ -e "$db.previous-shm" ] || [ -e "$db.previous.tantivy" ]; }; then
+            dump_fail "an update to $name stopped part way through putting the previous database back, so nothing was touched; run scripts/lrclib-update.sh on the host to finish that before LRCLIB starts"
+          fi
+          _dump_defer_to_host "$step"
+        fi
         _dump_recover_unfinished "$step"
         ;;
       stopping | moving_old | moving_new | starting)
@@ -623,7 +631,7 @@ _dump_defer_to_host() {
 }
 
 _dump_recover_unfinished() {
-  local step=$1 db=$LRCLIB_DATA/db.sqlite3 journal=$LRCLIB_DATA/.plyrix-update.journal
+  local step=$1 db=$LRCLIB_DATA/db.sqlite3 journal=$LRCLIB_DATA/.plyrix-update.journal suffix
   rm -f "$db.staged"
   if [ "$step" = stopping ]; then
     echo "$dump_tag: the last update to $dump_name stopped before it moved anything, so LRCLIB is started again"
@@ -659,7 +667,19 @@ _dump_recover_unfinished() {
     _dump_restore --old-only
   elif [ "$step" = rolling_back ] && [ ! -e "$db.previous" ]; then
     # The restore renames db.sqlite3.previous back first, after removing the whole new set, so
-    # every file at its own name is the old one's and only the renames are left.
+    # every file at its own name is the old one's and only the renames are left. A name taken
+    # while its aside copy is still there was made by an LRCLIB started on the old database since
+    # (restart: unless-stopped after a reboot, say). The aside files are then older than what it
+    # ran on: renaming them back would fail on the index, or replay an old WAL over the database,
+    # so they are removed, and LRCLIB rebuilds what it needs.
+    for suffix in -wal -shm .tantivy; do
+      if [ -e "$db$suffix" ] && [ -e "$db.previous$suffix" ]; then
+        echo "$dump_tag: LRCLIB ran on the previous database before its rollback was finished, so the WAL and index left aside from before are removed"
+        rm -f "$db.previous-wal" "$db.previous-shm"
+        rm -rf "$db.previous.tantivy"
+        break
+      fi
+    done
     _dump_restore --old-only
   elif [ -e "$db.previous" ]; then
     _dump_restore
