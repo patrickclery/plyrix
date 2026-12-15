@@ -122,31 +122,37 @@ def publish(
 
 def remove_owned(track: Track, kind: Kind, expected_sha256: str) -> bool:
     """Remove a sidecar only when its hash matches the ledger's, and say whether it was removed."""
-    if not _holds(track, kind, expected_sha256):
-        return False
-    try:
-        os.unlink(_destination(track, kind))
-    except OSError:
-        return False
-    return True
+    return remove_checked(track, kind, expected_sha256) is Removal.REMOVED
 
 
 def remove_checked(track: Track, kind: Kind, expected_sha256: str) -> Removal:
     """Remove a sidecar only when its hash matches the ledger's, re-read just before the unlink.
 
-    Says what happened: nothing was there (GONE), something else was (CHANGED: other bytes, or not
-    a regular file), the file could not be read or unlinked (FAILED), or it was removed.
+    Says what happened: nothing was there (GONE), something else was (CHANGED: other bytes, not a
+    regular file, or a file that changed after it was hashed), the file could not be read or
+    unlinked (FAILED), or it was removed.
+
+    The file is hashed through one descriptor, and the name is unlinked only while lstat still shows
+    that inode with the size, mtime and ctime it had once hashed. So a save by rename, or a write in
+    place, that lands before that lstat leaves the file where it is. POSIX has no unlink that names
+    an inode, so a rename or write in the one system call between that lstat and the unlink can
+    still lose the newer file, and a write that keeps the size within one tick of the kernel's
+    coarse file clock goes unseen.
     """
+    dest = _destination(track, kind)
     try:
-        digest = read_sha256(track, kind)
+        held = _hash_held(dest)
     except OSError:
         return Removal.FAILED
-    if digest is None:
+    if held is None:
         return Removal.GONE
-    if not digest or digest != expected_sha256:
+    digest, hashed = held
+    if hashed is None or digest != expected_sha256:
         return Removal.CHANGED
     try:
-        os.unlink(_destination(track, kind))
+        if _identity(os.lstat(dest)) != _identity(hashed):
+            return Removal.CHANGED
+        os.unlink(dest)
     except FileNotFoundError:
         return Removal.GONE
     except OSError:
@@ -244,22 +250,39 @@ def read_sha256(track: Track, kind: Kind) -> str | None:
     file is there, which never matches a ledger row. Raises OSError when a regular file can't be
     read now, since that says nothing about who wrote it.
     """
-    dest = _destination(track, kind)
+    held = _hash_held(_destination(track, kind))
+    return None if held is None else held[0]
+
+
+def _hash_held(dest: bytes) -> tuple[str, os.stat_result | None] | None:
+    """Hash what is at a name through one descriptor, with that inode's state once it is hashed.
+
+    None means nothing is there. The state is None, and proves nothing, when the name holds
+    something that is not a regular file (the digest is then empty) or the file changed while it
+    was read. Raises OSError when a regular file can't be read now.
+    """
     try:
         if not stat.S_ISREG(os.lstat(dest).st_mode):
-            return ""
+            return "", None
         descriptor = os.open(dest, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     except FileNotFoundError:
         return None
     try:
-        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
-            return ""
+        before = os.fstat(descriptor)
+        if not stat.S_ISREG(before.st_mode):
+            return "", None
         digest = hashlib.sha256()
         while chunk := os.read(descriptor, _READ_SIZE):
             digest.update(chunk)
+        after = os.fstat(descriptor)
     finally:
         os.close(descriptor)
-    return digest.hexdigest()
+    return digest.hexdigest(), after if _identity(after) == _identity(before) else None
+
+
+def _identity(found: os.stat_result) -> tuple[int, int, int, int, int]:
+    """Return what says a name still holds the same, unchanged file: inode, size and both times."""
+    return (found.st_dev, found.st_ino, found.st_size, found.st_mtime_ns, found.st_ctime_ns)
 
 
 def read_bounded(track: Track, kind: Kind, limit: int = _READ_LIMIT) -> str | None:

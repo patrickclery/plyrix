@@ -620,6 +620,53 @@ def test_remove_checked_says_what_happened(
         assert target.read_bytes() == PAYLOAD
 
 
+def _save_by_rename(lrc: Path) -> None:
+    """Do what an editor's save does: write a new file beside the name and rename it over."""
+    saved = lrc.with_name("t.lrc.saving")
+    saved.write_bytes(FOREIGN)
+    saved.replace(lrc)
+
+
+def _write_in_place(lrc: Path) -> None:
+    with lrc.open("ab") as handle:
+        handle.write(FOREIGN)
+
+
+@pytest.mark.parametrize("edit", [_save_by_rename, _write_in_place])
+@pytest.mark.parametrize("remove", [sidecars.remove_checked, sidecars.remove_owned])
+def test_a_file_edited_after_its_hash_is_never_removed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    edit: Callable[[Path], None],
+    remove: Callable[[Track, Kind, str], object],
+) -> None:
+    lrc = tmp_path / "t.lrc"
+    lrc.write_bytes(PAYLOAD)
+    expected = sha256(PAYLOAD)
+    real = hashlib.sha256
+
+    class EditedOnceHashed:
+        """A sha256 whose file is edited the moment its digest is read, before any unlink."""
+
+        def __init__(self) -> None:
+            self.inner = real()
+
+        def update(self, chunk: bytes) -> None:
+            self.inner.update(chunk)
+
+        def hexdigest(self) -> str:
+            edit(lrc)
+            monkeypatch.setattr(hashlib, "sha256", real)
+            return self.inner.hexdigest()
+
+    monkeypatch.setattr(hashlib, "sha256", EditedOnceHashed)
+
+    result = remove(track_in(tmp_path), Kind.LRC, expected)
+
+    assert result in (sidecars.Removal.CHANGED, False)
+    assert lrc.read_bytes().endswith(FOREIGN)
+
+
 def test_remove_owned_never_matches_something_unhashable(tmp_path: Path) -> None:
     (tmp_path / "t.lrc").symlink_to("nowhere")
     (tmp_path / "t.txt").mkdir()
