@@ -772,7 +772,7 @@ It asks for no confirmation, so run it with `--dry-run` first, which hashes and 
 - `missing`: a file plyrix wrote that is not there, in a folder that holds no audio file or can't be listed, as an unmounted one looks. plyrix keeps its record until the folder is back.
 - `failed`: a file that could not be removed, or that still held plyrix's bytes but had its permissions, owner or times changed while it was checked. The rejection is already recorded, and running the command again tries it again.
 
-A dry run ends `dry run: nothing changed`. It reads a copy of the state database and takes no lock, so it never waits for or stops a run. Otherwise, with the state database in use by another plyrix run, reject stops with exit code 75. Plex hears of the removed files at the next `plyrix plex-refresh`.
+A dry run ends `dry run: nothing changed`. It reads a copy of the state database and takes no lasting lock, so it never waits for a run. A run that starts while that copy is made can still find the state database busy and stop with exit code 75. Otherwise, with the state database in use by another plyrix run, reject stops with exit code 75. Plex hears of the removed files at the next `plyrix plex-refresh`.
 
 A rejection is keyed by the audio file's path, so renaming the track loses it: the renamed file is a new track to plyrix, and a run may take the rejected row again. Reject it again under its new name.
 
@@ -796,7 +796,7 @@ uv run plyrix remove --dry-run "/srv/music/Example Artist/Example Album"
 uv run plyrix remove "/srv/music/Example Artist/Example Album"
 ```
 
-`--dry-run` hashes only and ends `dry run: nothing changed`. It reads a copy of the state database and takes no lock, so it never waits for or stops a run. The albums it took files from are queued for the next `plyrix plex-refresh`, so Plex hears of them.
+`--dry-run` hashes only and ends `dry run: nothing changed`. It reads a copy of the state database and takes no lasting lock, so it never waits for a run. A run that starts while that copy is made can still find the state database busy and stop with exit code 75. The albums it took files from are queued for the next `plyrix plex-refresh`, so Plex hears of them.
 
 remove keeps what each track's last lookup found, so it does not stop the next run writing the files again. To keep plyrix away from a folder, put it in `excludes` (see [Settings](#settings)) as well. If the state database has never been made, there is nothing to remove, and remove prints zero counts and makes none.
 

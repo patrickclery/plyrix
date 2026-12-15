@@ -163,6 +163,14 @@ def test_troubleshooting_names_every_skip_explain_prints() -> None:
         assert f"`skipped {skip}`" in no_lyrics, skip
 
 
+def test_dry_runs_claim_no_more_than_the_snapshot_gives() -> None:
+    # The copy holds a shared lock while it is made, so a run starting then can still stop (IN-05).
+    for sub in ("Reject", "Remove"):
+        text = flat(subsection(COMMANDS, sub))
+        assert "never waits for or stops a run" not in text, sub
+        assert "takes no lasting lock" in text, sub
+
+
 def test_known_limitations_link_and_copy_no_figure() -> None:
     text = section(LIMITATIONS)
 
