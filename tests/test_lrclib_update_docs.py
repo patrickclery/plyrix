@@ -100,3 +100,11 @@ def test_the_install_section_points_at_the_update() -> None:
 
     assert "records the loaded dump" in install
     assert "Keeping LRCLIB current" in install
+
+
+def test_the_section_says_an_up_during_a_swap_fails_and_why() -> None:
+    flat = " ".join(section().split())
+
+    exits = "`lrclib-setup` exits 75, so compose doesn't start LRCLIB on files that are moving"
+    assert exits in flat
+    assert "Run `docker compose up -d` again once the script has started LRCLIB" in flat

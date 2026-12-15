@@ -606,6 +606,21 @@ def test_a_failed_start_puts_the_old_database_back(update: Update) -> None:
     assert old_bytes(update) == before
 
 
+def test_a_rollback_journals_its_step_before_it_stops_lrclib(update: Update) -> None:
+    # A container setup under the lock reads the journal to tell whether LRCLIB is meant to be
+    # up, and the rollback's stop must not look like a running LRCLIB's.
+    update.remember_old()
+    journal = update.data / ".plyrix-update.journal"
+    once = update.tmp / "started-once"
+    start = update.fake("start-once", f'if [ ! -e "{once}" ]; then : >"{once}"; exit 1; fi')
+    stop = update.fake("stop-journal", f'cat "{journal}" >>"$EVENTS"')
+
+    proc = update.run(LRCLIB_START=str(start), LRCLIB_STOP=str(stop))
+
+    assert update.events() == [f"stopping {NEW}", f"rolling_back {NEW}"]
+    assert_rolled_back(update, proc, "start")
+
+
 def test_a_get_that_never_answers_puts_the_old_database_back(
     update: Update, stub_lrclib: StubLrclib
 ) -> None:

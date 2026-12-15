@@ -337,15 +337,27 @@ _dump_api() {
 # nothing. The kernel lets it go when this process ends, however it ends.
 # In a container a held lock with a database in place is an update that owns LRCLIB_DATA, so the
 # one-shot has nothing to do and exits 0, or LRCLIB and the services behind it would not start on
-# an `up -d` for as long as the update runs. With no database it still exits 75, as LRCLIB
-# started on no db.sqlite3 makes an empty one.
+# an `up -d` for as long as the update runs. That holds only while the update's journal says
+# LRCLIB is meant to be up: with no journal (the download, unpack, verify and diff), or at
+# starting, swapped, live or rolled_back. At any other step the update has LRCLIB stopped and is
+# renaming its files, and an exit 0 would let compose start LRCLIB on them, so it exits 75, as it
+# does with no database, since LRCLIB started on no db.sqlite3 makes an empty one.
 dump_lock() {
+  local step=
   command -v flock >/dev/null || dump_fail "flock (util-linux) is needed to keep two updates apart" 2
   exec 9>>"$LRCLIB_DATA/.plyrix-update.lock"
   if ! flock -n 9; then
     if [ "$container" -eq 1 ] && [ -e "$LRCLIB_DATA/db.sqlite3" ]; then
-      echo "$dump_tag: an update of LRCLIB_DATA is running and LRCLIB has a database, so the setup has nothing to do"
-      exit 0
+      [ ! -e "$LRCLIB_DATA/.plyrix-update.journal" ] ||
+        read -r step _ <"$LRCLIB_DATA/.plyrix-update.journal" || true
+      case ${step:-none} in
+        none | starting | swapped | live | rolled_back)
+          echo "$dump_tag: an update of LRCLIB_DATA is running and LRCLIB has a database, so the setup has nothing to do"
+          exit 0
+          ;;
+      esac
+      echo "$dump_tag: an update of LRCLIB_DATA has LRCLIB stopped while it moves its files, so this exits 75 to keep compose from starting LRCLIB; run docker compose up -d again once the update says LRCLIB is back" >&2
+      exit 75
     fi
     echo "$dump_tag: another update of LRCLIB_DATA is running, so nothing was done" >&2
     exit 75
@@ -411,6 +423,9 @@ dump_rollback() {
     fi
     dump_fail "LRCLIB's search index wasn't ready after $timeout seconds; check LRCLIB's logs and run doctor"
   fi
+  # Journaled before the stop, so a container setup under the lock keeps LRCLIB stopped, and a
+  # crash part way through the restore is finished from the step, not taken for a first load.
+  dump_step rolling_back
   "${stop_cmd[@]}" || true
   _dump_restore
   if ! "${start_cmd[@]}"; then
@@ -467,6 +482,9 @@ dump_cleanup() {
 #   stopping                       nothing was moved: LRCLIB is started again
 #   moving_old, moving_new, starting  a rename may be half done: the previous set is put back,
 #                                  LRCLIB is started on it, and the dump is recorded rolled back
+#   rolling_back                   a rollback's restore may be half done: it is finished, from
+#                                  the new set's removal while db.sqlite3.previous is still
+#                                  there, or from the renames back once it isn't, then as above
 #   swapped                        LRCLIB serves the new dump: the live record is finished
 #   live, rolled_back              finished: the journal is removed
 # LRCLIB is never started with no db.sqlite3, which would make it create an empty database: a
@@ -474,7 +492,7 @@ dump_cleanup() {
 # whose new database is in place, with no previous one, keeps it and starts LRCLIB on it, and sets
 # dump_recovered_first to its name. A swap finished at swapped sets dump_recovered_live. Then a
 # kept previous set past LRCLIB_KEEP_PREVIOUS_DAYS is removed. With LRCLIB_CONTAINER=1, a swap
-# over an old database is never undone here (_dump_defer_to_host).
+# over an old database, and any rollback, is never undone here (_dump_defer_to_host).
 dump_recover() {
   local journal=$LRCLIB_DATA/.plyrix-update.journal db=$LRCLIB_DATA/db.sqlite3
   local line step name extra
@@ -488,6 +506,11 @@ dump_recover() {
     dump_name=$name
     case $step in
       live | rolled_back) rm -f "$journal" ;;
+      rolling_back)
+        # Only a swap over an old database rolls back, so this is never a first load.
+        [ "$container" -eq 0 ] || _dump_defer_to_host "$step"
+        _dump_recover_unfinished "$step"
+        ;;
       stopping | moving_old | moving_new | starting)
         if [ ! -e "$db" ] && [ ! -e "$db.previous" ]; then
           # A first load ended before its database was in place, so there is nothing to put
@@ -547,7 +570,8 @@ _dump_recover_unfinished() {
     rm -f "$journal"
     return 0
   fi
-  if [ "$step" != moving_old ] && [ ! -e "$db.previous" ] && [ -e "$db" ]; then
+  if [ "$step" != moving_old ] && [ "$step" != rolling_back ] && [ ! -e "$db.previous" ] &&
+    [ -e "$db" ]; then
     # A first load: the new database is in place and there is no previous one to go back to.
     # LRCLIB serves it once started, so it isn't recorded rolled back. It isn't recorded live
     # either, as its search index was never seen ready.
@@ -566,6 +590,10 @@ _dump_recover_unfinished() {
   "${stop_cmd[@]}" || true
   if [ "$step" = moving_old ]; then
     # Nothing new is in place yet: each old file is either still at its name or renamed aside.
+    _dump_restore --old-only
+  elif [ "$step" = rolling_back ] && [ ! -e "$db.previous" ]; then
+    # The restore renames db.sqlite3.previous back first, after removing the whole new set, so
+    # every file at its own name is the old one's and only the renames are left.
     _dump_restore --old-only
   elif [ -e "$db.previous" ]; then
     _dump_restore

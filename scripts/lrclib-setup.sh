@@ -38,8 +38,9 @@
 #      XDG_STATE_HOME), or print the dump_id to configure, delete the previous set, and say
 #      how to delete the download, which is kept.
 # The run takes the lock lrclib-update.sh takes (exit 75 when it is held; in a container, exit 0
-# when a database is in place, as the update owns it), and first finishes or undoes a swap that a
-# crash left part way. When that recovery finds this same dump already in
+# when a database is in place, as the update owns it, unless the update's journal says it has
+# LRCLIB stopped to move its files, when compose must not start LRCLIB), and first finishes or
+# undoes a swap that a crash left part way. When that recovery finds this same dump already in
 # place, from a first load cut short or a swap left unrecorded, it isn't loaded again: setup goes
 # straight to step 7, or is done.
 #
@@ -96,7 +97,7 @@
 #
 # Exit codes: 0 ready, 1 a download, check or wait failed, 2 a bad argument, folder or dump URL,
 # or doctor's, 75 an update or another setup holds the lock (in a container, only while no
-# database is in place).
+# database is in place, or while the update has LRCLIB stopped).
 set -euo pipefail
 
 usage() {

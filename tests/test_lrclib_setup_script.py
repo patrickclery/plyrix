@@ -1746,10 +1746,15 @@ def test_container_mode_with_no_database_still_exits_75_when_the_lock_is_held(
     assert every_file(setup.data) == before
 
 
+@pytest.mark.parametrize("step", [None, "starting", "swapped", "live", "rolled_back"])
 def test_container_mode_with_a_database_exits_0_while_an_update_holds_the_lock(
-    setup: Setup,
+    setup: Setup, step: str | None
 ) -> None:
     # A host update can hold the lock for hours, and an exit 75 here would fail every `up -d`.
+    # With no journal it is downloading, unpacking or checking; at these steps LRCLIB is meant
+    # to be up.
+    if step is not None:
+        (setup.data / ".plyrix-update.journal").write_text(f"{step} {NAME}\n", encoding="utf-8")
     before = files_and_bytes(setup.data)
 
     proc = run_container_under_lock(setup)
@@ -1761,6 +1766,43 @@ def test_container_mode_with_a_database_exits_0_while_an_update_holds_the_lock(
     ]
     assert setup.events() == []
     assert files_and_bytes(setup.data) == before
+
+
+@pytest.mark.parametrize(
+    "step", ["stopping", "moving_old", "moving_new", "rolling_back", "unknown_step"]
+)
+def test_container_mode_exits_75_while_an_update_has_lrclib_stopped(
+    setup: Setup, step: str
+) -> None:
+    # The update has stopped LRCLIB and is renaming its files: an exit 0 would let compose start
+    # LRCLIB on them, and the update's own start would then find it running.
+    (setup.data / ".plyrix-update.journal").write_text(f"{step} {NAME}\n", encoding="utf-8")
+    before = files_and_bytes(setup.data)
+
+    proc = run_container_under_lock(setup)
+
+    assert proc.returncode == 75
+    assert proc.stdout == ""
+    assert "has LRCLIB stopped while it moves its files" in proc.stderr
+    assert "docker compose up -d again" in proc.stderr
+    assert setup.events() == []
+    assert files_and_bytes(setup.data) == before
+
+
+def test_container_mode_leaves_a_crashed_rollback_to_the_host(setup: Setup) -> None:
+    # A host rollback killed part way through its restore: the old database is back at its name,
+    # its WAL is still aside, and LRCLIB may be running, so the container touches nothing.
+    for name in ("db.sqlite3-wal", "db.sqlite3-shm", "db.sqlite3.tantivy"):
+        (setup.data / name).rename(setup.data / name.replace("db.sqlite3", "db.sqlite3.previous"))
+    (setup.data / ".plyrix-update.journal").write_text(f"rolling_back {NAME}\n", encoding="utf-8")
+    before = files_and_bytes(setup.data)
+
+    proc = run_container(setup)
+
+    assert proc.returncode == 0, proc.stderr
+    assert f"an update to {NAME} stopped at rolling_back" in proc.stdout
+    assert files_and_bytes(setup.data) == before
+    assert setup.events() == []
 
 
 # The User-Agent on every curl call

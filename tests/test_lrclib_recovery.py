@@ -117,6 +117,41 @@ def test_a_crash_while_starting_removes_the_new_set_and_restores_the_old(update:
     assert (update.data / JOURNAL).read_text(encoding="utf-8") == f"rolled_back {NEW}\n"
 
 
+def test_a_crash_before_a_rollback_restored_anything_puts_the_old_set_back(
+    update: Update,
+) -> None:
+    before = old_contents(update)
+    aside(update, *OLD_NAMES, "db.sqlite3.tantivy")
+    new_database_in_place(update)
+    journal(update, f"rolling_back {NEW}\n")
+
+    proc = update.run()
+
+    assert proc.returncode == 0, proc.stderr
+    assert old_contents(update) == before
+    assert previous_names(update) == []
+    assert update.dump_statuses() == [(NEW, "rolled_back")]
+    assert (update.data / JOURNAL).read_text(encoding="utf-8") == f"rolled_back {NEW}\n"
+
+
+def test_a_crash_part_way_through_a_rollbacks_renames_finishes_them(update: Update) -> None:
+    # The restore removed the new set and renamed the old database back, then was killed: the
+    # file at db.sqlite3 is the old one, which must not be taken for a first load, or deleted.
+    before = old_contents(update)
+    aside(update, "db.sqlite3-wal", "db.sqlite3-shm", "db.sqlite3.tantivy")
+    journal(update, f"rolling_back {NEW}\n")
+
+    proc = update.run()
+
+    assert proc.returncode == 0, proc.stderr
+    assert old_contents(update) == before
+    assert previous_names(update) == []
+    assert [e for e in update.events() if e.startswith("start")] == ["start staged=no"]
+    assert update.dump_statuses() == [(NEW, "rolled_back")]
+    assert "put back" in proc.stdout
+    assert "no previous database" not in proc.stdout
+
+
 def test_a_crash_after_the_swap_finishes_the_live_record(update: Update) -> None:
     aside(update, *OLD_NAMES, "db.sqlite3.tantivy")
     new_database_in_place(update)
