@@ -16,7 +16,6 @@ from conftest import (
     cli_env,
     copy_track,
     lidarr_env,
-    non_notice_lines,
     parse_counts,
     settings_for,
     sidecars_in,
@@ -95,7 +94,7 @@ def test_drain_runs_each_queued_album(
     assert {path: sha(path) for path in before} == before
 
 
-def test_drain_quiet_drops_the_notice_and_keeps_the_counts(
+def test_drain_quiet_prints_the_counts_alone(
     tmp_path: Path, stub_lrclib: StubLrclib, run_cli: RunCli
 ) -> None:
     lib = tmp_path / "lib"
@@ -182,7 +181,7 @@ def test_drain_on_lrclib_down(tmp_path: Path, run_cli: RunCli) -> None:
 
     assert proc.returncode == 1
     assert file.exists()
-    lines = [line for line in proc.stderr.splitlines() if b"pre-release" not in line]
+    lines = proc.stderr.splitlines()
     assert len(lines) == 1, proc.stderr
     assert b"LRCLIB" in lines[0]
 
@@ -435,7 +434,7 @@ def test_an_unexpected_error_in_a_drain_has_its_own_exit_code(
 
     assert proc.returncode == 4, proc.stderr
     assert b"Traceback" not in proc.stderr
-    lines = non_notice_lines(proc.stderr)
+    lines = proc.stderr.splitlines()
     assert len(lines) == 1, proc.stderr
     assert b"unexpected error" in lines[0]
     assert b"RuntimeError" in lines[0]
@@ -482,7 +481,7 @@ def test_an_unexpected_error_before_the_run_queues_the_album(
 
     assert proc.returncode == 0, proc.stderr
     assert b"Traceback" not in proc.stderr
-    lines = non_notice_lines(proc.stderr)
+    lines = proc.stderr.splitlines()
     assert len(lines) == 1, proc.stderr
     assert b"unexpected error, so this album is queued for the next drain" in lines[0]
     assert b"RuntimeError" in lines[0]

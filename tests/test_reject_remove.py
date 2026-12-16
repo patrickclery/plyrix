@@ -21,7 +21,6 @@ from conftest import (
     cli_env,
     copy_track,
     ledger_rows,
-    non_notice_lines,
     nonzero,
     plex_track,
     run_lib,
@@ -157,9 +156,7 @@ def test_reject_with_no_id_changes_nothing_and_exits_1(
     never_run = run_cli(["reject", track], env=explain_env(lib, stub_lrclib))
 
     assert never_run.returncode == 1
-    assert non_notice_lines(never_run.stderr) == [
-        b"plyrix: this track has no LRCLIB match to reject"
-    ]
+    assert never_run.stderr.splitlines() == [b"plyrix: this track has no LRCLIB match to reject"]
     assert never_run.stdout == b""
     assert not state_db_path(tmp_path).exists()
     assert snap(track) == before
@@ -172,7 +169,7 @@ def test_reject_with_no_id_changes_nothing_and_exits_1(
     no_id = run_cli(["reject", track], env=explain_env(lib, stub_lrclib))
 
     assert no_id.returncode == 1
-    assert non_notice_lines(no_id.stderr) == [b"plyrix: this track has no LRCLIB match to reject"]
+    assert no_id.stderr.splitlines() == [b"plyrix: this track has no LRCLIB match to reject"]
     assert dump(tmp_path) == held
     assert adopted.read_bytes() == b"words a person wrote\n"
 
@@ -373,7 +370,7 @@ def test_reject_twice_exits_1_the_second_time(
     second = run_cli(["reject", track], env=explain_env(lib, stub_lrclib))
 
     assert second.returncode == 1
-    assert non_notice_lines(second.stderr) == [b"plyrix: this track has no LRCLIB match to reject"]
+    assert second.stderr.splitlines() == [b"plyrix: this track has no LRCLIB match to reject"]
     assert ledger(tmp_path, "SELECT count(*) FROM rejections") == [(1,)]
     assert dump(tmp_path) == held
 
@@ -394,7 +391,7 @@ def test_reject_after_a_no_match_exits_1_and_changes_nothing(
     proc = run_cli(["reject", track], env=env)
 
     assert proc.returncode == 1
-    assert non_notice_lines(proc.stderr) == [b"plyrix: this track has no LRCLIB match to reject"]
+    assert proc.stderr.splitlines() == [b"plyrix: this track has no LRCLIB match to reject"]
     assert proc.stdout == b""
     assert dump(tmp_path) == held
 
@@ -936,7 +933,7 @@ def test_remove_a_path_that_does_not_exist_exits_1(
     proc = run_cli(["remove", lib / "Album"], env=explain_env(lib, stub_lrclib))
 
     assert proc.returncode == 1
-    assert non_notice_lines(proc.stderr) == [b"plyrix: the path to remove does not exist"]
+    assert proc.stderr.splitlines() == [b"plyrix: the path to remove does not exist"]
     assert proc.stdout == b""
     assert dump(tmp_path) == held
 

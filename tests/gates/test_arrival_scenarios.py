@@ -37,7 +37,6 @@ from conftest import (
     state_db_path,
 )
 from plyrix import lidarr, spool, watch
-from plyrix.cli import NOTICE
 
 pytestmark = pytest.mark.inotify
 
@@ -266,7 +265,7 @@ def test_a_copied_album_gets_lyrics_with_no_manual_run_and_the_watcher_goes_idle
     assert [line for line in lines if line.startswith(SUMMARY)] == [
         f"{SUMMARY}1, lyric files written: 2"
     ]
-    assert stderr.splitlines() == [NOTICE]
+    assert stderr.splitlines() == []
     assert CANARY not in stderr
     assert not any(CANARY in line for line in lines)
 
@@ -302,7 +301,7 @@ def stop_the_watcher_with(tmp_path: Path, stub_lrclib: StubLrclib, signum: signa
             proc.kill()
             proc.wait()
     stderr = proc.stderr.read().decode() if proc.stderr else ""
-    assert stderr.splitlines() == [NOTICE]
+    assert stderr.splitlines() == []
 
 
 def test_sigint_stops_the_watcher_with_exit_0(
@@ -681,7 +680,7 @@ def test_a_running_watcher_is_healthy_and_a_stopped_one_is_not(
     assert out[0].startswith("unhealthy")
     assert out[0].endswith("(the watcher stopped)")
     stderr = proc.stderr.read().decode() if proc.stderr else ""
-    assert stderr.splitlines() == [NOTICE]
+    assert stderr.splitlines() == []
 
 
 def test_an_album_copied_while_the_watcher_was_stopped_gets_lyrics_after_a_restart(
@@ -732,8 +731,8 @@ def test_an_album_copied_while_the_watcher_was_stopped_gets_lyrics_after_a_resta
     second_stderr = second.stderr.read().decode() if second.stderr else ""
     assert [line for line in lines if line.startswith("queued ")] == ["queued Artist/Album"]
     assert not any("plyrix run" in line for line in lines)
-    assert first_stderr.splitlines() == [NOTICE]
-    assert second_stderr.splitlines() == [NOTICE]
+    assert first_stderr.splitlines() == []
+    assert second_stderr.splitlines() == []
 
 
 def test_poll_mode_is_reported_by_plyrix_health_and_an_album_still_gets_lyrics(
@@ -774,7 +773,7 @@ def test_poll_mode_is_reported_by_plyrix_health_and_an_album_still_gets_lyrics(
             proc.kill()
             proc.wait()
     stderr = proc.stderr.read().decode() if proc.stderr else ""
-    assert stderr.splitlines() == [NOTICE]
+    assert stderr.splitlines() == []
 
 
 PLEX_TOKEN = "plyrix-dummy-token-0123456789"

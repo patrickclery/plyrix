@@ -15,7 +15,6 @@ from conftest import (
     copy_track,
     leaks,
     ledger_rows,
-    non_notice_lines,
     nonzero,
     settings_for,
     sidecars_in,
@@ -475,7 +474,7 @@ def test_lookup_rebuilding_search_records_no_miss(
     assert len(track_rows(tmp_path)) == 0
     assert sidecars_in(lib) == []
     assert paths(stub_lrclib) == ["/api/get", "/api/get", "/api/search"] * 5
-    lines = non_notice_lines(proc.stderr)
+    lines = proc.stderr.splitlines()
     assert len(lines) == 1
     assert b"not recorded" in lines[0]
     assert leaks(tmp_path, proc, lib) == []

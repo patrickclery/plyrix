@@ -26,7 +26,6 @@ from conftest import (
     RunCli,
     StubLrclib,
     cli_env,
-    non_notice_lines,
     parse_counts,
     sidecars_in,
     snap,
@@ -1365,7 +1364,7 @@ def test_method_invalid_setting_exits_2(
     proc = run_cli(args, env=env)
 
     assert proc.returncode == 2, proc.stderr
-    assert non_notice_lines(proc.stderr) == [
+    assert proc.stderr.splitlines() == [
         b"plyrix: invalid settings: sidecar_method (PLYRIX_SIDECAR_METHOD)"
     ]
     assert sidecars_in(lib) == []

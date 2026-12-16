@@ -23,7 +23,6 @@ from conftest import (
     StubLrclib,
     cli_env,
     copy_track,
-    non_notice_lines,
     settings_for,
     snap,
     state_db_path,
@@ -243,7 +242,7 @@ def test_explain_refuses_a_path_outside_music_root(
 
     assert proc.returncode == 2
     assert proc.stdout == b""
-    [line] = non_notice_lines(proc.stderr)
+    [line] = proc.stderr.splitlines()
     assert line.startswith(b"plyrix: ")
     assert b"music_root" in line
 
@@ -279,7 +278,7 @@ def test_explain_names_no_track_and_exits_1(
 
         assert proc.returncode == 1, (named, proc.stderr)
         assert proc.stdout == b""
-        [line] = non_notice_lines(proc.stderr)
+        [line] = proc.stderr.splitlines()
         assert line.startswith(b"plyrix: ")
     assert stub_lrclib.requests == []
 

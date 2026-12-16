@@ -29,7 +29,6 @@ from conftest import (
     copy_track,
     leaks,
     ledger_rows,
-    non_notice_lines,
     nonzero,
     parse_counts,
     per_format_lib,
@@ -75,8 +74,7 @@ def test_tracer_run_writes_lrc(tmp_path: Path, stub_lrclib: StubLrclib, run_cli:
     assert sidecar.read_bytes() == expected
     assert sorted(path.name for path in track.parent.iterdir()) == ["t.flac", "t.lrc"]
     assert parse_counts(proc.stdout)["written_lrc"] == 1
-    assert b"pre-release" in proc.stderr
-    assert b"copied" in proc.stderr
+    assert proc.stderr == b""
     assert ledger_rows(tmp_path) == [
         ("published", hashlib.sha256(expected).hexdigest(), len(expected), os.fsencode(sidecar))
     ]
@@ -171,7 +169,7 @@ def test_tracer_no_dump_id_warns_once_and_retries(
     first = run_lib(run_cli, stub_lrclib, lib)
 
     assert first.returncode == 0, first.stderr
-    assert non_notice_lines(first.stderr) == []
+    assert first.stderr.splitlines() == []
     assert len(stub_lrclib.requests) == 6
 
     second = run_lib(run_cli, stub_lrclib, lib)
@@ -179,7 +177,7 @@ def test_tracer_no_dump_id_warns_once_and_retries(
     assert second.returncode == 0, second.stderr
     assert nonzero(second.stdout) == {"no_match": 2, "looked_up": 2, "no_match_not_found": 2}
     assert len(stub_lrclib.requests) == 12
-    lines = non_notice_lines(second.stderr)
+    lines = second.stderr.splitlines()
     assert len(lines) == 1
     assert b"PLYRIX_DUMP_ID" in lines[0]
 
@@ -410,7 +408,7 @@ def test_an_outage_stops_the_run_and_records_nothing(
     assert nonzero(proc.stdout) == {"unavailable": 5}
     # A 503 is asked again three times, as that is how LRCLIB says it is overloaded.
     assert len(stub_lrclib.requests) == (20 if status == 503 else 5)
-    lines = non_notice_lines(proc.stderr)
+    lines = proc.stderr.splitlines()
     assert len(lines) == 1
     assert b"LRCLIB" in lines[0]
     assert b"Traceback" not in proc.stderr
@@ -507,7 +505,7 @@ def assert_preflight_stop(
     """Assert exit 1 with one line and no counts, and that the run opened no ledger."""
     assert proc.returncode == 1, proc.stderr
     assert proc.stdout == b""
-    lines = non_notice_lines(proc.stderr)
+    lines = proc.stderr.splitlines()
     assert len(lines) == 1, proc.stderr
     assert lines[0].startswith(b"plyrix: ")
     assert says in lines[0]
@@ -1008,7 +1006,7 @@ def test_output_holds_counts_and_nothing_from_the_library(
     assert proc.returncode == 0, proc.stderr
     assert list(parse_counts(proc.stdout)) == list(ALL_COUNTS)
     assert len(proc.stdout.splitlines()) == len(ALL_COUNTS)
-    assert non_notice_lines(proc.stderr) == []
+    assert proc.stderr.splitlines() == []
     for private in (b"Fixture", b"t.flac", str(lib).encode()):
         assert private not in proc.stdout + proc.stderr
 
@@ -1143,7 +1141,7 @@ def test_root_with_nothing_to_look_at_exits_2(
 
     assert proc.returncode == 2, proc.stderr
     assert proc.stdout == b""
-    lines = non_notice_lines(proc.stderr)
+    lines = proc.stderr.splitlines()
     assert len(lines) == 1, proc.stderr
     assert lines[0].startswith(b"plyrix: ")
     assert b"no audio files" in lines[0]
@@ -1233,7 +1231,7 @@ def test_an_unusable_state_path_exits_2(
     proc = run_lib(run_cli, stub_lrclib, lib, PLYRIX_STATE_DB=str(blocker / "state.db"))
 
     assert proc.returncode == 2
-    assert len(non_notice_lines(proc.stderr)) == 1
+    assert len(proc.stderr.splitlines()) == 1
     assert b"state database" in proc.stderr
     assert b"Traceback" not in proc.stderr
     assert sidecars_in(lib) == []
@@ -3184,7 +3182,7 @@ def test_stale_with_no_dump_id_is_checked_each_run(
         assert nonzero(proc.stdout) == {"synced": 1, "lrc_stale": 1, "looked_up": 1}
         assert len(stub_lrclib.requests) > requests
         assert snap(sidecar) == before
-    warnings = [line for line in non_notice_lines(proc.stderr) if b"dump_id" in line]
+    warnings = [line for line in proc.stderr.splitlines() if b"dump_id" in line]
     assert len(warnings) == 1
 
 

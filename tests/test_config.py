@@ -600,7 +600,7 @@ def test_an_unknown_variable_warns_and_the_run_continues(
 
     assert proc.returncode == 0, proc.stderr
     assert track.with_suffix(".lrc").exists()
-    lines = [line for line in proc.stderr.splitlines() if b"pre-release" not in line]
+    lines = proc.stderr.splitlines()
     assert len(lines) == 1, proc.stderr
     assert shown in lines[0]
     assert CANARY.encode() not in proc.stderr
@@ -636,7 +636,7 @@ def test_a_known_variable_gets_no_warning(
     proc = run_cli(["run", lib], env={"PLYRIX_LRCLIB_URL": stub_lrclib.base_url, name: "[]"})
 
     assert proc.returncode == 0, proc.stderr
-    assert [line for line in proc.stderr.splitlines() if b"pre-release" not in line] == []
+    assert proc.stderr.splitlines() == []
 
 
 def test_the_warning_comes_before_the_error_it_may_explain(tmp_path: Path, run_cli: RunCli) -> None:

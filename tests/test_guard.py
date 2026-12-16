@@ -20,7 +20,6 @@ from conftest import FIXTURES, RunCli, StubLrclib, cli_env, parse_counts, snap
 
 TRIPPED = 42
 EXIT_GUARD_TRIPPED = 70
-NOTICE_WORD = "pre-release"
 SIDECAR_BYTES = b"[00:01.00] invented line\n"
 
 CHILD_START = """
@@ -646,7 +645,7 @@ def test_the_cli_exits_70_with_one_line_when_a_run_trips_the_guard(
     proc = run_cli_child(mode, lib, tmp_path, stub_lrclib)
     assert proc.returncode == EXIT_GUARD_TRIPPED, proc.stderr
     assert tree(lib) == before
-    lines = [line for line in proc.stderr.decode().splitlines() if NOTICE_WORD not in line and line]
+    lines = [line for line in proc.stderr.decode().splitlines() if line]
     assert len(lines) == 1, proc.stderr
     assert "Traceback" not in lines[0]
     assert "tripwire" in lines[0]

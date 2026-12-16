@@ -334,7 +334,7 @@ def test_a_run_while_a_holder_lives_exits_75_and_writes_nothing(
     proc = run_cli(["run", lib], env={"PLYRIX_LRCLIB_URL": stub_lrclib.base_url})
 
     assert proc.returncode == 75
-    lines = [line for line in proc.stderr.splitlines() if b"pre-release" not in line]
+    lines = proc.stderr.splitlines()
     assert lines == [b"another plyrix run is using the state database"]
     assert parse_counts(proc.stdout) == {}
     assert sorted(path.name for path in lib.iterdir()) == before_listing

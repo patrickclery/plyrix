@@ -22,7 +22,6 @@ from conftest import (
     copy_track,
     leaks,
     leave_hot_journal,
-    non_notice_lines,
     nonzero,
     parse_counts,
     sidecars_in,
@@ -342,15 +341,14 @@ def test_dry_run_prints_one_line_saying_nothing_changed(
     proc = dry_run(run_cli, stub_lrclib, lib)
     real = real_run(run_cli, stub_lrclib, lib)
 
-    lines = non_notice_lines(proc.stderr)
+    lines = proc.stderr.splitlines()
     assert len(lines) == 1
     assert lines[0].startswith(b"plyrix:")
     assert b"dry run" in lines[0]
     assert b"nothing" in lines[0]
-    assert b"pre-release" in proc.stderr.splitlines()[0]
     assert all(re.fullmatch(rb"[a-z_]+=\d+", line) for line in proc.stdout.splitlines())
     assert parse_counts(proc.stdout)
-    assert non_notice_lines(real.stderr) == []
+    assert real.stderr.splitlines() == []
 
 
 @pytest.mark.parametrize("flags", [[], ["--verbose"]], ids=["counts", "verbose"])

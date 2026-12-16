@@ -23,7 +23,6 @@ from conftest import (
     cli_env,
     copy_track,
     leaks,
-    non_notice_lines,
     nonzero,
     parse_counts,
     run_lib,
@@ -159,7 +158,7 @@ def test_report_on_a_stopped_run_at_preflight(
 
     assert proc.returncode == 1, proc.stderr
     assert proc.stdout == b""
-    assert len(non_notice_lines(proc.stderr)) == 1
+    assert len(proc.stderr.splitlines()) == 1
     assert not state_db_path(tmp_path).exists()
     found = read_report(path)
     assert found["end_reason"] == "lrclib_unavailable"
@@ -368,7 +367,7 @@ def test_report_that_cant_be_written(
     assert proc.returncode == 3, proc.stderr
     assert parse_counts(proc.stdout)["written_lrc"] == 1
     assert track.with_suffix(".lrc").exists()
-    lines = non_notice_lines(proc.stderr)
+    lines = proc.stderr.splitlines()
     assert lines == [b"plyrix: report_file (PLYRIX_REPORT_FILE) could not be written"]
     assert not (tmp_path / "missing").exists()
 
@@ -386,7 +385,7 @@ def test_report_at_a_folder_leaves_no_temp(
     )
 
     assert proc.returncode == 3, proc.stderr
-    assert non_notice_lines(proc.stderr) == [
+    assert proc.stderr.splitlines() == [
         b"plyrix: report_file (PLYRIX_REPORT_FILE) could not be written"
     ]
     assert temps_of(folder) == []
@@ -406,7 +405,7 @@ def test_report_that_cant_be_written_keeps_a_stopped_runs_exit_code(
     )
 
     assert proc.returncode == 1, proc.stderr
-    lines = non_notice_lines(proc.stderr)
+    lines = proc.stderr.splitlines()
     assert len(lines) == 2
     assert b"report_file" in lines[0]
     assert b"LRCLIB" in lines[1]

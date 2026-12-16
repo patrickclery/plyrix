@@ -29,7 +29,6 @@ from plyrix.domain import Kind, show
 from plyrix.state import db
 
 HELP = "plyrix: time-synced lyrics sidecars for a self-hosted music library."
-NOTICE = "plyrix is pre-release; matching is unverified; run it only on a copied library."
 DRY_RUN = "plyrix: this is a dry run, so nothing will be changed."
 TRIPPED = "plyrix: the write tripwire stopped this run: "
 UNEXPECTED = (
@@ -185,7 +184,7 @@ def run(
         ),
     ] = None,
 ) -> None:
-    """Write .lrc and .txt lyrics sidecars beside the tracks in a copied library, then exit."""
+    """Write .lrc and .txt lyrics sidecars beside the tracks in a music library, then exit."""
     config.warn_unknown_env(os.environ)
     # Only flags the user set, so an unset flag can't hide a variable or the config file.
     flags = {
@@ -216,7 +215,6 @@ def run(
         if not os.path.isdir(folder):
             _stop("plyrix: the library to run on is not a folder", 2)
     guard.install([settings.music_root], read_only=settings.dry_run)
-    typer.echo(NOTICE, err=True)
     if settings.dry_run:
         typer.echo(DRY_RUN, err=True)
     started_at = report.now()
@@ -360,7 +358,6 @@ def _lidarr_hook(config_file: Path | None, progress: _HookProgress) -> None:
     guard.install([settings.music_root], read_only=settings.dry_run)
     # stdout, as Lidarr logs stderr as an error.
     typer.echo(_hook_heading(event))
-    typer.echo(NOTICE)
     try:
         # Lidarr runs the hook after its import has finished, so its own album has no window.
         result = hook.handle(
@@ -554,10 +551,8 @@ def drain(
     if not queued:
         raise typer.Exit(0)
     guard.install([settings.music_root], read_only=settings.dry_run)
-    if not quiet:
-        typer.echo(NOTICE, err=True)
-        if settings.dry_run:
-            typer.echo(DRY_RUN, err=True)
+    if settings.dry_run and not quiet:
+        typer.echo(DRY_RUN, err=True)
     try:
         counts = hook.drain_spool(settings)
     except guard.GuardViolation as violation:
@@ -653,7 +648,6 @@ def watch_command(
     if settings.watch_max_wait < settings.watch_settle:
         _stop(WATCH_MAX_WAIT_TOO_SHORT, 2)
     guard.install([settings.music_root], read_only=True, allow_spawn=True)
-    typer.echo(NOTICE, err=True)
     # Imported here so that every other command, the Lidarr hook included, starts without
     # watchfiles' native extension.
     from plyrix import watch

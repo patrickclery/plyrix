@@ -621,11 +621,6 @@ def tags_with(**fields: object) -> TrackTags:
     return TrackTags(**{**values, **fields})  # type: ignore[arg-type]
 
 
-def non_notice_lines(stderr: bytes) -> list[bytes]:
-    """Return stderr without the pre-release notice."""
-    return [line for line in stderr.splitlines() if b"pre-release" not in line]
-
-
 def sidecars_in(lib: Path) -> list[Path]:
     """Return every lyric sidecar under lib."""
     return [path for path in lib.rglob("*") if path.suffix in (".lrc", ".txt")]
