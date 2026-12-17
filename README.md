@@ -59,7 +59,7 @@ docker compose config --environment |
 mkdir -p config/plyrix
 ```
 
-The first `up -d` builds LRCLIB, then downloads and loads the dump. It prints nothing for hours and looks hung. Follow it with `docker compose logs -f lrclib-setup` in a second terminal. Closing the terminal doesn't stop the download, and running `docker compose up -d` again picks up the wait. Later starts return in seconds, as the setup sees the database and exits.
+The first `up -d` builds LRCLIB, then downloads and loads the dump. It prints nothing for hours and looks hung. Follow it with `docker compose logs -f lrclib-setup` in a second terminal. Its last step before loading, SQLite's quick_check, reads the whole database and can take most of a day on hard disks; `LRCLIB_QUICK_CHECK=0` in `.env` skips it (see [Update variables](#update-variables)). Closing the terminal doesn't stop the download, and running `docker compose up -d` again picks up the wait. Later starts return in seconds, as the setup sees the database and exits.
 
 ```sh
 docker compose up -d
@@ -448,7 +448,7 @@ These are the script's own, read from its environment. The setup script reads th
 | `LRCLIB_READY_TIMEOUT` | Seconds to wait for the search index after a swap | `43200` |
 | `LRCLIB_GET_TIMEOUT` | Seconds to wait for `/api/get` after a swap | `600` |
 | `LRCLIB_POLL_SECONDS` | Seconds between readiness polls | `30` |
-| `LRCLIB_QUICK_CHECK` | `1` runs SQLite's quick_check on the staged database, which reads all of it; `0` skips it | `1` |
+| `LRCLIB_QUICK_CHECK` | `1` runs SQLite's quick_check on the staged database, which reads all of it; `0` skips it, and the other checks still run. The whole verify took 9.5 hours on 2026-12-17 on one install, for the dump of 2026-12-12, at idle IO priority on hard disks under ZFS with `recordsize=16K`. During an update LRCLIB keeps serving the old database meanwhile. | `1` |
 | `LRCLIB_UPDATE_RETRY` | `1` tries a refused or rolled back dump again | `0` |
 | `LRCLIB_KEEP_PREVIOUS_DAYS` | Days to keep the previous database after a swap | `0`, deleted once the new dump is live |
 | `LRCLIB_KEEP_DOWNLOAD` | `1` keeps the download once the new dump is live | `0` |
