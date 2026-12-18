@@ -674,7 +674,7 @@ def test_every_grype_ignore_is_one_cve_at_one_package_version() -> None:
     config = yaml.safe_load((ROOT / ".grype.yaml").read_text(encoding="utf-8"))
     assert set(config) == {"ignore"}
     for rule in config["ignore"]:
-        assert re.fullmatch(r"CVE-\d{4}-\d+", rule["vulnerability"]), rule
+        assert re.fullmatch(r"(CVE|GO)-\d{4}-\d+", rule["vulnerability"]), rule
         assert set(rule) == {"vulnerability", "package"}, rule
         assert set(rule["package"]) == {"name", "version"}, rule
         assert rule["package"]["name"] and str(rule["package"]["version"]), rule

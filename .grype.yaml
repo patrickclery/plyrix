@@ -1,4 +1,23 @@
 # grype reads this from the repo root in CI's image job and in release.yml's image-check and
 # image-publish, so an ignore here loosens the release gate too. Each ignore names the exact
 # package version it covers, so a base-image bump past that version ends the exception by itself.
-ignore: []
+#
+# supercronic v0.2.51 is built with Go 1.27.3 (v0.2.52 with 1.27.4, still affected). In the image
+# it only reads plyrix's own crontab: no metrics listener, no proxy, no JSON from outside. Checked
+# 2026-12-18 against the Go advisories:
+# - CVE-2026-97044 (GO-2026-7051): CPU in IDNA handling of host names in net/http.
+# - CVE-2026-97047 (GO-2026-7052): CPU in httputil.ReverseProxy forwarding many trailers.
+# - CVE-2026-97050 (GO-2026-7038): memory from unused errors in encoding/json decoding.
+ignore:
+  - vulnerability: GO-2026-7051
+    package:
+      name: stdlib
+      version: go1.27.3
+  - vulnerability: GO-2026-7052
+    package:
+      name: stdlib
+      version: go1.27.3
+  - vulnerability: GO-2026-7038
+    package:
+      name: stdlib
+      version: go1.27.3
