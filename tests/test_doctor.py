@@ -867,14 +867,14 @@ def test_the_exact_need_never_falls_below_the_measured_peak(
     assert doctor.space_check(tmp_path, DUMP, MEASURED_SIZE, MEASURED_UNPACKED).level is Level.OK
 
 
-# Classic's sizes (999.1-CONTEXT.md D-08, read 2026-12-20, dumps of 2026-12-12): the download from
-# the listing, the unpacked size from the header, and their sum with the full dump's measured index
-# overhead, which is computed, not measured. 999.1-04 replaces the peak with a measured one.
+# Classic's sizes (999.1-CONTEXT.md D-08, dumps of 2026-12-12): the download from the listing, the
+# unpacked size from the header, both read 2026-12-20, and the first-load peak measured the same
+# day (999.1-CLASSIC-MEASURE.md: 183,351,653,267 bytes apparent).
 CLASSIC_DUMP = "lrclib-db-dump-classic-20261212T131152Z.sqlite3.gz"
 FULL_DUMP = "lrclib-db-dump-20261212T131152Z.sqlite3.gz"
 CLASSIC_SIZE = 33_869_399_380
 CLASSIC_UNPACKED = 147_141_771_264
-CLASSIC_PEAK = 183_449_145_360
+CLASSIC_PEAK = 183_351_653_267
 
 
 def test_the_exact_need_never_falls_below_the_classic_peak(
@@ -903,7 +903,7 @@ def test_a_classic_first_load_needs_the_classic_room(
     fits = doctor.space_check(tmp_path, variant=doctor.CLASSIC)
     assert (fits.level, fits.exit_code) == (Level.OK, 0)
     assert doctor.CLASSIC_FIRST_LOAD in fits.message
-    assert "computed" in fits.message
+    assert "measured" in fits.message and "computed" not in fits.message
     _free(monkeypatch, CLASSIC_FIRST_LOAD_BYTES - 1)
     short = doctor.space_check(tmp_path, variant=doctor.CLASSIC)
     assert (short.level, short.exit_code) == (Level.FAIL, 1)
@@ -943,7 +943,7 @@ def test_the_dump_named_decides_the_room(tmp_path: Path) -> None:
     args = ("--lrclib-data", tmp_path, "--dump")
     classic = patched_doctor(tmp_path, CLASSIC_FIRST_LOAD_BYTES, *args, CLASSIC_DUMP)
     assert classic.returncode == 0, classic.stdout + classic.stderr
-    assert b"computed" in classic.stdout
+    assert b"measured" in classic.stdout and b"computed" not in classic.stdout
     full = patched_doctor(tmp_path, CLASSIC_FIRST_LOAD_BYTES, *args, FULL_DUMP)
     assert full.returncode == 1, full.stdout + full.stderr
     assert b"about 490 GB" in full.stdout

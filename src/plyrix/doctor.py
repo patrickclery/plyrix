@@ -42,19 +42,20 @@ UPDATE_NEED = (
     "the download left, plus the decompressed database from its header, plus 3 GB for the "
     "search index (2.4 GB while it was built on one install, measured 2026-12-15)"
 )
-# The Classic dump of 2026-12-12 (999.1-CONTEXT.md D-08), whose figures are computed, not measured,
-# until 999.1-04 has a measured first load. The download is 33,869,399,380 bytes (the listing) and
-# the unpacked database 147,141,771,264 bytes (35,923,284 pages of 4096, from the header), both
-# read 2026-12-20. The full dump's search index added 2,437,974,716 bytes at its peak, measured
-# 2026-12-15, so the peak is 183,449,145,360 bytes, 183.4 GB, rounded up to the next 10 GB here.
-# CLASSIC_DOWNLOAD_BYTES is the download rounded down to a whole GB. This block is the only place
-# a measured Classic peak replaces these.
+# Measured on one install on 2026-12-20, with the Classic dump of 2026-12-12
+# (999.1-CLASSIC-MEASURE.md, 999.1-CONTEXT.md D-08): a first load peaked at 183,351,653,267 bytes
+# apparent, 183.4 GB, with the 33,869,399,380-byte download kept until LRCLIB was ready, the
+# 147,141,771,264-byte unpacked database and a search index that added 2,340,482,623 bytes. The
+# sampler ran every 30 seconds, so the peak is the larger of its last sample and the reading taken
+# when the search answered. It is rounded up to the next 10 GB here. On ZFS with lz4 and
+# recordsize=16K the same peak took 111,939,030,528 bytes on disk. CLASSIC_DOWNLOAD_BYTES is the
+# download rounded down to a whole GB. The index took less than the 3 GB allowance, so the allowance
+# is Full's.
 CLASSIC_DOWNLOAD_BYTES = 33 * 10**9
 CLASSIC_FIRST_LOAD_BYTES = 190 * 10**9
 CLASSIC_FIRST_LOAD = (
-    "about 190 GB for the classic dump (computed, not measured, from its 33.9 GB download and "
-    "147.1 GB unpacked database read 2026-12-20, plus the 2.4 GB the full dump's search index "
-    "added at its first-load peak, measured 2026-12-15)"
+    "about 190 GB for the classic dump (the peak measured on one install on 2026-12-20, with the "
+    "download kept until LRCLIB is ready; ZFS with lz4 and recordsize=16K used 111.9 GB)"
 )
 CLASSIC_INDEX_ALLOWANCE_BYTES = INDEX_ALLOWANCE_BYTES
 CLASSIC_UPDATE_NEED = UPDATE_NEED

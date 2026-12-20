@@ -49,15 +49,15 @@ UNIQUENESS = re.compile(
 )
 
 DISK = "04-DISK-MEASURE.md (Phase 4, measured 2026-12-15 on one install, dump of 2026-12-12)"
-# The two editions' sizes (999.1-CONTEXT.md), the dumps of 2026-12-12. The classic peak is computed
-# until 999.1-04 has a measured one; a source note says which.
+# The two editions' sizes (999.1-CONTEXT.md), the dumps of 2026-12-12, and Classic's first load,
+# measured on one install (999.1-CLASSIC-MEASURE.md); a source note says which and when.
 LISTING = (
     "999.1-CONTEXT.md research (read 2026-12-20 from LRCLIB's dump listing and each dump's "
     "SQLite header)"
 )
-COMPUTED = (
-    "999.1-CONTEXT.md D-08 (computed 2026-12-20 from the classic sizes read that day and the "
-    "full dump's index overhead measured 2026-12-15)"
+CLASSIC = (
+    "999.1-CLASSIC-MEASURE.md (999.1-04, measured 2026-12-20 on one install, classic dump of "
+    "2026-12-12, ZFS with lz4 and recordsize=16K)"
 )
 
 # Every number public text may hold, normalised, with its source. Only facts about LRCLIB's dump,
@@ -76,8 +76,10 @@ ALLOWED: dict[str, str] = {
     "33.9 GB": f"{LISTING}, classic download",
     "147.1 GB": f"{LISTING}, classic unpacked",
     "408.4 GB": f"{LISTING}, full unpacked",
-    "2.4 GB": f"{DISK}, the search index's share of the first-load peak",
-    "183.4 GB": f"{COMPUTED}, classic first-load peak, apparent",
+    "183.4 GB": f"{CLASSIC}, classic first-load peak, apparent",
+    "111.9 GB": f"{CLASSIC}, classic first-load peak, on disk on ZFS with lz4",
+    "149.5 GB": f"{CLASSIC}, classic loaded, apparent",
+    "78.0 GB": f"{CLASSIC}, classic loaded, on disk on ZFS with lz4",
     # Image sizes, two measures: as `docker images` reports them, then Docker 29's content sizes.
     "307 MB": f"{DISK}, plyrix image, docker images",
     "43.4 MB": f"{DISK}, LRCLIB image, docker images",

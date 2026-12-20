@@ -110,6 +110,9 @@ def test_every_allowed_number_has_a_source() -> None:
         if "999.1-CONTEXT.md" in source:
             assert SOURCE_NOTE.search(source), value
             continue
+        if "999.1-CLASSIC-MEASURE.md" in source:
+            assert re.search(r"measured \d{4}-\d{2}-\d{2}\b", source), value
+            continue
         assert "04-RESULTS.md" in source, value
         assert "evidence/04-0" in source, value
 
@@ -162,11 +165,11 @@ def test_doctors_download_cap_is_the_measured_download_rounded_down() -> None:
 
 
 def classic_gb(label: str) -> float:
-    """Read one classic or full dump figure, in GB, from the entry sourced to 999.1-CONTEXT.md."""
+    """Read one classic or full dump figure, in GB, from an entry sourced to a 999.1 record."""
     found = [
         float(value.split()[0])
         for value, source in checker.ALLOWED.items()
-        if "999.1-CONTEXT.md" in source and source.endswith(f", {label}") and value.endswith("GB")
+        if "999.1-" in source and source.endswith(f", {label}") and value.endswith("GB")
     ]
     assert len(found) == 1, label
     return found[0]
@@ -449,11 +452,12 @@ def disk_space_blocks() -> list[str]:
 
 def test_the_readme_and_the_site_lead_with_classic() -> None:
     warning = readme_warning()
-    for fact in ("Classic", "33.9 GB", "147.1 GB", "LRCLIB_DUMP_VARIANT", "computed"):
+    for fact in ("Classic", "33.9 GB", "147.1 GB", "LRCLIB_DUMP_VARIANT", "measured 2026-12-20"):
         assert fact in warning, fact
     assert "plyrix is for people with a lot of disk space" in warning
     assert f"{classic_gb('classic first-load peak, apparent')} GB" in warning
-    # Classic's peak is computed, never called measured.
+    # Classic's peak was measured, so nothing in the warning calls it computed.
+    assert "computed" not in warning and "not yet measured" not in warning
     assert "measured 2026-12-15" in warning and "Full" in warning
     table = disk_space_blocks()[2].splitlines()
     assert table[0].startswith("| What")
@@ -465,7 +469,9 @@ def test_the_readme_and_the_site_lead_with_classic() -> None:
 def test_the_full_note_follows_the_disk_space_table() -> None:
     found = disk_space_blocks()
     assert found[2].startswith("| What")
-    assert "computed" in found[3] and "read 2026-12-20" in found[3]
+    assert "measured 2026-12-20" in found[3] and "read 2026-12-20" in found[3]
+    assert "recordsize=16K" in found[3] and "recordsize=128K" in found[3]
+    assert "computed" not in found[3]
     note = flat(found[4])
     for fact in (
         "LRCLIB_DUMP_VARIANT=full",
