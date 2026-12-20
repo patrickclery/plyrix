@@ -730,18 +730,33 @@ def lrclib_check(
     retry: Annotated[
         bool, typer.Option("--retry", help="Try a dump that was refused or rolled back again.")
     ] = False,
+    variant: Annotated[
+        str | None,
+        typer.Option(
+            "--variant",
+            metavar="classic|full",
+            help="Which edition to follow (default: the live dump's edition).",
+        ),
+    ] = None,
     config_file: Annotated[
         Path | None, typer.Option("--config", help="TOML config file to read.")
     ] = None,
 ) -> None:
-    """Say whether the dump listing names a newer dump LRCLIB can serve. Downloads nothing."""
+    """Say whether the dump listing names a dump LRCLIB can serve in place of the live one.
+
+    Unset, --variant follows the live dump's edition, so an install is never switched silently;
+    set, it wins, and the newest dump of that edition is named when it is not older than the live
+    one. Downloads nothing.
+    """
+    if variant is not None and variant not in doctor.VARIANTS:
+        _stop("plyrix: --variant must be classic or full", 2)
     if not dbupdate.usable_listing_url(listing):
         _stop("plyrix: --listing must be an http or https URL with a host", 2)
     if not dbupdate.usable_listing_url(base):
         _stop("plyrix: --base must be an http or https URL with a host", 2)
     settings = _update_settings(config_file)
     try:
-        result = dbupdate.check(settings, listing, base, retry)
+        result = dbupdate.check(settings, listing, base, retry, variant)
     except db.StateError as error:
         _stop(error.message, error.exit_code)
     _stop_if_tripped()

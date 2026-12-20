@@ -12,9 +12,12 @@
 #      DIR/.plyrix-update.lock, so two updates never overlap. Then finish or undo a swap that a
 #      crash left part way, from DIR/.plyrix-update.journal, and remove a kept previous database
 #      once LRCLIB_KEEP_PREVIOUS_DAYS have passed.
-#   2. Run `$PLYRIX lrclib-check --listing URL --base URL`, one small GET of the dump listing. When
-#      it names no dump newer than the live one, or the listing fails or changes shape, print one
-#      line and exit 0 with nothing downloaded or changed. For a newer dump it reads the first
+#   2. Run `$PLYRIX lrclib-check --listing URL --base URL`, one small GET of the dump listing. It
+#      checks one edition: LRCLIB_DUMP_VARIANT's when set, else the live dump's, so an install is
+#      never switched between Classic and Full unless the setting says so. Setting it to the other
+#      edition loads that edition's newest dump when it is not older than the live one. When the
+#      check names no such dump, or the listing fails or changes shape, print one line and exit 0
+#      with nothing downloaded or changed. For a newer dump it reads the first
 #      64 KB, and a dump whose SQLite version the pinned LRCLIB can't serve is refused (exit 1)
 #      before anything else is fetched.
 #   3. Run `$PLYRIX doctor` with the dump's name, size and decompressed size, which needs room
@@ -50,6 +53,7 @@
 #                        lrclib_url and state_db as for a run
 #   LRCLIB_DUMP_LISTING  the dump listing (default: the one LRCLIB's db-dumps page reads)
 #   LRCLIB_DUMP_BASE     where dumps are fetched (default: https://db-dumps.lrclib.net)
+#   LRCLIB_DUMP_VARIANT  classic or full: the edition to follow (default: the live dump's)
 #   LRCLIB_STOP, LRCLIB_START  commands that stop and start LRCLIB (default: docker compose)
 #   LRCLIB_QUICK_CHECK   1 runs SQLite's quick_check on the staged database (default), 0 skips it
 #   LRCLIB_UPDATE_RETRY  1 tries a dump that was refused or rolled back again (default: 0, never)
@@ -119,6 +123,9 @@ db=$LRCLIB_DATA/db.sqlite3
 rc=0
 check_args=(--listing "$listing" --base "$base")
 [ "$retry" -eq 0 ] || check_args+=(--retry)
+# Unset, no variant is passed and the check follows the live dump's edition, so an update never
+# switches one silently.
+[ -z "$dump_variant" ] || check_args+=(--variant "$dump_variant")
 verdict=$("${plyrix_cmd[@]}" lrclib-check "${check_args[@]}") || rc=$?
 case $rc in
   0) ;;
@@ -139,7 +146,7 @@ if [ "$word" != update ] || [ -n "${extra:-}" ] ||
   ! [[ ${version:-} =~ ^[0-9]{1,3}$ ]]; then
   dump_fail "plyrix lrclib-check printed a line this script can't use, so nothing was changed"
 fi
-echo "lrclib-update: $name is newer than the live dump, so it will be loaded"
+echo "lrclib-update: $name will be loaded in place of the live dump"
 
 # 3. room for it, before anything is fetched. A kept previous database goes first, as the live
 # one is now what a rollback would go back to.

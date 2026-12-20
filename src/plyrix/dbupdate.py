@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 import requests
 
 from plyrix import config, dumps, matching
-from plyrix.doctor import DUMP_NAME, variant_of
+from plyrix.doctor import CLASSIC, DUMP_NAME, variant_of
 from plyrix.state import db, lrclib_db
 
 NONE = "none"
@@ -93,35 +93,70 @@ def _live_name(settings: config.Settings, conn: db.Connection) -> str | None:
     return None
 
 
-def check(
-    settings: config.Settings, listing_url: str, base_url: str, retry: bool = False
-) -> CheckResult:
-    """Say whether the listing names a dump newer than the live one that LRCLIB can serve.
+def variant_in_force(given: str | None, live: str | None) -> str:
+    """Return the edition an update follows: the one given, else the live dump's, else classic.
 
-    Newer means a later time in the name: neither the upload time nor the listing's order counts.
-    With no live dump known, the verdict is UNKNOWN, as a dump LRCLIB already holds must not be
-    downloaded again by guesswork. A newer dump's first 64 KB are read to check its SQLite
-    version against the pinned LRCLIB's before anything else is fetched (D-06, D-15).
+    An unset setting follows the live dump, so an install on Full is never moved to Classic, or the
+    other way, by an upgrade of plyrix (D-03).
+    """
+    if given is not None:
+        return given
+    if live is not None:
+        return variant_of(live)
+    return CLASSIC
+
+
+def check(
+    settings: config.Settings,
+    listing_url: str,
+    base_url: str,
+    retry: bool = False,
+    variant: str | None = None,
+) -> CheckResult:
+    """Say whether the listing names a dump to load in place of the live one that LRCLIB can serve.
+
+    The edition in force is variant when given, else the live dump's (variant_in_force). Within
+    the live dump's edition, newer means a later time in the name: neither the upload time nor the
+    listing's order counts. A switch to the other edition takes its newest dump when that is of the
+    live dump's time or later, as two editions of one timestamp are two dumps (D-06), and an
+    earlier one waits, so a switch never goes back in time. Only the edition in force is read, and
+    with none of it listed the verdict is NONE, never the other edition (D-04). With no live dump
+    known, the verdict is UNKNOWN, as a dump LRCLIB already holds must not be downloaded again by
+    guesswork. A dump's first 64 KB are read to check its SQLite version against the pinned
+    LRCLIB's before anything else is fetched (D-06, D-15).
     """
     conn = db.connect_snapshot(settings.state_db)
     try:
-        return _check(settings, conn, listing_url, base_url, retry)
+        return _check(settings, conn, listing_url, base_url, retry, variant)
     finally:
         conn.close()
 
 
 def _check(
-    settings: config.Settings, conn: db.Connection, listing_url: str, base_url: str, retry: bool
+    settings: config.Settings,
+    conn: db.Connection,
+    listing_url: str,
+    base_url: str,
+    retry: bool,
+    variant: str | None,
 ) -> CheckResult:
     live = _live_name(settings, conn)
     if live is None:
         return CheckResult(UNKNOWN)
+    edition = variant_in_force(variant, live)
     session = dumps.new_session()
-    found = dumps.read_listing(session, listing_url, variant_of(live))
+    found = dumps.read_listing(session, listing_url, edition)
     if found.newest is None:
         return CheckResult(NONE, message=f"plyrix: {found.problem}, so there is no update")
     name = found.newest.key
-    if dumps.dump_time(name) <= dumps.dump_time(live):
+    switching = edition != variant_of(live)
+    if switching and dumps.dump_time(name) < dumps.dump_time(live):
+        return CheckResult(
+            NONE,
+            message=f"plyrix: the newest {edition} dump is older than the live dump, so the "
+            "switch waits for a newer one",
+        )
+    if not switching and dumps.dump_time(name) <= dumps.dump_time(live):
         message = None
         if found.truncated:
             message = "plyrix: the listing was cut short and names no newer dump"

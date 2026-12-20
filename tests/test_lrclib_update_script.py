@@ -38,6 +38,9 @@ PLYRIX = Path(sys.executable).parent / "plyrix"
 OLD = "lrclib-db-dump-20261030T182259Z.sqlite3.gz"
 NEW = "lrclib-db-dump-20261201T000000Z.sqlite3.gz"
 OLDER = "lrclib-db-dump-20260901T000000Z.sqlite3.gz"
+# The Classic edition of NEW's and of OLD's own timestamp: a different dump of the same time (D-06).
+CLASSIC_NEW = "lrclib-db-dump-classic-20261201T000000Z.sqlite3.gz"
+CLASSIC_OLD = "lrclib-db-dump-classic-20261030T182259Z.sqlite3.gz"
 
 pytestmark = pytest.mark.skipif(shutil.which("curl") is None, reason="curl is not on PATH")
 
@@ -195,6 +198,76 @@ def test_a_newer_dump_is_loaded_and_recorded_live(update: Update) -> None:
     assert update.lib_snaps() == library
     # The download is deleted once LRCLIB serves it.
     assert not (update.data / "dl" / NEW).exists()
+
+
+def offer_both_editions(update: Update) -> None:
+    """List NEW and its Classic edition, both serving the fixture's new database."""
+    payload = gz_bytes(update.new_db)
+    update.server.dumps[NEW] = payload
+    update.server.dumps[CLASSIC_NEW] = payload
+    update.server.listing_body = listing(
+        listed(NEW, len(payload)), listed(CLASSIC_NEW, len(payload))
+    )
+
+
+def requested(update: Update, name: str) -> bool:
+    return any(path == f"/{name}" for _, path, _ in update.server.requests)
+
+
+def test_an_unset_variant_keeps_a_full_install_on_full(update: Update) -> None:
+    update.remember_old()
+    offer_both_editions(update)
+
+    proc = update.run()
+
+    assert proc.returncode == 0, proc.stderr
+    assert update.dump_statuses() == [(OLD, "previous"), (NEW, "live")]
+    assert not requested(update, CLASSIC_NEW)
+
+
+def test_an_unset_variant_follows_a_full_dump_id_with_no_live_row(update: Update) -> None:
+    # No remember_old(): the ledger has no live row, and PLYRIX_DUMP_ID=OLD, a Full name, is the
+    # only record of the live dump, as on a v0.1.0 install that never recorded it (D-03).
+    offer_both_editions(update)
+
+    proc = update.run()
+
+    assert proc.returncode == 0, proc.stderr
+    assert update.dump_statuses() == [(OLD, "previous"), (NEW, "live")]
+    assert not requested(update, CLASSIC_NEW)
+
+
+def test_a_classic_variant_switches_a_full_install(update: Update) -> None:
+    update.remember_old()
+    offer_both_editions(update)
+
+    proc = update.run(LRCLIB_DUMP_VARIANT="classic")
+
+    assert proc.returncode == 0, proc.stderr
+    assert update.dump_statuses() == [(OLD, "previous"), (CLASSIC_NEW, "live")]
+    assert update.diff_of(CLASSIC_NEW) == ("complete", 30)
+    assert not requested(update, NEW)
+
+
+def test_a_switch_takes_the_other_editions_dump_of_the_live_timestamp(update: Update) -> None:
+    update.remember_old()
+    payload = gz_bytes(update.new_db)
+    update.server.dumps[CLASSIC_OLD] = payload
+    update.server.listing_body = listing(listed(CLASSIC_OLD, len(payload)))
+
+    # With the setting absent the live dump stays Full, and no Full dump is newer.
+    proc = update.run()
+
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.splitlines() == ["lrclib-update: no newer dump; nothing changed"]
+    assert update.dump_statuses() == [(OLD, "live")]
+    assert not requested(update, CLASSIC_OLD)
+
+    # Set, the setting wins: the same timestamp in the other edition is another dump.
+    proc = update.run(LRCLIB_DUMP_VARIANT="classic")
+
+    assert proc.returncode == 0, proc.stderr
+    assert update.dump_statuses() == [(OLD, "previous"), (CLASSIC_OLD, "live")]
 
 
 @pytest.mark.parametrize("listed_name", [OLD, OLDER])
