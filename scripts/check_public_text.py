@@ -69,8 +69,12 @@ ALLOWED: dict[str, str] = {
     "12.2 MB": f"{DISK}, LRCLIB image, content size",
     # Behaviour constants.
     "64 KB": "behaviour constant: plyrix.dumps.PROBE_BYTES, the dump header probe",
-    "490 GB": "behaviour constant: plyrix.doctor.FIRST_LOAD_BYTES, the 489.6 GB peak rounded up",
-    "78 GB": "behaviour constant: plyrix.doctor.DOWNLOAD_BYTES, the 78.8 GB download rounded down",
+    "490 GB": (
+        "behaviour constant: plyrix.doctor.FULL_FIRST_LOAD_BYTES, the 489.6 GB peak rounded up"
+    ),
+    "78 GB": (
+        "behaviour constant: plyrix.doctor.FULL_DOWNLOAD_BYTES, the 78.8 GB download rounded down"
+    ),
     "3 GB": "behaviour constant: plyrix.doctor.INDEX_ALLOWANCE_BYTES, the search index allowance",
 }
 

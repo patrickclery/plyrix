@@ -24,13 +24,14 @@ from plyrix.mounts import read_mountinfo as read_mountinfo
 # Measured on one install on 2026-12-15, with the dump of 2026-12-12 (04-DISK-MEASURE.md): a first
 # load peaked at 489.6 GB apparent, with the 78.8 GB download kept until LRCLIB was ready and its
 # search index built, rounded up to the next 10 GB here. On ZFS with lz4 the same peak took
-# 210.5 GB on disk. DOWNLOAD_BYTES is that download rounded down to a whole GB, and caps what a
-# download already in dl counts for.
-DOWNLOAD_BYTES = 78 * 10**9
-FIRST_LOAD_BYTES = 490 * 10**9
-FIRST_LOAD = (
-    "about 490 GB (the peak measured on one install on 2026-12-15, with the download kept until "
-    "LRCLIB is ready; a compressing filesystem such as ZFS with lz4 used 210.5 GB)"
+# 210.5 GB on disk. FULL_DOWNLOAD_BYTES is that download rounded down to a whole GB, and caps what
+# a download already in dl counts for. These are the full dump's figures.
+FULL_DOWNLOAD_BYTES = 78 * 10**9
+FULL_FIRST_LOAD_BYTES = 490 * 10**9
+FULL_FIRST_LOAD = (
+    "about 490 GB for the full dump (the peak measured on one install on 2026-12-15, with the "
+    "download kept until LRCLIB is ready; a compressing filesystem such as ZFS with lz4 used "
+    "210.5 GB)"
 )
 # Room for the search index LRCLIB builds after an update. That load peaked 438,007,653 bytes
 # above the exact need with a 2 GB allowance (the download, the decompressed database and 2 GB):
@@ -41,6 +42,22 @@ UPDATE_NEED = (
     "the download left, plus the decompressed database from its header, plus 3 GB for the "
     "search index (2.4 GB while it was built on one install, measured 2026-12-15)"
 )
+# The Classic dump of 2026-12-12 (999.1-CONTEXT.md D-08), whose figures are computed, not measured,
+# until 999.1-04 has a measured first load. The download is 33,869,399,380 bytes (the listing) and
+# the unpacked database 147,141,771,264 bytes (35,923,284 pages of 4096, from the header), both
+# read 2026-12-20. The full dump's search index added 2,437,974,716 bytes at its peak, measured
+# 2026-12-15, so the peak is 183,449,145,360 bytes, 183.4 GB, rounded up to the next 10 GB here.
+# CLASSIC_DOWNLOAD_BYTES is the download rounded down to a whole GB. This block is the only place
+# a measured Classic peak replaces these.
+CLASSIC_DOWNLOAD_BYTES = 33 * 10**9
+CLASSIC_FIRST_LOAD_BYTES = 190 * 10**9
+CLASSIC_FIRST_LOAD = (
+    "about 190 GB for the classic dump (computed, not measured, from its 33.9 GB download and "
+    "147.1 GB unpacked database read 2026-12-20, plus the 2.4 GB the full dump's search index "
+    "added at its first-load peak, measured 2026-12-15)"
+)
+CLASSIC_INDEX_ALLOWANCE_BYTES = INDEX_ALLOWANCE_BYTES
+CLASSIC_UPDATE_NEED = UPDATE_NEED
 # LRCLIB has published two editions of each dump since 2026-12-12 (https://lrclib.net/db-dumps):
 # Full, named lrclib-db-dump-STAMP.sqlite3.gz, and Classic, with `classic-` before the stamp. A
 # Classic and a Full dump of one timestamp are two different dumps. The shell scripts' dump_name_re
@@ -59,6 +76,35 @@ def variant_of(name: str) -> str:
     if found is None:
         raise ValueError("not a dump's name")
     return CLASSIC if found["variant"] else FULL
+
+
+@dataclass(frozen=True)
+class Room:
+    """What an edition's dump needs: its download cap, first-load room and update allowance."""
+
+    download_bytes: int
+    first_load_bytes: int
+    first_load: str
+    index_allowance_bytes: int
+    update_need: str
+
+
+ROOMS = {
+    CLASSIC: Room(
+        CLASSIC_DOWNLOAD_BYTES,
+        CLASSIC_FIRST_LOAD_BYTES,
+        CLASSIC_FIRST_LOAD,
+        CLASSIC_INDEX_ALLOWANCE_BYTES,
+        CLASSIC_UPDATE_NEED,
+    ),
+    FULL: Room(
+        FULL_DOWNLOAD_BYTES,
+        FULL_FIRST_LOAD_BYTES,
+        FULL_FIRST_LOAD,
+        INDEX_ALLOWANCE_BYTES,
+        UPDATE_NEED,
+    ),
+}
 
 
 _LOCAL = frozenset({"btrfs", "ext2", "ext3", "ext4", "xfs", "zfs", "f2fs", "bcachefs", "jfs"})
@@ -134,29 +180,36 @@ def space_check(
     dump: str | None = None,
     size: int | None = None,
     unpacked: int | None = None,
+    variant: str = CLASSIC,
 ) -> Check:
     """Say whether a dump load fits, less what of the dump named dump is already in dl.
 
-    Only that dump counts, whole or partial, as an older one kept in dl doesn't make room for
-    it. With no name, nothing counts. With size and unpacked, from the listing and the dump's
-    header, the need is exact (D-05): what is left of the download, plus the decompressed
-    database, plus INDEX_ALLOWANCE_BYTES. The old database stays where it is through a swap and
-    its index is renamed, not copied, so neither needs new room. Without them, it is the first
-    load's arithmetic.
+    The edition decides the room: the dump's own, by its name, else variant, Classic by default
+    (D-02, D-07). Only that dump counts, whole or partial, as an older one kept in dl doesn't make
+    room for it. With no name, nothing counts. With size and unpacked, from the listing and the
+    dump's header, the need is exact (D-05): what is left of the download, plus the decompressed
+    database, plus the edition's index allowance. The old database stays where it is through a
+    swap and its index is renamed, not copied, so neither needs new room. Without them, it is the
+    first load's arithmetic.
     """
+    room = ROOMS[variant_of(dump) if dump is not None else variant]
     stats = os.statvfs(directory)
     free = stats.f_bavail * stats.f_frsize
     if size is not None and unpacked is not None:
-        downloaded = min(_downloaded(directory / "dl", dump), size) if dump is not None else 0
-        need = max(size - downloaded, 0) + unpacked + INDEX_ALLOWANCE_BYTES
-        message = f"{_gb(free)} free; this update needs {_gb(need)}: {UPDATE_NEED}"
+        downloaded = (
+            min(_downloaded(directory / "dl", dump, room.download_bytes), size)
+            if dump is not None
+            else 0
+        )
+        need = max(size - downloaded, 0) + unpacked + room.index_allowance_bytes
+        message = f"{_gb(free)} free; this update needs {_gb(need)}: {room.update_need}"
         if free < need:
             return Check("lrclib_data", Level.FAIL, f"not enough space: {message}", 1)
         return Check("lrclib_data", Level.OK, message)
-    downloaded = _downloaded(directory / "dl", dump) if dump is not None else 0
-    need = max(FIRST_LOAD_BYTES - downloaded, 0)
+    downloaded = _downloaded(directory / "dl", dump, room.download_bytes) if dump is not None else 0
+    need = max(room.first_load_bytes - downloaded, 0)
     already = f", less {_gb(downloaded)} already downloaded" if downloaded else ""
-    message = f"{_gb(free)} free; a first dump load needs {FIRST_LOAD}{already}"
+    message = f"{_gb(free)} free; a first dump load needs {room.first_load}{already}"
     if free < need:
         return Check("lrclib_data", Level.FAIL, f"not enough space: {message}", 1)
     return Check("lrclib_data", Level.OK, message)
@@ -168,8 +221,11 @@ def lrclib_data_checks(
     dump: str | None = None,
     size: int | None = None,
     unpacked: int | None = None,
+    variant: str = CLASSIC,
 ) -> list[Check]:
     """Check LRCLIB's data folder before a dump is downloaded into it, changing nothing.
+
+    The edition decides the room asked for: the named dump's, else variant.
 
     Writability only warns, as a read-only view of the folder, such as a container's, can't speak
     for the user the setup script runs as, which checks it for itself.
@@ -187,7 +243,7 @@ def lrclib_data_checks(
             "the folder can't be written from here; the setup script checks it as its own user",
         )
     filesystem = filesystem_check("lrclib_data", os.fsencode(directory), mountinfo, "the folder")
-    return [writable, filesystem, space_check(directory, dump, size, unpacked)]
+    return [writable, filesystem, space_check(directory, dump, size, unpacked, variant)]
 
 
 def music_root_check(root: Path) -> Check:
@@ -401,14 +457,14 @@ def _inside(path: bytes, root: bytes) -> bool:
     return root == b"/" or path == root or path.startswith(root.rstrip(b"/") + b"/")
 
 
-def _downloaded(folder: Path, dump: str) -> int:
-    """Return how much of a dump is in folder, whole or partial, up to a dump's size."""
+def _downloaded(folder: Path, dump: str, cap: int) -> int:
+    """Return how much of a dump is in folder, whole or partial, up to the edition's cap."""
     sizes = [
         found.stat().st_size
         for found in (folder / dump, folder / f"{dump}.part")
         if found.is_file()
     ]
-    return min(max(sizes, default=0), DOWNLOAD_BYTES)
+    return min(max(sizes, default=0), cap)
 
 
 def _gb(size: int) -> str:

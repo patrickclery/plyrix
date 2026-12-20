@@ -1380,6 +1380,17 @@ def doctor_command(
             help="With --dump and --size, the decompressed database's size from its header.",
         ),
     ] = None,
+    variant: Annotated[
+        str | None,
+        typer.Option(
+            "--variant",
+            metavar="classic|full",
+            help=(
+                "With --lrclib-data, the edition a first load is checked for; a name given to "
+                "--dump decides it."
+            ),
+        ),
+    ] = None,
 ) -> None:
     """Check the config, library, state database disk, LRCLIB and Plex before a run."""
     if (size is None) != (unpacked is None):
@@ -1392,6 +1403,14 @@ def doctor_command(
         _finish_doctor(
             [doctor.Check("lrclib_data", doctor.Level.FAIL, "--dump needs --lrclib-data", 2)]
         )
+    if variant is not None and variant not in doctor.VARIANTS:
+        _finish_doctor(
+            [doctor.Check("lrclib_data", doctor.Level.FAIL, "--variant must be classic or full", 2)]
+        )
+    if variant is not None and lrclib_data is None:
+        _finish_doctor(
+            [doctor.Check("lrclib_data", doctor.Level.FAIL, "--variant needs --lrclib-data", 2)]
+        )
     if lrclib_data is not None:
         # The setup script runs this before LRCLIB exists, and maybe before plyrix is configured.
         if not lrclib_data:
@@ -1402,10 +1421,24 @@ def doctor_command(
             _finish_doctor(
                 [doctor.Check("lrclib_data", doctor.Level.FAIL, "--dump isn't a dump's name", 2)]
             )
+        if dump is not None and variant is not None and doctor.variant_of(dump) != variant:
+            _finish_doctor(
+                [
+                    doctor.Check(
+                        "lrclib_data",
+                        doctor.Level.FAIL,
+                        "--variant doesn't match the dump named by --dump",
+                        2,
+                    )
+                ]
+            )
+        edition = doctor.variant_of(dump) if dump is not None else variant or doctor.CLASSIC
         directory = Path(os.path.abspath(lrclib_data))
         guard.install([directory], read_only=True)
         _finish_doctor(
-            doctor.lrclib_data_checks(directory, doctor.read_mountinfo(), dump, size, unpacked)
+            doctor.lrclib_data_checks(
+                directory, doctor.read_mountinfo(), dump, size, unpacked, edition
+            )
         )
     config.warn_unknown_env(os.environ)
     flags = {

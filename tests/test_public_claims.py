@@ -147,23 +147,23 @@ def test_doctors_first_load_is_the_measured_peak_rounded_up() -> None:
     import plyrix.doctor
 
     peak = measured_gb("first-load peak, apparent")
-    assert plyrix.doctor.FIRST_LOAD_BYTES == math.ceil(peak / 10) * 10 * 10**9
-    assert plyrix.doctor.FIRST_LOAD_BYTES % (10 * 10**9) == 0
-    assert plyrix.doctor.FIRST_LOAD_BYTES >= peak * 10**9
+    assert plyrix.doctor.FULL_FIRST_LOAD_BYTES == math.ceil(peak / 10) * 10 * 10**9
+    assert plyrix.doctor.FULL_FIRST_LOAD_BYTES % (10 * 10**9) == 0
+    assert plyrix.doctor.FULL_FIRST_LOAD_BYTES >= peak * 10**9
 
 
 def test_doctors_download_cap_is_the_measured_download_rounded_down() -> None:
     import plyrix.doctor
 
-    assert plyrix.doctor.DOWNLOAD_BYTES == math.floor(measured_gb("download")) * 10**9
+    assert plyrix.doctor.FULL_DOWNLOAD_BYTES == math.floor(measured_gb("download")) * 10**9
 
 
 def test_every_doctor_constant_in_the_allow_list_is_its_value() -> None:
     import plyrix.doctor
 
     stated = {
-        "plyrix.doctor.FIRST_LOAD_BYTES": plyrix.doctor.FIRST_LOAD_BYTES,
-        "plyrix.doctor.DOWNLOAD_BYTES": plyrix.doctor.DOWNLOAD_BYTES,
+        "plyrix.doctor.FULL_FIRST_LOAD_BYTES": plyrix.doctor.FULL_FIRST_LOAD_BYTES,
+        "plyrix.doctor.FULL_DOWNLOAD_BYTES": plyrix.doctor.FULL_DOWNLOAD_BYTES,
         "plyrix.doctor.INDEX_ALLOWANCE_BYTES": plyrix.doctor.INDEX_ALLOWANCE_BYTES,
     }
     for value, source in checker.ALLOWED.items():

@@ -22,7 +22,13 @@ from conftest import (
     state_db_path,
 )
 from plyrix import doctor, health, lrclib, mounts, plex, report
-from plyrix.doctor import DOWNLOAD_BYTES, FIRST_LOAD_BYTES, Level
+from plyrix.doctor import (
+    CLASSIC_DOWNLOAD_BYTES,
+    CLASSIC_FIRST_LOAD_BYTES,
+    FULL_DOWNLOAD_BYTES,
+    FULL_FIRST_LOAD_BYTES,
+    Level,
+)
 
 GB = 10**9
 # Invented mounts only, under /srv. Field 5 is the mount point, and the fstype follows " - ".
@@ -170,13 +176,13 @@ DUMP = "lrclib-db-dump-20261030T182259Z.sqlite3.gz"
 
 def test_first_load_bytes_is_the_measured_peak_rounded_up() -> None:
     # 489.6 GB apparent at the peak of one measured first load, rounded up to the next 10 GB.
-    assert FIRST_LOAD_BYTES == 490 * GB
-    assert DOWNLOAD_BYTES == 78 * GB
+    assert FULL_FIRST_LOAD_BYTES == 490 * GB
+    assert FULL_DOWNLOAD_BYTES == 78 * GB
 
 
 def test_enough_space_passes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    _free(monkeypatch, FIRST_LOAD_BYTES)
-    check = doctor.space_check(tmp_path)
+    _free(monkeypatch, FULL_FIRST_LOAD_BYTES)
+    check = doctor.space_check(tmp_path, variant=doctor.FULL)
     assert (check.level, check.exit_code) == (Level.OK, 0)
     assert "about 490 GB" in check.message
     assert "measured" in check.message
@@ -191,9 +197,9 @@ def test_space_one_byte_short_of_the_first_load_fails(
     monkeypatch.setattr(
         os,
         "statvfs",
-        lambda path: SimpleNamespace(f_bavail=FIRST_LOAD_BYTES - 1, f_frsize=1),
+        lambda path: SimpleNamespace(f_bavail=FULL_FIRST_LOAD_BYTES - 1, f_frsize=1),
     )
-    check = doctor.space_check(tmp_path)
+    check = doctor.space_check(tmp_path, variant=doctor.FULL)
     assert (check.level, check.exit_code) == (Level.FAIL, 1)
     assert "about 490 GB" in check.message
 
@@ -210,8 +216,8 @@ def test_a_dump_already_downloaded_counts_against_the_need(
 ) -> None:
     (tmp_path / "dl").mkdir()
     with (tmp_path / "dl" / name).open("wb") as dump:
-        dump.truncate(DOWNLOAD_BYTES)
-    _free(monkeypatch, FIRST_LOAD_BYTES - DOWNLOAD_BYTES)
+        dump.truncate(FULL_DOWNLOAD_BYTES)
+    _free(monkeypatch, FULL_FIRST_LOAD_BYTES - FULL_DOWNLOAD_BYTES)
     check = doctor.space_check(tmp_path, DUMP)
     assert (check.level, check.exit_code) == (Level.OK, 0)
     assert "already downloaded" in check.message
@@ -224,9 +230,9 @@ def test_only_the_dump_about_to_be_loaded_counts(
     # An older dump kept in dl doesn't make room for the new one.
     (tmp_path / "dl").mkdir()
     with (tmp_path / "dl" / DUMP).open("wb") as old:
-        old.truncate(DOWNLOAD_BYTES)
-    _free(monkeypatch, FIRST_LOAD_BYTES - DOWNLOAD_BYTES)
-    check = doctor.space_check(tmp_path, dump)
+        old.truncate(FULL_DOWNLOAD_BYTES)
+    _free(monkeypatch, FULL_FIRST_LOAD_BYTES - FULL_DOWNLOAD_BYTES)
+    check = doctor.space_check(tmp_path, dump, variant=doctor.FULL)
     assert (check.level, check.exit_code) == (Level.FAIL, 1)
     assert "already downloaded" not in check.message
 
@@ -236,8 +242,8 @@ def test_a_download_counts_for_no_more_than_the_dump_size(
 ) -> None:
     (tmp_path / "dl").mkdir()
     with (tmp_path / "dl" / f"{DUMP}.part").open("wb") as part:
-        part.truncate(DOWNLOAD_BYTES + 11 * GB)
-    _free(monkeypatch, FIRST_LOAD_BYTES - DOWNLOAD_BYTES - 1)
+        part.truncate(FULL_DOWNLOAD_BYTES + 11 * GB)
+    _free(monkeypatch, FULL_FIRST_LOAD_BYTES - FULL_DOWNLOAD_BYTES - 1)
     assert doctor.space_check(tmp_path, DUMP).level is Level.FAIL
 
 
@@ -246,9 +252,9 @@ def test_a_file_that_isnt_a_dump_doesnt_count(
 ) -> None:
     (tmp_path / "dl").mkdir()
     with (tmp_path / "dl" / "other.gz").open("wb") as other:
-        other.truncate(DOWNLOAD_BYTES)
-    _free(monkeypatch, FIRST_LOAD_BYTES - DOWNLOAD_BYTES)
-    assert doctor.space_check(tmp_path).level is Level.FAIL
+        other.truncate(FULL_DOWNLOAD_BYTES)
+    _free(monkeypatch, FULL_FIRST_LOAD_BYTES - FULL_DOWNLOAD_BYTES)
+    assert doctor.space_check(tmp_path, variant=doctor.FULL).level is Level.FAIL
 
 
 def test_music_root_missing_fails_with_exit_2(tmp_path: Path) -> None:
@@ -362,9 +368,9 @@ def test_data_dir_that_doesnt_exist_fails_with_exit_2(tmp_path: Path) -> None:
 def test_data_dir_checks_writability_filesystem_and_space(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _free(monkeypatch, FIRST_LOAD_BYTES)
+    _free(monkeypatch, FULL_FIRST_LOAD_BYTES)
     text = f"22 1 0:21 / / rw - btrfs /dev/fixture rw\n40 22 0:40 / {tmp_path} rw - zfs f rw\n"
-    checks = doctor.lrclib_data_checks(tmp_path, text)
+    checks = doctor.lrclib_data_checks(tmp_path, text, variant=doctor.FULL)
     assert [c.level for c in checks] == [Level.OK, Level.OK, Level.OK]
     assert "zfs" in checks[1].message
     assert "about 490 GB" in checks[2].message
@@ -373,9 +379,9 @@ def test_data_dir_checks_writability_filesystem_and_space(
 def test_data_dir_that_cant_be_written_from_here_only_warns(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _free(monkeypatch, FIRST_LOAD_BYTES)
+    _free(monkeypatch, FULL_FIRST_LOAD_BYTES)
     monkeypatch.setattr(os, "access", lambda path, mode: False)
-    checks = doctor.lrclib_data_checks(tmp_path, "")
+    checks = doctor.lrclib_data_checks(tmp_path, "", variant=doctor.FULL)
     assert checks[0].level is Level.WARN
     assert "can't be written from here" in checks[0].message
     assert doctor.worst(checks) == 0
@@ -601,9 +607,9 @@ def test_doctor_never_prints_the_token_or_the_plex_address(
 
 def test_lrclib_data_needs_no_settings(run_cli: RunCli, tmp_path: Path) -> None:
     free = os.statvfs(tmp_path)
-    if free.f_bavail * free.f_frsize < FIRST_LOAD_BYTES:
+    if free.f_bavail * free.f_frsize < FULL_FIRST_LOAD_BYTES:
         pytest.skip("tmp_path has less free space than a first load; the patched child covers it")
-    proc = run_cli(["doctor", "--lrclib-data", tmp_path])
+    proc = run_cli(["doctor", "--lrclib-data", tmp_path, "--variant", "full"])
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert set(levels(proc.stdout)) == {"lrclib_data"}
     assert b"about 490 GB" in proc.stdout
@@ -636,22 +642,26 @@ def patched_doctor(
 
 
 def test_lrclib_data_short_of_space_exits_1(tmp_path: Path) -> None:
-    proc = patched_doctor(tmp_path, FIRST_LOAD_BYTES - 1, "--lrclib-data", tmp_path)
+    proc = patched_doctor(
+        tmp_path, FULL_FIRST_LOAD_BYTES - 1, "--lrclib-data", tmp_path, "--variant", "full"
+    )
     assert proc.returncode == 1, proc.stdout + proc.stderr
     assert levels(proc.stdout)["lrclib_data"][-1] == "problem"
     assert b"about 490 GB" in proc.stdout
 
 
 def test_lrclib_data_with_room_exits_0(tmp_path: Path) -> None:
-    proc = patched_doctor(tmp_path, FIRST_LOAD_BYTES, "--lrclib-data", tmp_path)
+    proc = patched_doctor(
+        tmp_path, FULL_FIRST_LOAD_BYTES, "--lrclib-data", tmp_path, "--variant", "full"
+    )
     assert proc.returncode == 0, proc.stdout + proc.stderr
 
 
 def test_lrclib_data_counts_the_named_dump(tmp_path: Path) -> None:
     (tmp_path / "dl").mkdir()
     with (tmp_path / "dl" / DUMP).open("wb") as dump:
-        dump.truncate(DOWNLOAD_BYTES)
-    free = FIRST_LOAD_BYTES - DOWNLOAD_BYTES
+        dump.truncate(FULL_DOWNLOAD_BYTES)
+    free = FULL_FIRST_LOAD_BYTES - FULL_DOWNLOAD_BYTES
     proc = patched_doctor(tmp_path, free, "--lrclib-data", tmp_path, "--dump", DUMP)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert b"already downloaded" in proc.stdout
@@ -687,7 +697,9 @@ def test_lrclib_data_read_only_only_warns(tmp_path: Path) -> None:
     data.mkdir()
     data.chmod(0o555)
     try:
-        proc = patched_doctor(tmp_path, FIRST_LOAD_BYTES, "--lrclib-data", data)
+        proc = patched_doctor(
+            tmp_path, FULL_FIRST_LOAD_BYTES, "--lrclib-data", data, "--variant", "full"
+        )
     finally:
         data.chmod(0o755)
     assert proc.returncode == 0, proc.stdout + proc.stderr
@@ -853,6 +865,108 @@ def test_the_exact_need_never_falls_below_the_measured_peak(
     assert (short.level, short.exit_code) == (Level.FAIL, 1)
     _free(monkeypatch, need)
     assert doctor.space_check(tmp_path, DUMP, MEASURED_SIZE, MEASURED_UNPACKED).level is Level.OK
+
+
+# Classic's sizes (999.1-CONTEXT.md D-08, read 2026-12-20, dumps of 2026-12-12): the download from
+# the listing, the unpacked size from the header, and their sum with the full dump's measured index
+# overhead, which is computed, not measured. 999.1-04 replaces the peak with a measured one.
+CLASSIC_DUMP = "lrclib-db-dump-classic-20261212T131152Z.sqlite3.gz"
+FULL_DUMP = "lrclib-db-dump-20261212T131152Z.sqlite3.gz"
+CLASSIC_SIZE = 33_869_399_380
+CLASSIC_UNPACKED = 147_141_771_264
+CLASSIC_PEAK = 183_449_145_360
+
+
+def test_the_exact_need_never_falls_below_the_classic_peak(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    need = CLASSIC_SIZE + CLASSIC_UNPACKED + doctor.CLASSIC_INDEX_ALLOWANCE_BYTES
+    assert need >= CLASSIC_PEAK
+    _free(monkeypatch, CLASSIC_PEAK - 1)
+    short = doctor.space_check(tmp_path, CLASSIC_DUMP, CLASSIC_SIZE, CLASSIC_UNPACKED)
+    assert (short.level, short.exit_code) == (Level.FAIL, 1)
+    _free(monkeypatch, need)
+    fits = doctor.space_check(tmp_path, CLASSIC_DUMP, CLASSIC_SIZE, CLASSIC_UNPACKED)
+    assert fits.level is Level.OK
+
+
+def test_classic_first_load_is_its_peak_rounded_up() -> None:
+    rounded = -(-CLASSIC_PEAK // (10 * GB)) * 10 * GB
+    assert CLASSIC_FIRST_LOAD_BYTES == rounded
+    assert CLASSIC_FIRST_LOAD_BYTES >= CLASSIC_PEAK
+
+
+def test_a_classic_first_load_needs_the_classic_room(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _free(monkeypatch, CLASSIC_FIRST_LOAD_BYTES)
+    fits = doctor.space_check(tmp_path, variant=doctor.CLASSIC)
+    assert (fits.level, fits.exit_code) == (Level.OK, 0)
+    assert doctor.CLASSIC_FIRST_LOAD in fits.message
+    assert "computed" in fits.message
+    _free(monkeypatch, CLASSIC_FIRST_LOAD_BYTES - 1)
+    short = doctor.space_check(tmp_path, variant=doctor.CLASSIC)
+    assert (short.level, short.exit_code) == (Level.FAIL, 1)
+    assert doctor.CLASSIC_FIRST_LOAD in short.message
+
+
+def test_with_no_name_doctor_checks_classic(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # D-02: Classic is the default, so room for Classic and no more is enough.
+    _free(monkeypatch, CLASSIC_FIRST_LOAD_BYTES)
+    check = doctor.space_check(tmp_path)
+    assert check.level is Level.OK
+    assert doctor.CLASSIC_FIRST_LOAD in check.message
+
+
+def test_a_classic_download_counts_for_no_more_than_its_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "dl").mkdir()
+    with (tmp_path / "dl" / f"{CLASSIC_DUMP}.part").open("wb") as part:
+        part.truncate(CLASSIC_DOWNLOAD_BYTES + 11 * GB)
+    _free(monkeypatch, CLASSIC_FIRST_LOAD_BYTES - CLASSIC_DOWNLOAD_BYTES)
+    assert doctor.space_check(tmp_path, CLASSIC_DUMP).level is Level.OK
+    _free(monkeypatch, CLASSIC_FIRST_LOAD_BYTES - CLASSIC_DOWNLOAD_BYTES - 1)
+    assert doctor.space_check(tmp_path, CLASSIC_DUMP).level is Level.FAIL
+    # A Full download of the same size keeps Full's own, larger cap.
+    with (tmp_path / "dl" / f"{FULL_DUMP}.part").open("wb") as part:
+        part.truncate(FULL_DOWNLOAD_BYTES + 11 * GB)
+    _free(monkeypatch, FULL_FIRST_LOAD_BYTES - FULL_DOWNLOAD_BYTES)
+    assert doctor.space_check(tmp_path, FULL_DUMP).level is Level.OK
+    _free(monkeypatch, FULL_FIRST_LOAD_BYTES - FULL_DOWNLOAD_BYTES - 1)
+    assert doctor.space_check(tmp_path, FULL_DUMP).level is Level.FAIL
+
+
+def test_the_dump_named_decides_the_room(tmp_path: Path) -> None:
+    args = ("--lrclib-data", tmp_path, "--dump")
+    classic = patched_doctor(tmp_path, CLASSIC_FIRST_LOAD_BYTES, *args, CLASSIC_DUMP)
+    assert classic.returncode == 0, classic.stdout + classic.stderr
+    assert b"computed" in classic.stdout
+    full = patched_doctor(tmp_path, CLASSIC_FIRST_LOAD_BYTES, *args, FULL_DUMP)
+    assert full.returncode == 1, full.stdout + full.stderr
+    assert b"about 490 GB" in full.stdout
+
+
+def test_doctor_variant_option(tmp_path: Path) -> None:
+    data = ("--lrclib-data", tmp_path)
+    full = patched_doctor(tmp_path, CLASSIC_FIRST_LOAD_BYTES, *data, "--variant", "full")
+    assert full.returncode == 1, full.stdout + full.stderr
+    assert b"about 490 GB" in full.stdout
+    classic = patched_doctor(tmp_path, CLASSIC_FIRST_LOAD_BYTES, *data, "--variant", "classic")
+    assert classic.returncode == 0, classic.stdout + classic.stderr
+    clash = patched_doctor(
+        tmp_path, FULL_FIRST_LOAD_BYTES, *data, "--variant", "classic", "--dump", FULL_DUMP
+    )
+    assert clash.returncode == 2, clash.stdout + clash.stderr
+    assert b"--variant" in clash.stdout
+    both = patched_doctor(tmp_path, FULL_FIRST_LOAD_BYTES, *data, "--variant", "both")
+    assert both.returncode == 2, both.stdout + both.stderr
+    assert b"--variant must be classic or full" in both.stdout
+    bare = patched_doctor(tmp_path, FULL_FIRST_LOAD_BYTES, "--variant", "classic")
+    assert bare.returncode == 2, bare.stdout + bare.stderr
+    assert b"--variant needs --lrclib-data" in bare.stdout
 
 
 def test_doctor_takes_the_update_sizes(run_cli: RunCli, tmp_path: Path) -> None:
