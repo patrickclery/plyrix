@@ -76,6 +76,7 @@ ALLOWED: dict[str, str] = {
     "33.9 GB": f"{LISTING}, classic download",
     "147.1 GB": f"{LISTING}, classic unpacked",
     "408.4 GB": f"{LISTING}, full unpacked",
+    "2.4 GB": f"{DISK}, the search index's share of the first-load peak",
     "183.4 GB": f"{COMPUTED}, classic first-load peak, apparent",
     # Image sizes, two measures: as `docker images` reports them, then Docker 29's content sizes.
     "307 MB": f"{DISK}, plyrix image, docker images",

@@ -10,7 +10,7 @@ Why rely on lyrics services that track your metadata? LRCLIB publishes its whole
 plyrix gives your Plex music library lyrics from your own LRCLIB database, without touching an audio file. It walks a library and writes a `.lrc` beside each track that has synced lyrics and a `.txt` for plain-only ones, and a `.txt` it didn't write is never replaced. plyrix ships no lyrics and no data: you download LRCLIB's database dump yourself, from https://lrclib.net/db-dumps, and every lookup stays on your machine. Tested on ZFS on Linux only.
 
 > [!WARNING]
-> ⚠️ plyrix is for people with a lot of disk space. LRCLIB's database dump is 78.8 GB to download, and a first load peaks at 489.6 GB while the download and the unpacked database sit side by side. Measured 2026-12-15.
+> ⚠️ plyrix is for people with a lot of disk space. It loads LRCLIB's Classic dump by default, which is 33.9 GB to download and 147.1 GB unpacked (read 2026-12-20), and a first load needs about 183.4 GB at its peak, computed 2026-12-20 and not yet measured. LRCLIB's Full dump, chosen with `LRCLIB_DUMP_VARIANT=full`, is 78.8 GB to download, and a first load of it peaked at 489.6 GB, measured 2026-12-15.
 
 Try it on a copy of your library first, for example a copy at `/srv/music`.
 
@@ -26,20 +26,22 @@ Each lyric file gets its audio's permissions, and its owner and group when plyri
 
 ### Disk space
 
-plyrix reads lyrics from a local LRCLIB server loaded with LRCLIB's database dump, and the dump is large. Check the space before any step:
+plyrix reads lyrics from a local LRCLIB server loaded with LRCLIB's database dump, and the dump is large. It loads LRCLIB's Classic dump unless you choose Full. Check the space before any step:
 
 | What | Size |
 |---|---|
-| The dump download | 78.8 GB, compressed |
-| A first load, at its peak | 489.6 GB apparent, as the download is kept until LRCLIB is ready and LRCLIB builds its search index on first start. On ZFS with lz4 compression and `recordsize=128K` that peak took 210.5 GB on disk. |
-| Loaded, without the kept download | 409.9 GB apparent, or 131.0 GB on disk on the same ZFS pool |
+| The Classic dump download | 33.9 GB, compressed |
+| The Classic database, unpacked | 147.1 GB |
+| A first load of Classic, at its peak | 183.4 GB apparent: the download and the unpacked database, which sit side by side until LRCLIB is ready, plus the 2.4 GB that LRCLIB's search index added at the Full dump's own peak. Computed, not yet measured. |
 | Docker build space, for building both images | Measured 2026-12-15, with both images built: the plyrix image is 307 MB and the LRCLIB image 43.4 MB as `docker images` reports them, or 78.8 MB and 12.2 MB as Docker 29's content sizes. The released plyrix image is pulled, not built, while building LRCLIB's Rust image also fills Docker's build cache. All of it is in Docker's own storage. |
 
-Measured 2026-12-15 on one install through this README's Quickstart, with the LRCLIB dump of 2026-12-12, tested on ZFS on Linux only. LRCLIB's `/api/search` answers only once its search index is ready, while `/api/get` answers at once.
+Classic's sizes were read 2026-12-20 from LRCLIB's dump listing and the dump's own header, for the dump of 2026-12-12. Its first-load peak is computed 2026-12-20 from them, not measured. LRCLIB's `/api/search` answers only once its search index is ready, while `/api/get` answers at once.
+
+Full is the other edition, chosen with `LRCLIB_DUMP_VARIANT=full`. The Full dump of 2026-12-12 is 78.8 GB to download and 408.4 GB unpacked (read 2026-12-20). Measured 2026-12-15 on one install through this README's Quickstart, tested on ZFS on Linux only, a first load of it peaked at 489.6 GB apparent, as the download is kept until LRCLIB is ready and LRCLIB builds its search index on first start; on ZFS with lz4 compression and `recordsize=128K` that peak took 210.5 GB on disk. Loaded, without the kept download, it was 409.9 GB apparent, or 131.0 GB on disk on the same ZFS pool. Full adds LRCLIB's revision history and the original Lyricsfile (YAML) with word-level timing where available. plyrix writes line-synced `.lrc` and plain `.txt` files only and uses none of that today, so choose Full if you want that data for something else. An install already on Full stays on Full.
 
 ### Quickstart
 
-Before step 1, check the room in Disk space above: a first load needs 489.6 GB apparent, measured 2026-12-15. The setup's doctor check stops before it downloads a dump that won't fit. Tested with Docker Compose 5.8.1 and Docker 29.10.1, on Linux. LRCLIB is built from its pinned commit on the first start, which needs GitHub and room in Docker's storage. There is no other compile step.
+Before step 1, check the room in Disk space above: a first load of the Classic dump needs about 183.4 GB, computed 2026-12-20 and not yet measured, and one of the Full dump needs 489.6 GB apparent, measured 2026-12-15, with `LRCLIB_DUMP_VARIANT=full` in `.env`. The setup's doctor check stops before it downloads a dump that won't fit. Tested with Docker Compose 5.8.1 and Docker 29.10.1, on Linux. LRCLIB is built from its pinned commit on the first start, which needs GitHub and room in Docker's storage. There is no other compile step.
 
 Make a folder, fetch the two release files and copy the template to `.env`:
 
@@ -81,7 +83,7 @@ These steps are for an install without the Quickstart's compose file, such as a 
 
 1. Pick a folder for LRCLIB's data on a disk with room, and make it as the user that will own it, for example `mkdir /srv/lrclib`.
 2. Build LRCLIB at the pinned upstream commit `e1d863afc430392c8b2f97bea72139292d498432`. This builds from source and pulls no LRCLIB image.
-3. Run `scripts/lrclib-setup.sh` with no argument. It finds the newest dump the pinned LRCLIB can serve in the listing that LRCLIB's db-dumps page, https://lrclib.net/db-dumps, reads, trying up to three dumps, newest first, and saying when it passes over a newer one, then checks the folder and its free space with `plyrix doctor --lrclib-data` using that dump's exact sizes, then downloads, checks and loads the dump, starts LRCLIB and waits until its search index is ready, which can take hours. Give it a dump's file name as its one argument to load that dump instead.
+3. Run `scripts/lrclib-setup.sh` with no argument. It finds the newest Classic dump the pinned LRCLIB can serve (the newest Full one with `LRCLIB_DUMP_VARIANT=full`) in the listing that LRCLIB's db-dumps page, https://lrclib.net/db-dumps, reads, trying up to three dumps, newest first, and saying when it passes over a newer one, then checks the folder and its free space with `plyrix doctor --lrclib-data` using that dump's exact sizes, then downloads, checks and loads the dump, starts LRCLIB and waits until its search index is ready, which can take hours. Give it a dump's file name as its one argument to load that dump instead.
 4. When plyrix is configured, setup records the loaded dump in plyrix's state, and runs use it with no setting. Otherwise run `plyrix lrclib-record NAME --status live` once plyrix is configured, and until then set `dump_id` to that name, with `PLYRIX_DUMP_ID` or in the config file. A dump recorded live wins over a `dump_id` set with `PLYRIX_DUMP_ID` or in the config file, so an update's new dump is used even with `dump_id` still set, and the run warns once that it ignored it. Only `--dump-id` on the command line overrides the live record, for one run. To keep the dump current from then on, see Keeping LRCLIB current.
 
 ```sh
@@ -303,7 +305,7 @@ uv run plyrix doctor
 
 Plex answers many requests without checking the token, so a token can only be proved by a refresh. doctor reports the server as answering, with its token not checked, and the first `plex-refresh` names `plex_token` if Plex refuses it. A server that doesn't answer is only a warning, as Plex is optional for a run. Lines name settings, never their values, so doctor's output never holds `plex_url` or the token.
 
-`plyrix doctor --lrclib-data DIR` checks only LRCLIB's data folder, and needs no settings: that it exists, whether it can be written from here, its filesystem, and whether a first dump load fits. A first load needs about 490 GB, the 489.6 GB peak measured 2026-12-15 on one install, rounded up, with the download kept until LRCLIB is ready; ZFS with lz4 held that peak in 210.5 GB on disk. What is already downloaded in `DIR/dl` of the dump named by `--dump NAME` comes off that need, counting for no more than about 78 GB. Without `--dump`, nothing downloaded counts. The LRCLIB setup script runs this with its dump's name before it downloads anything.
+`plyrix doctor --lrclib-data DIR` checks only LRCLIB's data folder, and needs no settings: that it exists, whether it can be written from here, its filesystem, and whether a first dump load fits. The edition decides what a first load needs. A first load of the Classic dump needs about 190 GB, the 183.4 GB peak computed 2026-12-20 and not yet measured, rounded up. A first load of the Full dump needs about 490 GB, the 489.6 GB peak measured 2026-12-15 on one install, rounded up, with the download kept until LRCLIB is ready; ZFS with lz4 held that peak in 210.5 GB on disk. The name given to `--dump` decides the edition, and `--variant classic` or `--variant full` picks it when no `--dump` names one, Classic by default. What is already downloaded in `DIR/dl` of the dump named by `--dump NAME` comes off that need, counting for no more than about 33 GB of a Classic dump or about 78 GB of a Full one. Without `--dump`, nothing downloaded counts. The LRCLIB setup script runs this with its dump's name before it downloads anything.
 
 ### Doctor exit codes
 
@@ -383,7 +385,7 @@ It never exits 2, which Docker reserves in a healthcheck.
 
 ## Keeping LRCLIB current
 
-LRCLIB publishes whole dumps at irregular times, each about 79 GB (the dump of 2026-12-12, measured 2026-12-15, was 78.8 GB), and no diff between them. `scripts/lrclib-update.sh` keeps a local LRCLIB on the newest one. Each run checks the listing LRCLIB's own db-dumps page reads, which is one small request. Only when that names a dump newer than the one LRCLIB serves does it read the first 64 KB of that dump, to check its SQLite version and its exact decompressed size. Only then does it:
+LRCLIB publishes whole dumps at irregular times, in two editions, and no diff between them. The dump of 2026-12-12 was 33.9 GB as Classic (read 2026-12-20) and 78.8 GB as Full (measured 2026-12-15). `scripts/lrclib-update.sh` keeps a local LRCLIB on the newest dump of its edition. Each run checks the listing LRCLIB's own db-dumps page reads, which is one small request. Only when that names a dump newer than the one LRCLIB serves does it read the first 64 KB of that dump, to check its SQLite version and its exact decompressed size. Only then does it:
 
 1. check the room with `plyrix doctor`;
 2. download the dump with resume, as the setup script does;
@@ -393,6 +395,8 @@ LRCLIB publishes whole dumps at irregular times, each about 79 GB (the dump of 2
 6. swap it in, journaled, wait for LRCLIB, and record the dump live with `plyrix lrclib-record`.
 
 A day with no newer dump costs that one request and downloads nothing.
+
+With `LRCLIB_DUMP_VARIANT` unset, an update stays on the edition LRCLIB serves, Classic or Full. Set to `classic` or `full`, it makes the next update load the newest dump of that edition, also one with the same date as the live dump, but never an older one. A switch downloads a whole dump.
 
 ### Scheduling the update
 

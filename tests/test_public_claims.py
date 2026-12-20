@@ -426,6 +426,74 @@ def test_the_source_note_rule_control() -> None:
     assert SOURCE_NOTE.search("999.1-CONTEXT.md research, classic download") is None
 
 
+def flat(text: str) -> str:
+    return " ".join(text.split())
+
+
+def readme_warning() -> str:
+    """Return the text of the README's `> [!WARNING]` block, after its marker and emoji."""
+    lines = readme().splitlines()
+    start = lines.index("> [!WARNING]") + 1
+    quoted = []
+    for line in lines[start:]:
+        if not line.startswith(">"):
+            break
+        quoted.append(line.removeprefix(">").strip())
+    return flat(" ".join(quoted)).removeprefix("\N{WARNING SIGN}\N{VARIATION SELECTOR-16}").strip()
+
+
+def disk_space_blocks() -> list[str]:
+    text = readme()
+    return blocks(text[text.index("### Disk space") : text.index("### Quickstart")])
+
+
+def test_the_readme_and_the_site_lead_with_classic() -> None:
+    warning = readme_warning()
+    for fact in ("Classic", "33.9 GB", "147.1 GB", "LRCLIB_DUMP_VARIANT", "computed"):
+        assert fact in warning, fact
+    assert "plyrix is for people with a lot of disk space" in warning
+    assert f"{classic_gb('classic first-load peak, apparent')} GB" in warning
+    # Classic's peak is computed, never called measured.
+    assert "measured 2026-12-15" in warning and "Full" in warning
+    table = disk_space_blocks()[2].splitlines()
+    assert table[0].startswith("| What")
+    assert "33.9 GB" in table[2]
+    assert "147.1 GB" in flat(" ".join(table))
+    assert "183.4 GB" in flat(" ".join(table))
+
+
+def test_the_full_note_follows_the_disk_space_table() -> None:
+    found = disk_space_blocks()
+    assert found[2].startswith("| What")
+    assert "computed" in found[3] and "read 2026-12-20" in found[3]
+    note = flat(found[4])
+    for fact in (
+        "LRCLIB_DUMP_VARIANT=full",
+        "78.8 GB",
+        "408.4 GB",
+        "489.6 GB",
+        "revision history",
+        "Lyricsfile",
+        "uses none of that today",
+        "already on Full stays on Full",
+    ):
+        assert fact in note, fact
+
+
+def test_the_site_warning_is_the_readmes() -> None:
+    page = (ROOT / "site" / "src" / "content" / "docs" / "index.mdx").read_text(encoding="utf-8")
+    aside = re.search(r"<Aside type=\"caution\"[^>]*>(.*?)</Aside>", page, re.DOTALL)
+    assert aside is not None
+    assert flat(aside.group(1)) == readme_warning()
+
+
+def test_the_update_section_covers_both_editions() -> None:
+    text = flat(section("Keeping LRCLIB current"))
+    for fact in ("Classic", "Full", "33.9 GB", "78.8 GB", "LRCLIB_DUMP_VARIANT"):
+        assert fact in text, fact
+    assert "about 79 GB" not in text
+
+
 def test_related_projects_names_exactly_lrclib_and_lrcget() -> None:
     links = re.findall(r"https?://[^\s)>\]]+", section("Related projects"))
     assert links == [
