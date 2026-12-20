@@ -600,6 +600,38 @@ def test_a_bad_switch_exits_2_before_any_request(update: Update, variable: str) 
     assert update.server.requests == []
 
 
+@pytest.mark.parametrize("value", ["Classic", "x;rm -rf /"])
+def test_a_bad_dump_variant_exits_2_before_any_request(update: Update, value: str) -> None:
+    before = update.data_snaps()
+
+    proc = update.run(LRCLIB_DUMP_VARIANT=value)
+
+    assert proc.returncode == 2
+    assert "LRCLIB_DUMP_VARIANT" in proc.stderr
+    assert value not in proc.stderr
+    assert update.server.requests == []
+    assert update.data_snaps() == before
+
+
+def test_the_variant_reaches_lrclib_check_only_when_set(update: Update) -> None:
+    log = update.tmp / "check-args.log"
+    shim = update.fake(
+        "plyrix-logging",
+        f'if [ "$1" = lrclib-check ]; then\n  printf "%s\\n" "$*" >>"{log}"\n  echo none\n'
+        f'  exit 0\nfi\nexec "{PLYRIX}" "$@"',
+    )
+
+    # Unset, then set but empty: neither passes the option, so the live dump's edition is followed.
+    for env in ({}, {"LRCLIB_DUMP_VARIANT": ""}):
+        assert update.run(PLYRIX=str(shim), **env).returncode == 0
+    assert update.run(PLYRIX=str(shim), LRCLIB_DUMP_VARIANT="full").returncode == 0
+
+    calls = log.read_text(encoding="utf-8").splitlines()
+    assert len(calls) == 3
+    assert all("--variant" not in call for call in calls[:2])
+    assert calls[2].endswith("--variant full")
+
+
 # Doctor checks the room before the download
 
 

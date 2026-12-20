@@ -438,6 +438,145 @@ def test_lrclib_check_with_no_live_dump_known_exits_2(
     assert not state_db_path(tmp_path).exists()
 
 
+def offer_dbs(server: DumpServer, tmp_path: Path, *names: str) -> None:
+    """Serve one small database under each name and list exactly those names."""
+    served = make_db(tmp_path / "served.sqlite3", 4)
+    payload = gz_bytes(served)
+    for name in names:
+        server.dumps[name] = payload
+    server.listing_body = listing(*(listed(name, len(payload)) for name in names))
+
+
+CLASSIC_OLD = "lrclib-db-dump-classic-20261030T182259Z.sqlite3.gz"
+CLASSIC_NEW = "lrclib-db-dump-classic-20261201T000000Z.sqlite3.gz"
+CLASSIC_LATER = "lrclib-db-dump-classic-20261210T000000Z.sqlite3.gz"
+FULL_LATER = "lrclib-db-dump-20261210T000000Z.sqlite3.gz"
+
+
+@pytest.mark.parametrize(
+    ("live", "listed_names", "expected"),
+    [
+        (OLD, [NEW, CLASSIC_LATER], NEW),
+        (CLASSIC_OLD, [CLASSIC_NEW, FULL_LATER], CLASSIC_NEW),
+    ],
+)
+def test_lrclib_check_follows_the_live_dumps_edition(
+    run_cli: RunCli,
+    tmp_path: Path,
+    stub_lrclib: StubLrclib,
+    dump_server: DumpServer,  # noqa: F811
+    live: str,
+    listed_names: list[str],
+    expected: str,
+) -> None:
+    offer_dbs(dump_server, tmp_path, *listed_names)
+
+    proc = run_cli(check_args(dump_server), check_env(tmp_path, stub_lrclib, PLYRIX_DUMP_ID=live))
+
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.decode().startswith(f"update {expected} ")
+    # The other edition's later dump is neither read for its header nor named.
+    assert dump_server.requests == [("GET", "/listing", ""), ("GET", f"/{expected}", PROBE)]
+
+
+def test_lrclib_check_with_a_variant_switches_at_the_same_timestamp(
+    run_cli: RunCli,
+    tmp_path: Path,
+    stub_lrclib: StubLrclib,
+    dump_server: DumpServer,  # noqa: F811
+) -> None:
+    offer_dbs(dump_server, tmp_path, CLASSIC_OLD)
+
+    proc = run_cli(
+        check_args(dump_server, "--variant", "classic"),
+        check_env(tmp_path, stub_lrclib, PLYRIX_DUMP_ID=OLD),
+    )
+
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.decode().startswith(f"update {CLASSIC_OLD} ")
+
+
+def test_a_switch_to_an_older_dump_is_no_update(
+    run_cli: RunCli,
+    tmp_path: Path,
+    stub_lrclib: StubLrclib,
+    dump_server: DumpServer,  # noqa: F811
+) -> None:
+    offer_dbs(dump_server, tmp_path, CLASSIC_OLD)
+
+    proc = run_cli(
+        check_args(dump_server, "--variant", "classic"),
+        check_env(tmp_path, stub_lrclib, PLYRIX_DUMP_ID=NEW),
+    )
+
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout == b"none\n"
+    assert "the switch waits for a newer one" in proc.stderr.decode()
+    assert "classic" in proc.stderr.decode()
+    assert dump_server.requests == [("GET", "/listing", "")]
+
+
+def test_lrclib_check_with_none_of_the_edition_is_no_update(
+    run_cli: RunCli,
+    tmp_path: Path,
+    stub_lrclib: StubLrclib,
+    dump_server: DumpServer,  # noqa: F811
+) -> None:
+    offer_dbs(dump_server, tmp_path, CLASSIC_NEW, CLASSIC_LATER)
+
+    proc = run_cli(check_args(dump_server), check_env(tmp_path, stub_lrclib, PLYRIX_DUMP_ID=OLD))
+
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout == b"none\n"
+    assert "no full dump" in proc.stderr.decode()
+    # D-04: the Classic dumps are never offered in its place, nor read.
+    assert dump_server.requests == [("GET", "/listing", "")]
+
+
+@pytest.mark.parametrize("variant", ["Classic", "both", ""])
+def test_lrclib_check_refuses_a_variant_it_doesnt_know(
+    run_cli: RunCli,
+    tmp_path: Path,
+    stub_lrclib: StubLrclib,
+    dump_server: DumpServer,  # noqa: F811
+    variant: str,
+) -> None:
+    proc = run_cli(
+        check_args(dump_server, "--variant", variant),
+        check_env(tmp_path, stub_lrclib, PLYRIX_DUMP_ID=OLD),
+    )
+
+    assert proc.returncode == 2
+    assert b"--variant must be classic or full" in proc.stderr
+    assert dump_server.requests == []
+    assert not state_db_path(tmp_path).exists()
+
+
+def test_a_refused_classic_dump_isnt_tried_again_until_asked(
+    run_cli: RunCli,
+    tmp_path: Path,
+    stub_lrclib: StubLrclib,
+    dump_server: DumpServer,  # noqa: F811
+) -> None:
+    offer_dbs(dump_server, tmp_path, CLASSIC_NEW)
+    env = check_env(tmp_path, stub_lrclib, PLYRIX_DUMP_ID=OLD)
+    recorded = run_cli(["lrclib-record", CLASSIC_NEW, "--status", "refused"], env)
+    assert recorded.returncode == 0, recorded.stderr
+    variant = ("--variant", "classic")
+
+    refused = run_cli(check_args(dump_server, *variant), env)
+
+    assert refused.returncode == 1
+    assert refused.stdout.decode() == f"refused {CLASSIC_NEW}\n"
+    assert "isn't tried again by itself" in refused.stderr.decode()
+    assert dump_server.requests == [("GET", "/listing", "")]
+
+    retried = run_cli(check_args(dump_server, *variant, "--retry"), env)
+
+    assert retried.returncode == 0, retried.stderr
+    assert retried.stdout.decode().startswith(f"update {CLASSIC_NEW} ")
+
+
 def test_a_listing_that_errors_is_no_update_and_leaks_no_response_text(
     run_cli: RunCli,
     tmp_path: Path,
