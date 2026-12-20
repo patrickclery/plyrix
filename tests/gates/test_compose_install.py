@@ -52,7 +52,8 @@ GENERATED_NAME = re.compile(r"^[a-z]+_[a-z]+$")
 COMPOSE_VARIABLES = frozenset(
     re.findall(r"\$\{([A-Za-z0-9_]+)", (CHECKOUT / "compose.yaml").read_text(encoding="utf-8"))
 )
-DUMP_NAME = "lrclib-db-dump-20261030T182259Z.sqlite3.gz"
+# A one-file install's .env sets no LRCLIB_DUMP_VARIANT, so the setup loads the Classic edition.
+DUMP_NAME = "lrclib-db-dump-classic-20261030T182259Z.sqlite3.gz"
 BUILD_TIMEOUT = 1800
 RUN_TIMEOUT = 900
 UP_TIMEOUT = 3600

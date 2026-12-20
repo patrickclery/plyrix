@@ -1141,6 +1141,8 @@ def test_compose_runs_the_setup_once_before_lrclib() -> None:
     assert env["LRCLIB_DATA"] == "/data"
     assert env["LRCLIB_DUMP_LISTING"] == "${LRCLIB_DUMP_LISTING:-}"
     assert env["LRCLIB_DUMP_BASE"] == "${LRCLIB_DUMP_BASE:-}"
+    # Empty unless .env sets it, and the script then loads the Classic dump (D-02).
+    assert env["LRCLIB_DUMP_VARIANT"] == "${LRCLIB_DUMP_VARIANT:-}"
     # quick_check reads every page of a database hundreds of gigabytes large, so a one-file
     # install must be able to turn it off from .env.
     assert env["LRCLIB_QUICK_CHECK"] == "${LRCLIB_QUICK_CHECK:-1}"

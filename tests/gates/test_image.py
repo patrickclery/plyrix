@@ -114,7 +114,8 @@ def files_under(folder: Path) -> dict[str, bytes]:
 
 
 def test_the_image_loads_a_dump_with_its_own_setup_then_skips(tmp_path: Path) -> None:
-    name = "lrclib-db-dump-20261030T182259Z.sqlite3.gz"
+    # The setup with no argument and no variant loads the Classic edition.
+    name = "lrclib-db-dump-classic-20261030T182259Z.sqlite3.gz"
     served = make_db(tmp_path / "served.sqlite3", 4)
     data = tmp_path / "data"
     state = tmp_path / "state"
