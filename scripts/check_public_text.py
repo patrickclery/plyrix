@@ -49,6 +49,16 @@ UNIQUENESS = re.compile(
 )
 
 DISK = "04-DISK-MEASURE.md (Phase 4, measured 2026-12-15 on one install, dump of 2026-12-12)"
+# The two editions' sizes (999.1-CONTEXT.md), the dumps of 2026-12-12. The classic peak is computed
+# until 999.1-04 has a measured one; a source note says which.
+LISTING = (
+    "999.1-CONTEXT.md research (read 2026-12-20 from LRCLIB's dump listing and each dump's "
+    "SQLite header)"
+)
+COMPUTED = (
+    "999.1-CONTEXT.md D-08 (computed 2026-12-20 from the classic sizes read that day and the "
+    "full dump's index overhead measured 2026-12-15)"
+)
 
 # Every number public text may hold, normalised, with its source. Only facts about LRCLIB's dump,
 # the disk it needs and plyrix's own images are measured numbers here; nothing measured on one
@@ -62,6 +72,11 @@ ALLOWED: dict[str, str] = {
     "210.5 GB": f"{DISK}, first-load peak, on disk on ZFS with lz4",
     "409.9 GB": f"{DISK}, loaded, apparent",
     "131.0 GB": f"{DISK}, loaded, on disk on ZFS with lz4",
+    # The two editions of the dump of 2026-12-12.
+    "33.9 GB": f"{LISTING}, classic download",
+    "147.1 GB": f"{LISTING}, classic unpacked",
+    "408.4 GB": f"{LISTING}, full unpacked",
+    "183.4 GB": f"{COMPUTED}, classic first-load peak, apparent",
     # Image sizes, two measures: as `docker images` reports them, then Docker 29's content sizes.
     "307 MB": f"{DISK}, plyrix image, docker images",
     "43.4 MB": f"{DISK}, LRCLIB image, docker images",
@@ -74,6 +89,14 @@ ALLOWED: dict[str, str] = {
     ),
     "78 GB": (
         "behaviour constant: plyrix.doctor.FULL_DOWNLOAD_BYTES, the 78.8 GB download rounded down"
+    ),
+    "190 GB": (
+        "behaviour constant: plyrix.doctor.CLASSIC_FIRST_LOAD_BYTES, "
+        "the classic first-load peak rounded up"
+    ),
+    "33 GB": (
+        "behaviour constant: plyrix.doctor.CLASSIC_DOWNLOAD_BYTES, "
+        "the 33.9 GB classic download rounded down"
     ),
     "3 GB": "behaviour constant: plyrix.doctor.INDEX_ALLOWANCE_BYTES, the search index allowance",
 }

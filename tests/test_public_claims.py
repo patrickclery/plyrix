@@ -107,6 +107,9 @@ def test_every_allowed_number_has_a_source() -> None:
         if "04-DISK-MEASURE.md" in source:
             assert re.search(r"measured \d{4}-\d{2}-\d{2}\b", source), value
             continue
+        if "999.1-CONTEXT.md" in source:
+            assert SOURCE_NOTE.search(source), value
+            continue
         assert "04-RESULTS.md" in source, value
         assert "evidence/04-0" in source, value
 
@@ -158,6 +161,33 @@ def test_doctors_download_cap_is_the_measured_download_rounded_down() -> None:
     assert plyrix.doctor.FULL_DOWNLOAD_BYTES == math.floor(measured_gb("download")) * 10**9
 
 
+def classic_gb(label: str) -> float:
+    """Read one classic or full dump figure, in GB, from the entry sourced to 999.1-CONTEXT.md."""
+    found = [
+        float(value.split()[0])
+        for value, source in checker.ALLOWED.items()
+        if "999.1-CONTEXT.md" in source and source.endswith(f", {label}") and value.endswith("GB")
+    ]
+    assert len(found) == 1, label
+    return found[0]
+
+
+def test_classic_first_load_is_the_registered_peak_rounded_up() -> None:
+    import plyrix.doctor
+
+    peak = classic_gb("classic first-load peak, apparent")
+    assert plyrix.doctor.CLASSIC_FIRST_LOAD_BYTES == math.ceil(peak / 10) * 10 * 10**9
+    assert plyrix.doctor.CLASSIC_FIRST_LOAD_BYTES >= peak * 10**9
+
+
+def test_classic_download_cap_is_its_download_rounded_down() -> None:
+    import plyrix.doctor
+
+    assert (
+        plyrix.doctor.CLASSIC_DOWNLOAD_BYTES == math.floor(classic_gb("classic download")) * 10**9
+    )
+
+
 def test_every_doctor_constant_in_the_allow_list_is_its_value() -> None:
     import plyrix.doctor
 
@@ -165,6 +195,8 @@ def test_every_doctor_constant_in_the_allow_list_is_its_value() -> None:
         "plyrix.doctor.FULL_FIRST_LOAD_BYTES": plyrix.doctor.FULL_FIRST_LOAD_BYTES,
         "plyrix.doctor.FULL_DOWNLOAD_BYTES": plyrix.doctor.FULL_DOWNLOAD_BYTES,
         "plyrix.doctor.INDEX_ALLOWANCE_BYTES": plyrix.doctor.INDEX_ALLOWANCE_BYTES,
+        "plyrix.doctor.CLASSIC_FIRST_LOAD_BYTES": plyrix.doctor.CLASSIC_FIRST_LOAD_BYTES,
+        "plyrix.doctor.CLASSIC_DOWNLOAD_BYTES": plyrix.doctor.CLASSIC_DOWNLOAD_BYTES,
     }
     for value, source in checker.ALLOWED.items():
         name = source.removeprefix("behaviour constant: ").split(",")[0]
@@ -276,7 +308,7 @@ ANY_SERVER = (
     "plyrix isn't tied to one music server. It writes plain lyric files beside your tracks, "
     "which Plex, Navidrome and Jellyfin all read."
 )
-SOURCE_NOTE = re.compile(r"measured \d{4}-\d{2}-\d{2}", re.IGNORECASE)
+SOURCE_NOTE = re.compile(r"\b(?:measured|read|computed) \d{4}-\d{2}-\d{2}", re.IGNORECASE)
 
 
 def readme() -> str:
@@ -386,6 +418,12 @@ def test_the_source_note_rule_control() -> None:
         "| a |\n|---|\n| 78.8 GB |\n\nMeasured 2026-12-15."
     )
     assert unsourced_blocks(sourced) == []
+    for note in ("read 2026-12-20", "computed 2026-12-20"):
+        assert unsourced_blocks(f"Unpacked, 147.1 GB, {note}.") == []
+    assert len(unsourced_blocks("Unpacked, 147.1 GB.")) == 1
+    assert len(unsourced_blocks("Unpacked, 147.1 GB, read last week.")) == 1
+    # A source that cites a 999.1 record with no dated note is refused by the registry rule.
+    assert SOURCE_NOTE.search("999.1-CONTEXT.md research, classic download") is None
 
 
 def test_related_projects_names_exactly_lrclib_and_lrcget() -> None:
