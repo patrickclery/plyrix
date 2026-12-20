@@ -1289,3 +1289,25 @@ def test_retry_bases_say_whether_every_later_diff_is_complete(tmp_path: Path) ->
     assert (
         bases[names[0]].dump_time == datetime.fromisoformat("2026-10-30T00:00:00+00:00").timestamp()
     )
+
+
+def test_two_dumps_of_one_time_are_ordered_by_when_they_went_live(tmp_path: Path) -> None:
+    full = "lrclib-db-dump-20261212T131152Z.sqlite3.gz"
+    classic = "lrclib-db-dump-classic-20261212T131152Z.sqlite3.gz"
+    stamp = "2026-12-12T13:11:52+00:00"
+    conn = db.connect(tmp_path / "state.db")
+    try:
+        # Full, then a switch to Classic whose diff is complete, then back to Full whose diff
+        # isn't stable. Full's row keeps its place in the table, so only recorded_at tells the
+        # order they were served in.
+        for name, state in ((full, "none"), (classic, "complete"), (full, "unstable")):
+            db.stage_dump(conn, name, stamp, None, 8, 1, 1, None, None)
+            db.finish_diff(conn, name, state)
+            db.record_live(conn, name, stamp, None)
+
+        bases = db.retry_bases(conn)
+    finally:
+        conn.close()
+
+    assert bases[classic].chain_complete is False
+    assert bases[full].chain_complete is True

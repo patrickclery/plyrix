@@ -1123,11 +1123,16 @@ def drop_changes(conn: Connection, dump: str) -> None:
 
 
 def retry_bases(conn: Connection) -> dict[str, DumpBasis]:
-    """Map each dump LRCLIB served, live or previous, to what the retry rule needs of it."""
+    """Map each dump LRCLIB served, live or previous, to what the retry rule needs of it.
+
+    Dumps are in the order they were served: by dump time, then by when each went live. Two
+    editions of one timestamp are two dumps (D-06), and recorded_at is set when a dump goes live,
+    so the one a switch moved to is the later one, whatever its name or place in the table.
+    """
     rows = _execute(
         conn,
         "SELECT name, dump_time, diff_state FROM lrclib_dumps "
-        "WHERE status IN ('live', 'previous') ORDER BY dump_time",
+        "WHERE status IN ('live', 'previous') ORDER BY dump_time, recorded_at, name",
         (),
     ).fetchall()
     bases = {}
@@ -1142,6 +1147,8 @@ def retry_bases(conn: Connection) -> dict[str, DumpBasis]:
 
 # One per key: a change in any dump LRCLIB served after the row's own dump. INDEXED BY, so each is
 # a search of the key's index and never a scan of the changes.
+# The later-than is strict on dump_time: a switch between editions of one timestamp holds the same
+# tracks, so its change set is empty, and an unstable switch is caught by the chain flag.
 _KEY_CHANGED = """
 SELECT EXISTS(
   SELECT 1 FROM lrclib_changes AS c INDEXED BY {index}

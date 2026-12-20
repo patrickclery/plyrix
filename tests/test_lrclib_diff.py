@@ -99,6 +99,23 @@ def test_a_diff_from_a_dump_with_watermarks_is_complete(ledger: Ledger) -> None:
     assert ledger.changes(B) == 80
 
 
+def test_a_switch_between_editions_of_the_same_tracks_finds_no_change(ledger: Ledger) -> None:
+    full = "lrclib-db-dump-20261201T000000Z.sqlite3.gz"
+    classic = "lrclib-db-dump-classic-20261201T000000Z.sqlite3.gz"
+    ledger.record(full)
+    ledger.remember(full, ledger.new)
+
+    code, out, err = ledger.cli("lrclib-diff", classic, "--staged", str(ledger.new))
+
+    assert code == 0, err
+    assert out == "diff complete 0\n"
+    assert ledger.dumps() == [
+        (full, "live", "none", None),
+        (classic, "staged", "complete", full),
+    ]
+    assert ledger.changes(classic) == 0
+
+
 def test_the_live_record_activates_the_diff(ledger: Ledger) -> None:
     ledger.record(A)
     ledger.remember(A, ledger.old)
