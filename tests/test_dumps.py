@@ -43,6 +43,9 @@ URL = "http://listing.test/listing"
 OLD = "lrclib-db-dump-20261030T182259Z.sqlite3.gz"
 NEW = "lrclib-db-dump-20261201T000000Z.sqlite3.gz"
 NEWEST = "lrclib-db-dump-20261215T120000Z.sqlite3.gz"
+# The real pair LRCLIB published on 2026-12-12: two editions of one timestamp.
+FULL_PAIR = "lrclib-db-dump-20261212T131152Z.sqlite3.gz"
+CLASSIC_PAIR = "lrclib-db-dump-classic-20261212T131152Z.sqlite3.gz"
 # The listing as it read on 2026-11-15 (06-RESEARCH.md).
 R2 = {
     "objects": [
@@ -208,6 +211,63 @@ def test_a_dump_time_comes_from_its_name() -> None:
     assert dumps.dump_time(OLD).isoformat() == "2026-10-30T18:22:59+00:00"
     with pytest.raises(ValueError):
         dumps.dump_time("db.sqlite3")
+
+
+def test_a_classic_name_has_its_own_edition_and_time() -> None:
+    assert doctor.DUMP_NAME.fullmatch(CLASSIC_PAIR)
+    assert dumps.dump_time(CLASSIC_PAIR) == datetime(2026, 12, 12, 13, 11, 52, tzinfo=UTC)
+    assert dumps.dump_time(FULL_PAIR) == dumps.dump_time(CLASSIC_PAIR)
+    assert doctor.variant_of(CLASSIC_PAIR) == doctor.CLASSIC
+    assert doctor.variant_of(FULL_PAIR) == doctor.FULL
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "lrclib-db-dump-classic-2026.sqlite3.gz",
+        "lrclib-db-dump-full-20261212T131152Z.sqlite3.gz",
+        "lrclib-db-dump-classic-classic-20261212T131152Z.sqlite3.gz",
+        "lrclib-db-dump-Classic-20261212T131152Z.sqlite3.gz",
+        "x/lrclib-db-dump-classic-20261212T131152Z.sqlite3.gz",
+        "lrclib-db-dump-classic-20261212T131152Z.sqlite3.gz.part",
+    ],
+)
+def test_a_malformed_classic_name_is_no_dump(name: str) -> None:
+    assert doctor.DUMP_NAME.fullmatch(name) is None
+    with pytest.raises(ValueError):
+        doctor.variant_of(name)
+    with pytest.raises(ValueError):
+        dumps.dump_time(name)
+
+
+def test_newest_keeps_to_one_edition() -> None:
+    older = "lrclib-db-dump-20261119T035719Z.sqlite3.gz"
+    body = json.loads(listing(listed(older, 5), listed(FULL_PAIR, 6), listed(CLASSIC_PAIR, 7)))
+
+    full = dumps.newest(body, doctor.FULL)
+    classic = dumps.newest(body, doctor.CLASSIC)
+
+    assert full is not None and full.key == FULL_PAIR
+    assert classic is not None and classic.key == CLASSIC_PAIR
+    assert [found.key for found in dumps.newest_first(body, doctor.CLASSIC)] == [CLASSIC_PAIR]
+    assert [found.key for found in dumps.newest_first(body, doctor.FULL)] == [FULL_PAIR, older]
+
+
+def test_a_listing_with_none_of_the_edition_names_no_dump(mock: responses.RequestsMock) -> None:
+    body = {"objects": [listed(OLD, 5), listed(FULL_PAIR, 6)]}
+    mock.add(responses.GET, URL, body=json.dumps(body).encode())
+    found = dumps.read_listing(dumps.new_session(), URL, doctor.CLASSIC)
+
+    assert found.newest is None
+    assert found.listed == ()
+    assert found.problem == "the listing names no classic dump"
+
+    cut = {**body, "truncated": True}
+    mock.add(responses.GET, URL, body=json.dumps(cut).encode())
+    found = dumps.read_listing(dumps.new_session(), URL, doctor.CLASSIC)
+
+    assert found.newest is None and found.truncated
+    assert found.problem == "the listing was cut short and names no classic dump"
 
 
 def test_newest_reads_only_dicts() -> None:
@@ -609,6 +669,78 @@ def test_lrclib_newest_prints_the_newest_servable_dump(
     assert proc.stdout.decode().splitlines() == [f"newest {NEW} {size} {served.stat().st_size} 8"]
     assert proc.stderr == b""
     assert dump_server.requests == [("GET", "/listing", ""), ("GET", f"/{NEW}", PROBE)]
+
+
+def test_lrclib_newest_names_the_classic_dump(
+    run_cli: RunCli,
+    tmp_path: Path,
+    dump_server: DumpServer,  # noqa: F811
+) -> None:
+    offer_db(dump_server, tmp_path, FULL_PAIR)
+    served = offer_db(dump_server, tmp_path, CLASSIC_PAIR)
+    dump_server.listing_body = listing(
+        listed(FULL_PAIR, len(dump_server.dumps[FULL_PAIR])),
+        listed(CLASSIC_PAIR, len(dump_server.dumps[CLASSIC_PAIR])),
+    )
+    size = len(dump_server.dumps[CLASSIC_PAIR])
+    base = ["lrclib-newest", "--listing", dump_server.listing_url, "--base", dump_server.base_url]
+
+    for extra in (["--variant", "classic"], []):
+        dump_server.requests.clear()
+
+        proc = run_cli([*base, *extra])
+
+        assert proc.returncode == 0, proc.stderr
+        assert proc.stdout.decode().splitlines() == [
+            f"newest {CLASSIC_PAIR} {size} {served.stat().st_size} 8"
+        ]
+        assert dump_server.requests == [
+            ("GET", "/listing", ""),
+            ("GET", f"/{CLASSIC_PAIR}", PROBE),
+        ]
+
+
+def test_lrclib_newest_with_no_dump_of_the_edition_exits_1(
+    run_cli: RunCli,
+    tmp_path: Path,
+    dump_server: DumpServer,  # noqa: F811
+) -> None:
+    offer_db(dump_server, tmp_path, FULL_PAIR)
+
+    proc = run_cli([*newest_args(dump_server)[:-1], "classic"])
+
+    assert proc.returncode == 1
+    assert proc.stdout == b""
+    (line,) = proc.stderr.decode().splitlines()
+    assert "no classic dump" in line
+    assert dump_server.requests == [("GET", "/listing", "")]
+
+
+@pytest.mark.parametrize("value", ["Full", "both", ""])
+def test_lrclib_newest_refuses_a_variant_it_doesnt_know(
+    run_cli: RunCli,
+    dump_server: DumpServer,  # noqa: F811
+    value: str,
+) -> None:
+    proc = run_cli([*newest_args(dump_server)[:-1], value])
+
+    assert proc.returncode == 2
+    assert proc.stdout == b""
+    assert proc.stderr.decode() == "plyrix: --variant must be classic or full\n"
+    assert dump_server.requests == []
+
+
+def test_lrclib_record_takes_a_classic_name(
+    run_cli: RunCli, tmp_path: Path, stub_lrclib: StubLrclib
+) -> None:
+    proc = run_cli(
+        ["lrclib-record", CLASSIC_PAIR, "--status", "live"], check_env(tmp_path, stub_lrclib)
+    )
+
+    assert proc.returncode == 0, proc.stderr
+    assert (
+        proc.stdout.decode().strip() == f"plyrix: {CLASSIC_PAIR} is recorded as LRCLIB's live dump"
+    )
 
 
 def test_lrclib_newest_needs_no_settings_and_writes_nothing(

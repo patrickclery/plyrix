@@ -239,6 +239,12 @@ def every_file(folder: Path) -> list[Path]:
         [f"{NAME}/x"],
         [f"x/{NAME}"],
         ["lrclib-db-dump-2026.sqlite3.gz"],
+        ["lrclib-db-dump-classic-2026.sqlite3.gz"],
+        ["lrclib-db-dump-full-20261030T182259Z.sqlite3.gz"],
+        ["lrclib-db-dump-classic-classic-20261030T182259Z.sqlite3.gz"],
+        ["lrclib-db-dump-Classic-20261030T182259Z.sqlite3.gz"],
+        [f"x/{CLASSIC_NAME}"],
+        [f"{CLASSIC_NAME}.part"],
     ],
 )
 def test_a_bad_argument_exits_2_with_one_usage_line(setup: Setup, args: list[str]) -> None:
@@ -252,6 +258,49 @@ def test_a_bad_argument_exits_2_with_one_usage_line(setup: Setup, args: list[str
     assert every_file(setup.data) == before
     assert setup.events() == []
     assert not setup.curl_log.exists()
+
+
+@pytest.mark.parametrize("value", ["Classic", "both", "full ", "x;rm -rf /"])
+def test_a_bad_dump_variant_exits_2_changing_nothing(setup: Setup, value: str) -> None:
+    before = every_file(setup.data)
+    old = setup.old_install()
+
+    proc = setup.run(NAME, LRCLIB_DUMP_VARIANT=value)
+
+    assert proc.returncode == 2
+    assert "LRCLIB_DUMP_VARIANT" in proc.stderr
+    assert value not in proc.stderr
+    assert every_file(setup.data) == before
+    assert not (setup.data / ".plyrix-update.lock").exists()
+    assert setup.old_install() == old
+    assert setup.events() == []
+    assert not setup.curl_log.exists()
+
+
+@pytest.mark.parametrize(
+    ("name", "variant"), [(CLASSIC_NAME, "full"), (NAME, "classic")], ids=["classic", "full"]
+)
+def test_a_named_dump_of_the_other_edition_exits_2(setup: Setup, name: str, variant: str) -> None:
+    (setup.served / name).write_bytes(setup.gz_bytes)
+    before = every_file(setup.data)
+
+    proc = setup.run(name, LRCLIB_DUMP_VARIANT=variant)
+
+    assert proc.returncode == 2
+    assert "LRCLIB_DUMP_VARIANT" in proc.stderr
+    assert every_file(setup.data) == before
+    assert setup.events() == []
+    assert not setup.curl_log.exists()
+
+
+def test_a_named_classic_dump_loads_with_the_setting_unset(setup: Setup) -> None:
+    (setup.served / CLASSIC_NAME).write_bytes(setup.gz_bytes)
+
+    proc = setup.run(CLASSIC_NAME)
+
+    assert proc.returncode == 0, proc.stderr
+    assert (setup.data / "db.sqlite3").read_bytes() == setup.db_bytes
+    assert setup.events()[0] == f"doctor doctor --lrclib-data {setup.data} --dump {CLASSIC_NAME}"
 
 
 def test_lrclib_data_unset_exits_2(setup: Setup) -> None:
