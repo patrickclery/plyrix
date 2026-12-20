@@ -134,7 +134,7 @@ fi
 read -r word name size unpacked version extra <<<"$verdict" || true
 # The name becomes a URL and a path, so it is checked here again, whatever printed it.
 if [ "$word" != update ] || [ -n "${extra:-}" ] ||
-  ! [[ ${name:-} =~ ^lrclib-db-dump-[0-9]{8}T[0-9]{6}Z\.sqlite3\.gz$ ]] ||
+  ! [[ ${name:-} =~ $dump_name_re ]] ||
   ! [[ ${size:-} =~ ^[0-9]{1,13}$ ]] || ! [[ ${unpacked:-} =~ ^[0-9]{1,15}$ ]] ||
   ! [[ ${version:-} =~ ^[0-9]{1,3}$ ]]; then
   dump_fail "plyrix lrclib-check printed a line this script can't use, so nothing was changed"

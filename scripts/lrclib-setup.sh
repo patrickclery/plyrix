@@ -1,15 +1,19 @@
 #!/usr/bin/env bash
 # Load an official LRCLIB dump into LRCLIB's data directory and wait until LRCLIB answers searches.
-# Usage: LRCLIB_DATA=DIR lrclib-setup.sh [lrclib-db-dump-YYYYMMDDTHHMMSSZ.sqlite3.gz]
+# Usage: LRCLIB_DATA=DIR lrclib-setup.sh [lrclib-db-dump-[classic-]YYYYMMDDTHHMMSSZ.sqlite3.gz]
 #
 # With no name, the script asks `$PLYRIX lrclib-newest` which dump is the newest one this LRCLIB
-# can load, so there is no listing to open and no name to copy.
+# can load, so there is no listing to open and no name to copy. LRCLIB publishes two editions of
+# each dump, Classic (`classic-` before the timestamp in its name) and Full; LRCLIB_DUMP_VARIANT
+# picks which one lrclib-newest is asked for, and it is Classic when unset or empty. A name given
+# may be of either edition, unless LRCLIB_DUMP_VARIANT is set to the other one.
 #
 # Steps, in order. Anything that fails stops the script before the old database is touched:
 #   1. Check the dump name when one is given, that LRCLIB_DATA is a folder this user can write,
 #      and, unless LRCLIB_STOP and LRCLIB_START are both set, that docker compose can read
 #      compose.yaml. With no name, after the recovery below, ask `$PLYRIX lrclib-newest` for the
-#      newest dump and its sizes, and check its answer again here before using any of it.
+#      newest dump of the edition LRCLIB_DUMP_VARIANT names (classic when unset) and its sizes,
+#      and check its answer again here, name and edition, before using any of it.
 #   2. Run `$PLYRIX doctor --lrclib-data DIR --dump NAME`, which checks the folder and its free
 #      space, counting only NAME's download in DIR/dl, and stop with its exit code if it fails.
 #      A dump found by lrclib-newest also hands doctor its exact --size and --unpacked, so the
@@ -62,6 +66,9 @@
 #   LRCLIB_QUICK_CHECK    in a container, 1 has lrclib-verify run SQLite's quick_check, which
 #                         reads every page, 0 skips it (default: 1)
 #   LRCLIB_DATA           LRCLIB's data directory (required); compose mounts it at /data
+#   LRCLIB_DUMP_VARIANT   which of LRCLIB's two dump editions lrclib-newest is asked for: classic
+#                         or full (unset or empty means classic for a setup). Anything else, or
+#                         a dump name of the other edition, exits 2 with nothing changed.
 #   PLYRIX                the plyrix command (default: plyrix), split into words. In a container:
 #                         PLYRIX="docker compose -f CHECKOUT/compose.yaml run --rm --no-deps plyrix"
 #                         with CHECKOUT the checkout's absolute path. --no-deps stops compose
@@ -105,24 +112,33 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: LRCLIB_DATA=DIR lrclib-setup.sh [lrclib-db-dump-YYYYMMDDTHHMMSSZ.sqlite3.gz]" >&2
+  echo "usage: LRCLIB_DATA=DIR lrclib-setup.sh [lrclib-db-dump-[classic-]YYYYMMDDTHHMMSSZ.sqlite3.gz]" >&2
   exit 2
 }
+
+# The download, unpack, compose and wait steps are shared with lrclib-update.sh (D-03).
+. "$(dirname "${BASH_SOURCE[0]}")/lib/lrclib-dump.sh"
 
 [ "$#" -le 1 ] || usage
 name=${1:-}
 if [ "$#" -eq 1 ]; then
-  [[ $name =~ ^lrclib-db-dump-[0-9]{8}T[0-9]{6}Z\.sqlite3\.gz$ ]] || usage
+  [[ $name =~ $dump_name_re ]] || usage
 fi
-
-# The download, unpack, compose and wait steps are shared with lrclib-update.sh (D-03).
-. "$(dirname "${BASH_SOURCE[0]}")/lib/lrclib-dump.sh"
 
 # 1. the dump name, LRCLIB_DATA, the settings and compose, then the lock lrclib-update.sh takes
 # too, and the recovery of a swap a crash left part way
 dump_init lrclib-setup
 quick_check=${LRCLIB_QUICK_CHECK:-1}
 [[ $quick_check =~ ^[01]$ ]] || dump_fail "LRCLIB_QUICK_CHECK must be 0 or 1" 2
+# A name of one edition under a setting for the other is a contradiction, not a request.
+if [ -n "$name" ] && [ -n "$dump_variant" ]; then
+  case $name in
+    lrclib-db-dump-classic-*) name_variant=classic ;;
+    *) name_variant=full ;;
+  esac
+  [ "$name_variant" = "$dump_variant" ] ||
+    dump_fail "the dump named isn't the edition LRCLIB_DUMP_VARIANT names, so nothing was changed" 2
+fi
 dump_lock
 dump_what="the load of"
 dump_retry_hint="running lrclib-setup.sh again tries it again"
@@ -148,7 +164,9 @@ if [ -z "$name" ]; then
   listing=${LRCLIB_DUMP_LISTING:-https://lrclib-db-dumps.bu3nnyut4y9jfkdg.workers.dev} # gitleaks:allow
   base=${LRCLIB_DUMP_BASE:-https://db-dumps.lrclib.net}
   rc=0
-  verdict=$("${plyrix_cmd[@]}" lrclib-newest --listing "$listing" --base "$base") || rc=$?
+  want=${dump_variant:-classic}
+  verdict=$("${plyrix_cmd[@]}" lrclib-newest --listing "$listing" --base "$base" \
+    --variant "$want") || rc=$?
   if [ "$rc" -eq 2 ]; then
     dump_fail "LRCLIB_DUMP_LISTING or LRCLIB_DUMP_BASE isn't an http or https URL with a host, so nothing was changed" 2
   fi
@@ -157,7 +175,9 @@ if [ -z "$name" ]; then
   read -r word name size unpacked version extra <<<"$verdict" || true
   # The name becomes a URL and a path, so it is checked here again, whatever printed it.
   if [ "${word:-}" != newest ] || [ -n "${extra:-}" ] ||
-    ! [[ ${name:-} =~ ^lrclib-db-dump-[0-9]{8}T[0-9]{6}Z\.sqlite3\.gz$ ]] ||
+    ! [[ ${name:-} =~ $dump_name_re ]] ||
+    { [ "$want" = classic ] && [[ ${name:-} != lrclib-db-dump-classic-* ]]; } ||
+    { [ "$want" = full ] && [[ ${name:-} == lrclib-db-dump-classic-* ]]; } ||
     ! [[ ${size:-} =~ ^[0-9]{1,13}$ ]] || ! [[ ${unpacked:-} =~ ^[0-9]{1,15}$ ]] ||
     ! [[ ${version:-} =~ ^[0-9]{1,3}$ ]]; then
     dump_fail "plyrix lrclib-newest printed a line this script can't use, so nothing was changed"

@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 import requests
 
 from plyrix import config, dumps, matching
-from plyrix.doctor import DUMP_NAME
+from plyrix.doctor import DUMP_NAME, variant_of
 from plyrix.state import db, lrclib_db
 
 NONE = "none"
@@ -117,7 +117,7 @@ def _check(
     if live is None:
         return CheckResult(UNKNOWN)
     session = dumps.new_session()
-    found = dumps.read_listing(session, listing_url)
+    found = dumps.read_listing(session, listing_url, variant_of(live))
     if found.newest is None:
         return CheckResult(NONE, message=f"plyrix: {found.problem}, so there is no update")
     name = found.newest.key
@@ -144,8 +144,8 @@ def _check(
 NEWEST_PROBES = 3
 
 
-def newest_dump(listing_url: str, base_url: str) -> CheckResult:
-    """Name the newest dump the listing offers that the pinned LRCLIB can serve.
+def newest_dump(listing_url: str, base_url: str, variant: str) -> CheckResult:
+    """Name the newest dump of one edition the listing offers that the pinned LRCLIB can serve.
 
     Reads the listing and the first 64 KB of up to NEWEST_PROBES dumps, newest first, needs no
     settings and writes nothing. A servable dump comes back as NEWEST with its size, unpacked size
@@ -154,7 +154,7 @@ def newest_dump(listing_url: str, base_url: str) -> CheckResult:
     tried is servable, the verdict is REFUSED for the newest. message holds no response text.
     """
     session = dumps.new_session()
-    found = dumps.read_listing(session, listing_url)
+    found = dumps.read_listing(session, listing_url, variant)
     if found.newest is None:
         return CheckResult(NONE, message=f"plyrix: {found.problem}, so there is no dump to load")
     refused: CheckResult | None = None

@@ -4,6 +4,10 @@ The listing is an undocumented JSON list of an R2 bucket, the one LRCLIB's own d
 reads, so nothing in it is trusted. A key becomes a dump's name only when it fullmatches
 DUMP_NAME, and anything off, from an HTTP error to a changed shape, means no update (D-02). No URL
 is built here: the script names the listing, and builds a dump's URL only from a checked name.
+
+LRCLIB publishes two editions of a dump, Classic and Full. Every answer here is about one edition,
+never a mix: a listing with none of the edition asked for names no dump (D-04), and the newest is
+chosen within the edition (D-06).
 """
 
 import json
@@ -17,7 +21,7 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 from plyrix import __version__
-from plyrix.doctor import DUMP_NAME
+from plyrix.doctor import DUMP_NAME, variant_of
 
 TIMEOUT_SECONDS = 30
 MAX_LISTING_BYTES = 1_000_000
@@ -35,8 +39,6 @@ STALE_SIZE = "a database size SQLite marks out of date"
 # Below a terabyte. The 2026-10-30 dump is 49 GB.
 MAX_DUMP_SIZE = 10**12
 _TIME_FORMAT = "%Y%m%dT%H%M%SZ"
-# Where the timestamp sits in a name that fullmatches DUMP_NAME.
-_STAMP = slice(len("lrclib-db-dump-"), len("lrclib-db-dump-") + 16)
 
 
 @dataclass(frozen=True)
@@ -112,26 +114,34 @@ def new_session() -> requests.Session:
 
 def dump_time(name: str) -> datetime:
     """Return the UTC time in a dump's name, which must fullmatch DUMP_NAME."""
-    if not DUMP_NAME.fullmatch(name):
+    found = DUMP_NAME.fullmatch(name)
+    if found is None:
         raise ValueError("not a dump's name")
-    return datetime.strptime(name[_STAMP], _TIME_FORMAT).replace(tzinfo=UTC)
+    return datetime.strptime(found["stamp"], _TIME_FORMAT).replace(tzinfo=UTC)
 
 
-def newest(body: object) -> Listed | None:
-    """Return the newest well-formed dump in a listing's body, or None when there is none."""
-    found = newest_first(body)
+def newest(body: object, variant: str) -> Listed | None:
+    """Return the newest well-formed dump of one edition in a body, or None when there is none."""
+    found = newest_first(body, variant)
     return found[0] if found else None
 
 
-def newest_first(body: object) -> tuple[Listed, ...]:
-    """Return every well-formed dump in a listing's body, newest first by the time in its name."""
+def newest_first(body: object, variant: str) -> tuple[Listed, ...]:
+    """Return every well-formed dump of one edition, newest first by the time in its name.
+
+    A dump of the other edition is left out, so it can't be offered when the chosen one has none.
+    """
     if not isinstance(body, dict):
         return ()
     objects = body.get("objects")
     if not isinstance(objects, list):
         return ()
-    found = [listed for obj in objects if (listed := _listed(obj)) is not None]
-    return tuple(sorted(found, key=lambda listed: listed.key[_STAMP], reverse=True))
+    found = [
+        listed
+        for obj in objects
+        if (listed := _listed(obj)) is not None and variant_of(listed.key) == variant
+    ]
+    return tuple(sorted(found, key=lambda listed: dump_time(listed.key), reverse=True))
 
 
 def _listed(obj: object) -> Listed | None:
@@ -155,8 +165,8 @@ def _listed(obj: object) -> Listed | None:
     )
 
 
-def read_listing(session: requests.Session, url: str) -> Listing:
-    """Fetch and read the listing. Any failure is a Listing with no newest and a problem phrase.
+def read_listing(session: requests.Session, url: str, variant: str) -> Listing:
+    """Fetch and read the listing for one edition. Any failure is a Listing with a problem phrase.
 
     The phrase holds no response text. At most MAX_LISTING_BYTES are read.
     """
@@ -180,12 +190,12 @@ def read_listing(session: requests.Session, url: str) -> Listing:
     if not isinstance(parsed, dict) or not isinstance(parsed.get("objects"), list):
         return Listing(None, "the listing has an unexpected shape", False)
     truncated = parsed.get("truncated") is True
-    found = newest_first(parsed)
+    found = newest_first(parsed, variant)
     if not found:
         problem = (
-            "the listing was cut short and names no dump"
+            f"the listing was cut short and names no {variant} dump"
             if truncated
-            else "the listing names no dump"
+            else f"the listing names no {variant} dump"
         )
         return Listing(None, problem, truncated)
     return Listing(found[0], None, truncated, found)

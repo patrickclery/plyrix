@@ -41,8 +41,26 @@ UPDATE_NEED = (
     "the download left, plus the decompressed database from its header, plus 3 GB for the "
     "search index (2.4 GB while it was built on one install, measured 2026-12-15)"
 )
-# The setup script takes the same names, so a name can't reach outside dl.
-DUMP_NAME = re.compile(r"lrclib-db-dump-[0-9]{8}T[0-9]{6}Z\.sqlite3\.gz")
+# LRCLIB has published two editions of each dump since 2026-12-12 (https://lrclib.net/db-dumps):
+# Full, named lrclib-db-dump-STAMP.sqlite3.gz, and Classic, with `classic-` before the stamp. A
+# Classic and a Full dump of one timestamp are two different dumps. The shell scripts' dump_name_re
+# matches the same names, so a name can't reach outside dl.
+DUMP_NAME = re.compile(
+    r"lrclib-db-dump-(?P<variant>classic-)?(?P<stamp>[0-9]{8}T[0-9]{6}Z)\.sqlite3\.gz"
+)
+CLASSIC = "classic"
+FULL = "full"
+VARIANTS = (CLASSIC, FULL)
+
+
+def variant_of(name: str) -> str:
+    """Return the edition a dump's name is of, CLASSIC or FULL, or raise ValueError."""
+    found = DUMP_NAME.fullmatch(name)
+    if found is None:
+        raise ValueError("not a dump's name")
+    return CLASSIC if found["variant"] else FULL
+
+
 _LOCAL = frozenset({"btrfs", "ext2", "ext3", "ext4", "xfs", "zfs", "f2fs", "bcachefs", "jfs"})
 _SHARED = frozenset(
     {"nfs", "nfs4", "cifs", "smb3", "smbfs", "ceph", "glusterfs", "9p", "afs", "lustre"}

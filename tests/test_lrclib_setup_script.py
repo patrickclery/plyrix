@@ -28,6 +28,7 @@ from lrclib_fixture import (  # noqa: F401
     DumpServer,
     dump_server,
     gz_bytes,
+    listed,
     listing,
     make_db,
 )
@@ -36,6 +37,8 @@ from plyrix import __version__
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "lrclib-setup.sh"
 NAME = "lrclib-db-dump-20261030T182259Z.sqlite3.gz"
+# LRCLIB publishes a Classic edition of each dump beside the Full one, with the same timestamp.
+CLASSIC_NAME = "lrclib-db-dump-classic-20261030T182259Z.sqlite3.gz"
 OLD_DB = b"the old database, which a failed run must leave alone"
 REAL_CURL = shutil.which("curl")
 REAL_GZIP = shutil.which("gzip")
@@ -1529,12 +1532,36 @@ def offer_newest(setup: Setup, server: DumpServer) -> Path:
     return served
 
 
-def newest_env(setup: Setup, server: DumpServer) -> dict[str, str]:
-    return {
+def newest_env(setup: Setup, server: DumpServer, variant: str | None = "full") -> dict[str, str]:
+    """Return the env for a setup that asks lrclib-newest; Full unless a variant is given.
+
+    The offered dump is named as a Full one, so the tests that use it keep testing what they test
+    now that an unset LRCLIB_DUMP_VARIANT means Classic. None leaves the setting out.
+    """
+    env = {
         "PLYRIX": str(newest_plyrix(setup)),
         "LRCLIB_DUMP_LISTING": server.listing_url,
         "LRCLIB_DUMP_BASE": server.base_url,
     }
+    if variant is not None:
+        env["LRCLIB_DUMP_VARIANT"] = variant
+    return env
+
+
+def offer_pair(setup: Setup, server: DumpServer) -> tuple[bytes, bytes]:
+    """Serve the Full and the Classic dump of one timestamp, two different invented databases.
+
+    Returns the databases' bytes, Full first, and makes setup expect neither.
+    """
+    full = make_db(setup.tmp / "full.sqlite3", 5)
+    classic = make_db(setup.tmp / "classic.sqlite3", 3)
+    server.dumps[NAME] = gz_bytes(full)
+    server.dumps[CLASSIC_NAME] = gz_bytes(classic)
+    server.listing_body = listing(
+        listed(NAME, len(server.dumps[NAME])),
+        listed(CLASSIC_NAME, len(server.dumps[CLASSIC_NAME])),
+    )
+    return full.read_bytes(), classic.read_bytes()
 
 
 def test_with_no_argument_setup_loads_the_newest_dump(
@@ -1560,6 +1587,52 @@ def test_with_no_argument_setup_loads_the_newest_dump(
         ("HEAD", f"/{NAME}", ""),
         ("GET", f"/{NAME}", ""),
     ]
+
+
+def test_with_no_variant_setup_loads_the_classic_dump(
+    setup: Setup,
+    dump_server: DumpServer,  # noqa: F811
+) -> None:
+    full, classic = offer_pair(setup, dump_server)
+
+    proc = setup.run(**newest_env(setup, dump_server, None))
+
+    assert proc.returncode == 0, proc.stderr
+    assert (setup.data / "db.sqlite3").read_bytes() == classic != full
+    size = len(dump_server.dumps[CLASSIC_NAME])
+    assert f"lrclib-setup: loading {CLASSIC_NAME}, {size} bytes to download" in (
+        proc.stdout.splitlines()
+    )
+    assert setup.events()[0] == (
+        f"doctor doctor --lrclib-data {setup.data} --dump {CLASSIC_NAME}"
+        f" --size {size} --unpacked {len(classic)}"
+    )
+    assert all(NAME not in path for _, path, _ in dump_server.dump_requests())
+
+
+def test_lrclib_dump_variant_full_loads_the_full_dump(
+    setup: Setup,
+    dump_server: DumpServer,  # noqa: F811
+) -> None:
+    full, classic = offer_pair(setup, dump_server)
+
+    proc = setup.run(**newest_env(setup, dump_server, "full"))
+
+    assert proc.returncode == 0, proc.stderr
+    assert (setup.data / "db.sqlite3").read_bytes() == full != classic
+    assert all(CLASSIC_NAME not in path for _, path, _ in dump_server.dump_requests())
+
+
+def test_an_empty_dump_variant_means_classic(
+    setup: Setup,
+    dump_server: DumpServer,  # noqa: F811
+) -> None:
+    full, classic = offer_pair(setup, dump_server)
+
+    proc = setup.run(**newest_env(setup, dump_server, ""))
+
+    assert proc.returncode == 0, proc.stderr
+    assert (setup.data / "db.sqlite3").read_bytes() == classic != full
 
 
 def test_a_line_from_lrclib_newest_that_doesnt_parse_changes_nothing(setup: Setup) -> None:
@@ -1628,7 +1701,7 @@ def test_empty_dump_variables_mean_lrclibs_own_host(setup: Setup) -> None:
     words = event.split()
     assert words[:3] == ["lrclib-newest", "lrclib-newest", "--listing"]
     assert words[3].startswith("https://") and len(words[3]) > len("https://")
-    assert words[4:] == ["--base", "https://db-dumps.lrclib.net"]
+    assert words[4:] == ["--base", "https://db-dumps.lrclib.net", "--variant", "classic"]
 
 
 # Container mode: no docker, no wait for LRCLIB, and an at-once skip when a database is in place

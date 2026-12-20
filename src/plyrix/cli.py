@@ -767,16 +767,25 @@ def lrclib_newest(
     base: Annotated[
         str, typer.Option("--base", metavar="URL", help="URL the dumps are fetched from.")
     ],
+    variant: Annotated[
+        str,
+        typer.Option(
+            "--variant", metavar="classic|full", help="Which edition of LRCLIB's dump to name."
+        ),
+    ] = doctor.CLASSIC,
 ) -> None:
-    """Print the newest dump the pinned LRCLIB can serve, for lrclib-setup.sh. Downloads nothing.
+    """Print the newest dump of one edition the pinned LRCLIB can serve. Downloads nothing.
 
-    Up to three listed dumps, newest first, are read 64 KB each to find one.
+    For lrclib-setup.sh. Only dumps of the chosen edition count, never the other one. Up to three
+    listed dumps, newest first, are read 64 KB each to find one.
     """
+    if variant not in doctor.VARIANTS:
+        _stop("plyrix: --variant must be classic or full", 2)
     if not dbupdate.usable_listing_url(listing):
         _stop("plyrix: --listing must be an http or https URL with a host", 2)
     if not dbupdate.usable_listing_url(base):
         _stop("plyrix: --base must be an http or https URL with a host", 2)
-    result = dbupdate.newest_dump(listing, base)
+    result = dbupdate.newest_dump(listing, base, variant)
     if result.verdict == dbupdate.NEWEST:
         if result.message:
             typer.echo(result.message, err=True)

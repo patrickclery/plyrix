@@ -101,6 +101,7 @@ Run these from the checkout. Compose checks every service's variables for any co
 | `LRCLIB_READY_TIMEOUT` | Seconds the script waits for the search index | `43200` |
 | `LRCLIB_POLL_SECONDS` | Seconds between its checks | `30` |
 | `LRCLIB_DUMP_BASE` | Where the dump is fetched from, for tests | `https://db-dumps.lrclib.net` |
+| `LRCLIB_DUMP_VARIANT` | Which of LRCLIB's two dump editions to load, `classic` or `full`; a setup loads Classic when it is unset or empty | unset |
 
 ### Package
 
@@ -436,6 +437,7 @@ These are the script's own, read from its environment. The setup script reads th
 | `PLYRIX` | The plyrix command, configured as for a run | `plyrix` |
 | `LRCLIB_DUMP_LISTING` | The dump listing; empty means the default | the one LRCLIB's db-dumps page reads |
 | `LRCLIB_DUMP_BASE` | Where dumps are fetched from; empty means the default | `https://db-dumps.lrclib.net` |
+| `LRCLIB_DUMP_VARIANT` | Which of LRCLIB's two dump editions to load, `classic` or `full`. A setup loads Classic when it is unset or empty. An update follows the edition of the dump LRCLIB serves when it is unset; when it is set, the next update moves to the newest dump of that edition | unset |
 | `LRCLIB_STOP` | The command that stops LRCLIB | `docker compose stop lrclib` |
 | `LRCLIB_START` | The command that starts LRCLIB | `docker compose up -d --no-build --no-deps lrclib` |
 | `LRCLIB_COMPOSE_DIR` | A one-file install's folder, whose `compose.yaml` and `.env` the stop, start and build use | unset: the checkout's `compose.yaml` |

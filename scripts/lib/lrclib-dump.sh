@@ -3,6 +3,12 @@
 # scripts/lrclib-setup.sh and scripts/lrclib-update.sh, so the first install and every update
 # take one code path (D-03). Each message takes its prefix from the tag dump_init is given.
 #
+# Names and variables it sets:
+#   dump_name_re           the one anchored pattern for a dump's name, either edition, which
+#                          every check of a name in the scripts uses (plyrix.doctor.DUMP_NAME
+#                          matches the same names)
+#   dump_variant           LRCLIB_DUMP_VARIANT after dump_init: classic, full, or empty when unset
+#
 # Functions:
 #   dump_init TAG          check LRCLIB_DATA and the settings, and set the compose, plyrix, stop
 #                          and start commands (plyrix_cmd, stop_cmd, start_cmd, start_shown)
@@ -26,6 +32,11 @@
 #
 # The settings it reads are listed in lrclib-setup.sh's header.
 
+# LRCLIB publishes two editions of each dump: lrclib-db-dump-STAMP.sqlite3.gz (Full) and
+# lrclib-db-dump-classic-STAMP.sqlite3.gz (Classic). A name becomes a URL and a path, so every
+# check of one is anchored and holds no slash.
+dump_name_re='^lrclib-db-dump-(classic-)?[0-9]{8}T[0-9]{6}Z\.sqlite3\.gz$'
+
 dump_fail() {
   echo "$dump_tag: $1" >&2
   exit "${2:-1}"
@@ -39,6 +50,11 @@ dump_init() {
   [ -w "$LRCLIB_DATA" ] || dump_fail "LRCLIB_DATA can't be written by this user" 2
   LRCLIB_DATA=$(cd "$LRCLIB_DATA" && pwd -P)
   export LRCLIB_DATA
+
+  # Before the lock and the recovery, so a bad value changes nothing. The message names the
+  # setting and never its value.
+  dump_variant=${LRCLIB_DUMP_VARIANT:-}
+  [[ $dump_variant =~ ^(classic|full)?$ ]] || dump_fail "LRCLIB_DUMP_VARIANT must be classic or full" 2
 
   timeout=${LRCLIB_READY_TIMEOUT:-43200}
   poll=${LRCLIB_POLL_SECONDS:-30}
@@ -562,7 +578,7 @@ dump_recover() {
     line=$(head -c 512 "$journal")
     read -r step name extra <<<"$line" || true
     if [ -n "${extra:-}" ] || [ "$(wc -l <"$journal")" -ne 1 ] ||
-      ! [[ ${name:-} =~ ^lrclib-db-dump-[0-9]{8}T[0-9]{6}Z\.sqlite3\.gz$ ]]; then
+      ! [[ ${name:-} =~ $dump_name_re ]]; then
       dump_fail "$journal holds a line this script doesn't know, so nothing was touched; check LRCLIB_DATA by hand"
     fi
     dump_name=$name

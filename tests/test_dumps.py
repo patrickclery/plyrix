@@ -34,7 +34,7 @@ from lrclib_fixture import (  # noqa: F401
     listing,
     make_db,
 )
-from plyrix import __version__, dbupdate, dumps
+from plyrix import __version__, dbupdate, doctor, dumps
 
 if TYPE_CHECKING:
     from _typeshed import WriteableBuffer
@@ -71,7 +71,7 @@ def mock() -> Iterator[responses.RequestsMock]:
 def read(mock: responses.RequestsMock, body: object, status: int = 200) -> dumps.Listing:
     payload = body if isinstance(body, bytes) else json.dumps(body).encode()
     mock.add(responses.GET, URL, body=payload, status=status)
-    return dumps.read_listing(dumps.new_session(), URL)
+    return dumps.read_listing(dumps.new_session(), URL, doctor.FULL)
 
 
 def test_the_r2_listing_gives_its_dump(mock: responses.RequestsMock) -> None:
@@ -157,7 +157,7 @@ def test_a_listing_that_fails_is_no_update(
 def test_a_redirect_is_not_followed(mock: responses.RequestsMock) -> None:
     mock.add(responses.GET, URL, status=302, headers={"Location": "http://elsewhere.test/x"})
 
-    found = dumps.read_listing(dumps.new_session(), URL)
+    found = dumps.read_listing(dumps.new_session(), URL, doctor.FULL)
 
     assert found.newest is None
     assert len(mock.calls) == 1
@@ -170,7 +170,7 @@ def test_a_503_is_asked_again_then_is_no_update(
     for _ in range(3):
         mock.add(responses.GET, URL, status=503)
 
-    found = dumps.read_listing(dumps.new_session(), URL)
+    found = dumps.read_listing(dumps.new_session(), URL, doctor.FULL)
 
     assert found.newest is None
     assert found.problem == "the listing answered HTTP 503"
@@ -211,9 +211,9 @@ def test_a_dump_time_comes_from_its_name() -> None:
 
 
 def test_newest_reads_only_dicts() -> None:
-    assert dumps.newest(None) is None
-    assert dumps.newest("objects") is None
-    assert dumps.newest({"objects": [listed(NEW, 5)]}) == dumps.Listed(
+    assert dumps.newest(None, doctor.FULL) is None
+    assert dumps.newest("objects", doctor.FULL) is None
+    assert dumps.newest({"objects": [listed(NEW, 5)]}, doctor.FULL) == dumps.Listed(
         NEW, 5, "0123456789abcdef0123456789abcdef-2", "2026-12-01T00:30:00.000Z"
     )
 
@@ -579,7 +579,15 @@ def test_a_probe_of_bytes_that_arent_sqlite_says_so(mock: responses.RequestsMock
 
 
 def newest_args(server: DumpServer) -> list[str]:
-    return ["lrclib-newest", "--listing", server.listing_url, "--base", server.base_url]
+    return [
+        "lrclib-newest",
+        "--listing",
+        server.listing_url,
+        "--base",
+        server.base_url,
+        "--variant",
+        "full",
+    ]
 
 
 def test_lrclib_newest_prints_the_newest_servable_dump(
