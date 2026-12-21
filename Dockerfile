@@ -6,7 +6,7 @@
 # syntax line, as that would pull an unpinned frontend image. The build context is the allow-list
 # in .dockerignore, and every COPY below names its paths.
 
-FROM astral/uv:0.13.7@sha256:96f40d3904aad8d0bd010539001d36c8e2188b981e1334471a90c4a1d93bb490 AS uv
+FROM astral/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f AS uv
 
 FROM python:3.14-slim-trixie@sha256:f184ac0582d6fbb935f7398493e0e2dc0a378afb0ee0ce9fe9cf42529e419f76 AS build
 COPY --from=uv /uv /usr/local/bin/uv
