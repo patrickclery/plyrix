@@ -2904,6 +2904,7 @@ def test_a_deaf_watcher_queues_the_missed_album_and_plyrix_health_says_so(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, run_cli: RunCli
 ) -> None:
     monkeypatch.setattr(watch, "_HEARTBEAT_SECONDS", 0.2)
+    monkeypatch.setattr(watch, "_AUDIT_GRACE_SECONDS", 0.2)
     lib = lib_of(tmp_path)
     opts = replace(
         health_options(tmp_path, settle=0.5), audit_interval=0.5, spool_dir=tmp_path / "spool"
@@ -3087,12 +3088,14 @@ def test_a_folder_the_audit_found_is_not_counted_again_while_its_mtime_stands(
         seen.append((rig.status.watch_missed, rig.status.last_audit))
 
     rig.scans = [rig.found(album), rig.found(album), rig.found(album)]
-    # Audits at 10, 20 and 30: the folder's mtime moves, with no event, only before the third.
+    # Audits at 10, 20 and 30, each judged 2 seconds on: the folder's mtime moves, with no event,
+    # only before the third.
     rig.play(
         at(0),
         at(10),
         at(20),
-        at(21, look),
+        at(22),
+        at(23, look),
         at(25, lambda: bump(album, 5)),
         at(30),
         *ticks(31, 35),
@@ -3181,3 +3184,148 @@ def test_the_audit_leaves_covered_until_while_a_catch_up_is_still_pending(
     rig.play(at(0), at(100), *ticks(101, 103))
 
     assert rig.status.covered_until == old
+
+
+# The soak of 2026-12-21: the hourly audit began 5 seconds into a 31-second copy of 25 albums. Its
+# scan held the loop while watchfiles collected the copy's events, and handed them over only after
+# the audit had judged, so it called 22 heard folders missed, and the next audit 2 of them again.
+def test_a_folder_heard_in_the_batch_after_the_audits_scan_is_not_missed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig = AuditRig(tmp_path, monkeypatch)
+    album = audited_album(tmp_path)
+    rig.scans = [rig.found(album), rig.found(album)]
+    seen: list[tuple[int, health.Audit | None]] = []
+
+    def look() -> None:
+        seen.append((rig.status.watch_missed, rig.status.last_audit))
+
+    # The scan at 100 finds the album; its events, raised during the scan, come in the next batch.
+    # The second audit finds it again with the same mtime, as no lyric file was written.
+    rig.play(
+        at(0),
+        at(100),
+        at(100.3, None, album / "01.flac"),
+        *ticks(101, 105),
+        at(106, look),
+        at(200),
+        *ticks(201, 205),
+        at(206, look),
+    )
+
+    assert seen == [
+        (0, health.Audit(at=rig.start + 100, missed=0)),
+        (0, health.Audit(at=rig.start + 200, missed=0)),
+    ]
+    # The audit still queued it: the safety net does not wait for the verdict.
+    assert rig.entries() == [str(album)]
+
+
+def test_the_audit_is_judged_once_the_batches_of_two_seconds_after_its_scan_are_heard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig = AuditRig(tmp_path, monkeypatch)
+    album = audited_album(tmp_path)
+    rig.scans = [rig.found(album)]
+    seen: list[health.Audit | None] = []
+
+    def look() -> None:
+        seen.append(rig.status.last_audit)
+
+    # The notify thread was behind: the album's event comes in a batch 1.5 seconds after the scan.
+    rig.play(
+        at(0),
+        at(100),
+        at(100.3),
+        at(101, look),
+        at(101.5, None, album / "01.flac"),
+        at(102),
+        at(103, look),
+    )
+
+    assert seen == [None, health.Audit(at=rig.start + 100, missed=0)]
+    assert rig.status.watch_missed == 0
+
+
+def test_a_folder_no_event_reaches_after_the_audits_scan_is_still_missed_and_queued(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig = AuditRig(tmp_path, monkeypatch)
+    album = audited_album(tmp_path)
+    other = audited_album(tmp_path, "Other/Album")
+    rig.scans = [rig.found(album, other)]
+
+    # Only the other album is heard after the scan; the first one no event ever reaches.
+    rig.play(at(0), at(100), at(100.3, None, other / "01.flac"), *ticks(101, 105))
+
+    assert rig.status.watch_missed == 1
+    assert rig.status.last_audit == health.Audit(at=rig.start + 100, missed=1)
+    assert rig.entries() == [str(album), str(other)]
+
+
+def test_a_folder_found_again_is_not_said_again_once_an_event_reached_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig = AuditRig(tmp_path, monkeypatch, interval=10.0)
+    album = audited_album(tmp_path)
+    rig.scans = [rig.found(album), rig.found(album)]
+
+    # Missed by the audit at 10, then heard at 15 by a change that left the folder's mtime alone.
+    rig.play(at(0), at(10), *ticks(11, 14), at(15, None, album / "01.flac"), at(20), *ticks(21, 25))
+
+    assert rig.status.watch_missed == 1
+    assert rig.status.last_audit == health.Audit(at=rig.start + 20, missed=0)
+
+
+def test_the_audit_waits_for_the_events_its_scan_held_back_on_a_real_watch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lib = lib_of(tmp_path)
+    opts = replace(options(tmp_path, settle=0.5), audit_interval=0.5)
+    stop = threading.Event()
+    status = watch.Status(started_at=time.time(), mode="inotify", covered_until=time.time())
+    scanning = threading.Event()
+    copied = threading.Event()
+    real = arrivals.changed_dirs
+
+    def slow(root: bytes, since: float, *args: object, **kwargs: object) -> arrivals.Scan:
+        # The first scan is as slow as the soak's: an album lands in the library while it runs.
+        if not scanning.is_set():
+            scanning.set()
+            copied.wait(10)
+        return real(root, since, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(arrivals, "changed_dirs", slow)
+    thread = threading.Thread(
+        target=watch.run,
+        kwargs={
+            "options": opts,
+            "events": watch.inotify_batches(b(lib), stop, lambda line: None),
+            "clock": time.monotonic,
+            "stop": stop,
+            "say": lambda line: None,
+            "warn": lambda line: None,
+            "status": status,
+        },
+    )
+    thread.start()
+    try:
+        assert scanning.wait(10)
+        album = copy_track(lib, "Artist/Album", "01.flac").parent
+        copy_track(lib, "Artist/Album", "02.flac")
+        copied.set()
+        deadline = time.monotonic() + 10
+        while status.last_audit is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        first = status.last_audit
+        deadline = time.monotonic() + 10
+        while not queued(opts) and time.monotonic() < deadline:
+            time.sleep(0.05)
+    finally:
+        stop.set()
+        thread.join(timeout=10)
+
+    assert first is not None
+    assert first.missed == 0
+    assert status.watch_missed == 0
+    assert [event.artist_path for event in queued(opts)] == [str(album)]

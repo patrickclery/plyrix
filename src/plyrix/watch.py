@@ -102,6 +102,14 @@ _PLEX_LEFT = ("not_in_plex", "left_by_limit", "refresh_failed")
 # same clock skew the catch-up scan allows for, so a folder changed just before that start is
 # looked at twice rather than missed. A folder an event reached is in a heard set, so twice is safe.
 _AUDIT_MARGIN_SECONDS = 60.0
+# The audit's scan holds the loop while watchfiles keeps collecting, and what it collected is handed
+# over only on the loop's next call, so a folder that changed during the scan is found before its
+# event is heard. The audit queues what it found at once, but says which of it the watch missed
+# only on the first batch this long after its scan ended, so an event the notify thread had not yet
+# read when the scan ended is heard first. On the soak of 2026-12-21 an hourly audit began 5
+# seconds into a 31-second copy of 25 albums and held the loop about 110 seconds; without this it
+# counted 22 folders the watch had heard.
+_AUDIT_GRACE_SECONDS = 2.0
 # The modes in which the folder scan runs beside inotify.
 _SCANNING_MODES = ("poll", "degraded")
 # CONTEXT [Mounts]: the one line said when the watch can't hold the library, at start or later.
@@ -584,6 +592,10 @@ def run(
                         really.add(arrival.folder)
                         if arrival.tree:
                             trees.add(arrival.folder)
+                # After this batch's events and scans are heard, and only on a live watch: a
+                # watch that went down drops what it held, and the catch-up hears that instead.
+                if status is not None and not down and audit.ready(now):
+                    _judge(status, audit)
                 if (
                     status is not None
                     and status.mode == "inotify"
@@ -668,6 +680,18 @@ class _Heard:
         )
 
 
+@dataclass(frozen=True)
+class _Held:
+    """A complete audit not yet judged: its wall-clock start, when to judge it on the loop clock,
+    the folders it found that no event had reached when its scan ended, and those of them it found
+    again from the audit before."""
+
+    at: float
+    after: float
+    new: tuple[bytes, ...]
+    again: tuple[bytes, ...]
+
+
 class _Audit:
     """The hourly audit's memory: when it is next due, and two periods of folders it has heard.
 
@@ -676,7 +700,9 @@ class _Audit:
     folder's time too, so every event path and its parent folder count as heard, not only audio
     arrivals, and so do the folders the other scans queued. Two periods are kept, as the scan
     reaches back past the last audit's start. The scan's reach overlaps the last one's, so a
-    folder found twice with the mtime it had the first time is not counted twice.
+    folder found twice with the mtime it had the first time is not counted twice. A found folder
+    is judged only once the events held back during the scan are heard (_AUDIT_GRACE_SECONDS), and
+    the next audit waits for that.
     """
 
     def __init__(self, interval: float, started: float) -> None:
@@ -690,11 +716,17 @@ class _Audit:
         self.accounted: dict[bytes, float] = {}
         # Those of them that no event reached.
         self.unheard: set[bytes] = set()
+        # The last complete audit, until it is judged.
+        self.pending: _Held | None = None
 
     def due(self, now: float) -> bool:
         if self.next_at is None:
             self.next_at = now + self.interval
-        return now >= self.next_at
+        return self.pending is None and now >= self.next_at
+
+    def ready(self, now: float) -> bool:
+        """Say whether the last audit can be judged: the batches after its scan are heard."""
+        return self.pending is not None and now >= self.pending.after
 
     def hear_path(self, path: bytes) -> None:
         self.this.folders.add(path)
@@ -708,32 +740,41 @@ class _Audit:
     def heard(self, folder: bytes) -> bool:
         return folder in self.this or folder in self.last
 
-    def missed(self, scan: arrivals.Scan) -> tuple[list[bytes], int]:
-        """Return the scan's folders no event reached, and how many the last audit found again.
+    def hold(self, scan: arrivals.Scan, at: float, after: float) -> list[bytes]:
+        """Hold the scan's folders no event has reached yet for judging, and return the new ones.
 
         A folder found again with the mtime it had before is not new: it is queued and counted
-        already, but the audit still reports it, as the watch has not started hearing yet.
+        already, but the audit still reports it while no event has reached it, as the watch has
+        not started hearing yet.
         """
         aligned = len(scan.mtimes) == len(scan.folders)
         found: dict[bytes, float] = {}
-        unheard: set[bytes] = set()
         new: list[bytes] = []
-        again = 0
+        again: list[bytes] = []
         for index, folder in enumerate(scan.folders):
             if aligned:
                 mtime = scan.mtimes[index]
                 found[folder] = mtime
                 if self.accounted.get(folder) == mtime:
-                    if folder in self.unheard:
-                        unheard.add(folder)
-                        again += 1
+                    if folder in self.unheard and not self.heard(folder):
+                        again.append(folder)
                     continue
             if not self.heard(folder):
                 new.append(folder)
-                unheard.add(folder)
         self.accounted = found
-        self.unheard = unheard
-        return new, again
+        self.pending = _Held(at, after, tuple(new), tuple(again))
+        return new
+
+    def judge(self) -> tuple[health.Audit, int] | None:
+        """Return the held audit with the folders no event has reached even now, and how many of
+        them are new; None when no audit is held."""
+        pending, self.pending = self.pending, None
+        if pending is None:
+            return None
+        new = [folder for folder in pending.new if not self.heard(folder)]
+        again = [folder for folder in pending.again if not self.heard(folder)]
+        self.unheard = {*new, *again}
+        return health.Audit(at=pending.at, missed=len(new) + len(again)), len(new)
 
     def rotate(self, started: float) -> None:
         self.since = started
@@ -750,12 +791,12 @@ def _audit(
     tickers: Sequence[Ticker],
     now: float,
 ) -> list[arrivals.Arrival]:
-    """Audit folder times, queue the changed folders no event reached, and count them as missed.
+    """Audit folder times, and queue the changed folders no event has reached yet.
 
-    A complete audit records its count (new folders, plus those it found again that the watch
-    still has not heard), moves coverage to its start through Status.cover, and starts a new
-    period. One cut short by stop records nothing and leaves everything as it was.
-    The folders it finds skip the storm rule: it found them by their folder times.
+    A complete audit moves coverage to its start through Status.cover, starts a new period, and
+    is held until _judge counts it: the events raised during its scan are heard first. One cut
+    short by stop records nothing and leaves everything as it was. The folders it finds skip the
+    storm rule: it found them by their folder times.
     """
     audit.next_at = now + audit.interval
     start = status.wall()
@@ -770,12 +811,20 @@ def _audit(
     )
     if not scan.complete:
         return []
-    missed, again = audit.missed(scan)
-    status.watch_missed += len(missed)
-    status.last_audit = health.Audit(at=start, missed=len(missed) + again)
+    unheard = audit.hold(scan, start, clock() + _AUDIT_GRACE_SECONDS)
     status.cover(since, start)
     audit.rotate(start)
-    return arrivals.capped(options.root, missed)
+    return arrivals.capped(options.root, unheard)
+
+
+def _judge(status: Status, audit: _Audit) -> None:
+    """Record the held audit: the folders it found that no event has reached even now (new ones,
+    plus those found again that the watch still has not heard), counting the new ones as missed."""
+    judged = audit.judge()
+    if judged is None:
+        return
+    status.last_audit, new = judged
+    status.watch_missed += new
 
 
 def _storm_scan(
