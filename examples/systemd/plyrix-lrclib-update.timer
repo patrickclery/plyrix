@@ -1,11 +1,13 @@
-# Example systemd user timer for plyrix-lrclib-update.service: daily, within an hour of midnight.
+# Example systemd user timer for plyrix-lrclib-update.service: weekly, within an hour
+# of midnight on Monday. To change it, run `systemctl --user edit plyrix-lrclib-update.timer` and set
+# OnCalendar= (empty, which clears this one) and then your own, such as OnCalendar=monthly.
 # A check is one small request for the dump listing and downloads nothing, unless the listing
 # names a dump newer than the one LRCLIB serves. Persistent=true runs a missed check at boot.
 [Unit]
-Description=Check daily for a newer LRCLIB dump
+Description=Check weekly for a newer LRCLIB dump
 
 [Timer]
-OnCalendar=daily
+OnCalendar=weekly
 RandomizedDelaySec=1h
 Persistent=true
 

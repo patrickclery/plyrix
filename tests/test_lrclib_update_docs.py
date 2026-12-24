@@ -40,7 +40,9 @@ def test_the_section_holds_the_facts_a_self_hoster_needs() -> None:
     for fact in (
         "scripts/lrclib-update.sh",
         "plyrix-lrclib-update.timer",
-        "@daily",
+        "@weekly",
+        "systemctl --user edit plyrix-lrclib-update.timer",
+        "systemctl --user start --no-block plyrix-lrclib-update.service",
         "user_version",
         "1 to 8",
         "LRCLIB_UPDATE_RETRY=1",

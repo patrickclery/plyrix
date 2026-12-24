@@ -741,11 +741,11 @@ def test_the_update_service_runs_the_host_script() -> None:
     assert len(data) == 1 and data[0].split("=", 2)[2].startswith("/srv/")
 
 
-def test_the_update_timer_is_daily() -> None:
+def test_the_update_timer_is_weekly() -> None:
     timer = unit_lines("plyrix-lrclib-update.timer")
 
     for line in (
-        "OnCalendar=daily",
+        "OnCalendar=weekly",
         "RandomizedDelaySec=1h",
         "Persistent=true",
         "WantedBy=timers.target",

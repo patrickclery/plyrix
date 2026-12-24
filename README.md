@@ -395,24 +395,34 @@ LRCLIB publishes whole dumps at irregular times, in two editions, and no diff be
 5. record what changed with `plyrix lrclib-diff`, as ids and hashes;
 6. swap it in, journaled, wait for LRCLIB, and record the dump live with `plyrix lrclib-record`.
 
-A day with no newer dump costs that one request and downloads nothing.
+A check with no newer dump costs that one request and downloads nothing.
 
 With `LRCLIB_DUMP_VARIANT` unset, an update stays on the edition LRCLIB serves, Classic or Full. Set to `classic` or `full`, it makes the next update load the newest dump of that edition, also one with the same date as the live dump, but never an older one. A switch downloads a whole dump.
 
 ### Scheduling the update
 
-The schedule belongs to the host, because the script stops and starts LRCLIB with the host user's own compose rights and renames LRCLIB's files. plyrix itself starts and stops nothing, and no container gets Docker's socket. Copy `examples/systemd/plyrix-lrclib-update.service` and `examples/systemd/plyrix-lrclib-update.timer` to `~/.config/systemd/user/`, set the service's Environment lines, and run `systemctl --user enable --now plyrix-lrclib-update.timer`. The timer runs daily. A cron line does the same:
+The schedule belongs to the host, because the script stops and starts LRCLIB with the host user's own compose rights and renames LRCLIB's files. plyrix itself starts and stops nothing, and no container gets Docker's socket. Copy `examples/systemd/plyrix-lrclib-update.service` and `examples/systemd/plyrix-lrclib-update.timer` to `~/.config/systemd/user/`, set the service's Environment lines, and run `systemctl --user enable --now plyrix-lrclib-update.timer`. The timer runs weekly, early on Monday. A cron line does the same:
 
 ```sh
-@daily cd /srv/src/plyrix && LRCLIB_DATA=/srv/lrclib LRCLIB_FOLLOW_UP=1 scripts/lrclib-update.sh
+@weekly cd /srv/src/plyrix && LRCLIB_DATA=/srv/lrclib LRCLIB_FOLLOW_UP=1 scripts/lrclib-update.sh
 ```
+
+To check more or less often, change `@weekly` in the cron line, or run `systemctl --user edit plyrix-lrclib-update.timer` and add:
+
+```ini
+[Timer]
+OnCalendar=
+OnCalendar=monthly
+```
+
+The empty line clears the weekly schedule, and the next one is yours. To check now, without waiting for the schedule, run `systemctl --user start --no-block plyrix-lrclib-update.service`, or run the script by hand with the variables from your cron line. When there is a newer dump, that loads it too.
 
 With the container, set `PLYRIX="docker compose -f /srv/src/plyrix/compose.yaml run --rm --no-deps plyrix"`, with `MUSIC_ROOT` and `STATE_DIR` set as for compose. `--no-deps` matters, as LRCLIB is down for part of a swap.
 
 For the Quickstart's one-file install, run the script from a checkout of the same version, and point it at the install's folder with `LRCLIB_COMPOSE_DIR`. The script then stops and starts LRCLIB with that folder's `compose.yaml` and `.env`, so LRCLIB keeps that install's `LRCLIB_DATA`, `LRCLIB_USER`, `LRCLIB_PORT` and pin; without it, the checkout's file would recreate LRCLIB with the checkout's defaults. Before it changes anything, the script reads those three from the `.env` as compose does, and waits for LRCLIB on that `LRCLIB_PORT`. `LRCLIB_DATA` must name the same folder as that `.env`, and `LRCLIB_USER` or `LRCLIB_PORT`, if set for the script, must match it; otherwise the script exits 2 with nothing changed. With the install in `/srv/plyrix`:
 
 ```sh
-@daily cd /srv/src/plyrix && LRCLIB_COMPOSE_DIR=/srv/plyrix LRCLIB_DATA=/srv/lrclib PLYRIX="docker compose --project-directory /srv/plyrix run --rm --no-deps plyrix" scripts/lrclib-update.sh
+@weekly cd /srv/src/plyrix && LRCLIB_COMPOSE_DIR=/srv/plyrix LRCLIB_DATA=/srv/lrclib PLYRIX="docker compose --project-directory /srv/plyrix run --rm --no-deps plyrix" scripts/lrclib-update.sh
 ```
 
 While the script swaps the database in, or puts the old one back, it has LRCLIB stopped and renames its files. A `docker compose up -d` in the install's folder in that time fails: `lrclib-setup` exits 75, so compose doesn't start LRCLIB on files that are moving. Run `docker compose up -d` again once the script has started LRCLIB. When it puts the old database back, that is once it says the update was rolled back: it waits for LRCLIB's search index first, and `up -d` fails until then, although LRCLIB is already up. At any other time during an update, `lrclib-setup` exits 0 and `up -d` works as usual.
