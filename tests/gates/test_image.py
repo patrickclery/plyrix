@@ -131,7 +131,7 @@ def test_the_image_loads_a_dump_with_its_own_setup_then_skips(tmp_path: Path) ->
         assert f"lrclib-setup: {name} is loaded" in first.stdout
         assert f"lrclib-setup: plyrix recorded {name} as LRCLIB's live dump" in first.stdout
         assert server.agents
-        assert set(server.agents) == {f"plyrix/{__version__}"}
+        assert set(server.agents) == {f"plyrix/{__version__} (https://github.com/patrickclery/plyrix)"}
 
         requests = list(server.requests)
         before = files_under(data)
