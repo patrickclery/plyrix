@@ -12,7 +12,7 @@
 # Functions:
 #   dump_init TAG          check LRCLIB_DATA and the settings, and set the compose, plyrix, stop
 #                          and start commands (plyrix_cmd, stop_cmd, start_cmd, start_shown)
-#                          and the curl_ua array every curl call carries, `-A plyrix/VERSION`
+#                          and the curl_ua array every curl call carries, `-A "plyrix/VERSION (URL)"`
 #   dump_fail MSG [CODE]   print "TAG: MSG" on stderr and exit CODE (default 1)
 #   dump_build_lrclib      build LRCLIB's image, unless LRCLIB_START is set or LRCLIB_CONTAINER=1
 #   dump_download NAME     download DIR/dl/NAME, resuming, and check it; sets gz
@@ -166,7 +166,7 @@ dump_init() {
     fi
   fi
 
-  # Every curl call names plyrix and its version, as plyrix.dumps does, so LRCLIB's host sees one
+  # Every curl call names plyrix, its version and its page, as plyrix.dumps does, so LRCLIB's host sees one
   # name for both. The version is read from plyrix and must look like one, so a garbled answer can
   # never reach a header; then the agent is a bare plyrix.
   curl_ua=(-A plyrix)
@@ -174,7 +174,7 @@ dump_init() {
     read -r ua_word ua_version ua_extra <<<"$out" || true
     if [ "${ua_word:-}" = plyrix ] && [ -z "${ua_extra:-}" ] &&
       [[ ${ua_version:-} =~ ^[0-9]+\.[0-9]+\.[0-9]+[A-Za-z0-9.+-]*$ ]]; then
-      curl_ua=(-A "plyrix/$ua_version")
+      curl_ua=(-A "plyrix/$ua_version (https://github.com/patrickclery/plyrix)")
     fi
   fi
 }

@@ -2153,7 +2153,7 @@ def test_container_mode_leaves_a_crashed_rollback_to_the_host(setup: Setup) -> N
 # The User-Agent on every curl call
 
 
-AGENT = f"-A plyrix/{__version__}"
+AGENT = f"-A plyrix/{__version__} (https://github.com/patrickclery/plyrix)"
 
 
 def test_every_curl_call_sends_plyrixs_user_agent(
@@ -2192,7 +2192,9 @@ def test_the_dump_host_sees_plyrixs_user_agent_on_every_request(
     assert proc.returncode == 0, proc.stderr
     methods = [method for method, _, _ in dump_server.requests]
     assert methods == ["GET", "GET", "HEAD", "GET"]
-    assert dump_server.agents == [f"plyrix/{__version__}"] * 4
+    assert (
+        dump_server.agents == [f"plyrix/{__version__} (https://github.com/patrickclery/plyrix)"] * 4
+    )
 
 
 @pytest.mark.parametrize(

@@ -92,7 +92,8 @@ def new_session() -> requests.Session:
     redirect is never followed, and a 502, 503 or 504 is asked twice more.
     """
     session = requests.Session()
-    session.headers["User-Agent"] = f"plyrix/{__version__}"
+    # LRCLIB asks for the app, its version and a link; lrclib-dump.sh sends the same.
+    session.headers["User-Agent"] = f"plyrix/{__version__} (https://github.com/patrickclery/plyrix)"
     retry = Retry(
         total=2,
         connect=2,

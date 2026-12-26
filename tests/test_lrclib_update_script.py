@@ -986,4 +986,5 @@ def test_the_update_sends_plyrixs_user_agent_on_every_curl_call(update: Update) 
     assert any(f"{NEW}.part" in call for call in calls)
     assert any("/api/get/" in call for call in calls)
     assert any("/api/search" in call for call in calls)
-    assert all(f" -A plyrix/{__version__} " in f" {call} " for call in calls)
+    agent = f"-A plyrix/{__version__} (https://github.com/patrickclery/plyrix)"
+    assert all(f" {agent} " in f" {call} " for call in calls)
