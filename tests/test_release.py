@@ -701,6 +701,14 @@ def test_the_github_release_uses_the_tag_message_as_notes() -> None:
     assert set(step["env"]) >= {"TAG", "GH_TOKEN"}
 
 
+def test_the_github_release_job_has_the_tag_to_read_its_notes_from() -> None:
+    # v0.1.0's run failed here: without a clone, gh has no tag to read the notes from.
+    steps = jobs()["github-release"]["steps"]
+    uses = [str(s.get("uses", "")).split("@")[0] for s in steps]
+    assert uses.index("actions/checkout") < uses.index("actions/download-artifact")
+    assert steps[uses.index("actions/checkout")]["with"]["fetch-depth"] == 0
+
+
 def test_the_github_release_is_left_as_a_draft() -> None:
     # A draft is seen only by people with write access; publishing it is the maintainer's own last
     # step (RELEASING.md), after the image is public and the checks without a login passed.
