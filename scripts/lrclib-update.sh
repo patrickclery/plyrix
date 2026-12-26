@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Keep a local LRCLIB on the newest official dump. Run it from a host timer or cron, daily.
+# Keep a local LRCLIB on the newest official dump. Run it from a host timer or cron, weekly.
 # Usage: LRCLIB_DATA=DIR lrclib-update.sh
 #
 # This runs on the host, as the user who runs LRCLIB, because it stops and starts LRCLIB and
