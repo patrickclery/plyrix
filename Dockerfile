@@ -6,9 +6,9 @@
 # syntax line, as that would pull an unpinned frontend image. The build context is the allow-list
 # in .dockerignore, and every COPY below names its paths.
 
-FROM astral/uv:0.13.7@sha256:96f40d3904aad8d0bd010539001d36c8e2188b981e1334471a90c4a1d93bb490 AS uv
+FROM astral/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f AS uv
 
-FROM python:3.14-slim-trixie@sha256:f184ac0582d6fbb935f7398493e0e2dc0a378afb0ee0ce9fe9cf42529e419f76 AS build
+FROM python:3.15-slim-trixie@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a AS build
 COPY --from=uv /uv /usr/local/bin/uv
 ENV UV_PROJECT_ENVIRONMENT=/opt/plyrix \
     UV_COMPILE_BYTECODE=1 \
@@ -22,7 +22,7 @@ COPY src ./src
 RUN uv sync --locked --no-dev --no-editable --python /usr/local/bin/python3
 
 # supercronic is fetched and checksummed in its own stage. The runtime's curl is for the dump setup.
-FROM python:3.14-slim-trixie@sha256:f184ac0582d6fbb935f7398493e0e2dc0a378afb0ee0ce9fe9cf42529e419f76 AS fetch
+FROM python:3.15-slim-trixie@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a AS fetch
 ARG TARGETARCH
 RUN apt-get update \
  && apt-get install -y --no-install-recommends curl ca-certificates \
@@ -37,7 +37,7 @@ RUN set -eu; \
     echo "$sum  /supercronic" | sha256sum -c -; \
     chmod 0755 /supercronic
 
-FROM python:3.14-slim-trixie@sha256:f184ac0582d6fbb935f7398493e0e2dc0a378afb0ee0ce9fe9cf42529e419f76
+FROM python:3.15-slim-trixie@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a
 # tini is PID 1: it forwards signals to plyrix and reaps zombies, and supercronic reaps only as PID 1.
 # curl is for the dump setup below; bash, gzip and flock are already in the base image.
 RUN apt-get update \
